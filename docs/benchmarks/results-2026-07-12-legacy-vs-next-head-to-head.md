@@ -163,6 +163,32 @@ DONE. The remaining hard zeros are 004/008, the patch-locate layer
 work, not verification semantics. Blind guided now stands at a mean
 7.75/12 vs legacy's 11/12 — the gap has roughly halved.
 
+## Postscript 2 (2026-07-13) — repairs (b) and (c) shipped and validated
+
+Repairs (2) and (3) landed as `e3c80c6` / `112b5c1`: guided vetoes
+test-file patches once a source patch is in flight (test-scaffold fixes
+before any source patch stay allowed; `:protect-test-files nil` opts
+out), and mis-invoked run-tests calls (0 tests ran / all-"No test found"
+results) are discarded from the verification ledger with a
+"run-tests DISCARDED" view annotation — the 0/0 shape had even faked
+GREEN by resolving every active failure. Blind guided, n=4 sequential:
+
+| configuration | runs | mean | stdev | stable 4/4 fixtures |
+|---|---|:---:|:---:|:---:|
+| canonical-pin only | 9/9/6/7 | 7.75 | 1.5 | 2 (007, 010) |
+| + (b) + (c) | 9/7/8/7 | 7.75 | **0.96** | **6** (000, 001, 005, 007, 009, 010) |
+
+The mean held while the distribution hardened: five flaky fixtures
+became stable, per-fixture sign test 5 improved / 3 worsened / 4
+unchanged. The ceiling is now set by the fixtures these repairs cannot
+address: 004/008 (the patch-locate layer — defmethod specializer and
+defmacro form_name resolution) and 003, where the known trade-off of
+(b) bites: a genuine test-scaffold bug is locked out if the model
+patches source first (1/4 → 0/4). Remaining levers for legacy parity
+(11/12): locate-layer repairs for 004/008, and a smarter 003 story
+(e.g. lifting the veto when the model has re-verified with the
+canonical command and the source matches the goal).
+
 ## Verdict (adoption)
 
 - **Adopted**: `cl-harness-next` as the official base for fix missions where

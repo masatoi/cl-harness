@@ -96,7 +96,9 @@ change ledger, dedupe-before-window in the view, one parser leniency),
 lifting it to a mean 5.5/12 over n=4 — equal to the June hint-assisted
 baseline — and pinning the canonical load/verify invocations in the
 guided view (the verification-invocation residual) lifted it further
-to a mean 7.75/12 (n=4).
+to a mean 7.75/12 (n=4); the follow-up test-file invariant and
+run-tests invocation-discard hardening held that mean while cutting
+run variance (stdev 1.5 → 0.96) and tripling the stable-4/4 fixtures.
 Full detail and the remaining full-replacement gates:
 `docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`.
 The legacy CLI (`fix`/`bench`/`develop`/`scaffold`) remains the
