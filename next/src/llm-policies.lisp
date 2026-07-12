@@ -282,20 +282,39 @@ failed clean gate the agent must drive an explicit :finish itself."))
   (:documentation "The guided dial (spec §6): the harness holds the
 agenda and invariants; the agent chooses each step."))
 
+(defun %canonical-command-lines (policy)
+  "Render the exact load/verify invocations for the guided view.
+Bottleneck 4 (2026-07-12): a weak model that had already landed the
+correct patch mis-composed verification — run-tests with the main
+system instead of the test system, wrongly-qualified scoped test names
+— then read the resulting \"test not found\" failed=1 as a red
+verification and began editing the test file to chase the phantom.
+The policy knows :SYSTEM and :TEST-SYSTEM; the model should never
+compose these calls itself."
+  (format nil "## Canonical commands (copy the arguments EXACTLY)~%~
+- reload after an edit: {\"type\":\"tool_call\",\"tool\":\"load-system\",\"arguments\":{\"system\":\"~A\"}}~%~
+- verify: {\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"~A\"}}~%~
+Do not invent other system or test names. A \"test not found\" or ~
+\"0 tests\" result means the INVOCATION was wrong, not that the fix ~
+failed."
+          (policy-system policy)
+          (policy-test-system policy)))
+
 (defmethod initialize-instance :after ((policy guided-policy) &key)
   (unless (policy-agenda policy)
     (setf (slot-value policy 'agenda) (default-fix-agenda))))
 
 (defmethod policy-prompt-sections ((policy guided-policy) kernel)
   (let ((world-model (kernel-world-model kernel)))
-    (format nil "## Agenda~%~{~A~%~}~@[## Invariants~%~{- ~A~%~}~]"
+    (format nil "## Agenda~%~{~A~%~}~@[## Invariants~%~{- ~A~%~}~]~A"
             (mapcar (lambda (subgoal)
                       (format nil "- [~:[OPEN~;DONE~]] ~A"
                               (funcall (subgoal-predicate subgoal)
                                        world-model)
                               (subgoal-label subgoal)))
                     (policy-agenda policy))
-            (policy-invariants policy))))
+            (policy-invariants policy)
+            (%canonical-command-lines policy))))
 
 (defmethod %preempt-finish-p ((policy guided-policy) kernel)
   "Guided green-stop: when enabled and not yet spent, drive to the clean

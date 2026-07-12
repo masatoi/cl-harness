@@ -381,3 +381,23 @@
                             :step-fn (constantly "") :green-stop nil)))
     (ok (policy-green-stop-p on))
     (ok (not (policy-green-stop-p off)))))
+
+(deftest guided-view-pins-canonical-verification-commands
+  ;; Bottleneck 4 (2026-07-12): a weak model landed the correct patch,
+  ;; then mis-composed verification — run-tests {system:"smoke"} instead
+  ;; of smoke/tests, wrongly-qualified scoped test names — read the
+  ;; resulting "test not found" failed=1 as a red verification and began
+  ;; editing the test file to chase the phantom. The policy KNOWS
+  ;; :system and :test-system; the view pins the exact calls so the
+  ;; model never composes them.
+  (let ((prompts (list nil)))
+    (with-dial-kernel (kernel :responses (list *give-up-json*)
+                              :prompts-box prompts)
+      (ok (eq :given-up (run-kernel kernel)))
+      (let ((prompt (first (car prompts))))
+        (ok (search "## Canonical commands" prompt))
+        (ok (search "{\"type\":\"tool_call\",\"tool\":\"load-system\",\"arguments\":{\"system\":\"s\"}}"
+                    prompt))
+        (ok (search "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                    prompt))
+        (ok (search "test not found" prompt))))))
