@@ -29,7 +29,13 @@
   1 段下げます（最下段に `template-fix` を置けば、弱いモデルでも最後はそこへ落ちます）。
 - **すべての実行は単一の JSONL イベントログに記録**され、これがミッションの唯一の
   真実です（suspend/resume はこのログだけで成立します）。
-- **experimental** です。API は spec
+- **採用状況（2026-07-12）**: 「呼び出し側がソースコンテキストを与えられる fix ミッション
+  （`template-fix` / `scripted`）とテスト著作（`authoring-policy`）」については、cl-harness の
+  **正式採用基盤**です（同一 12 fixture・同一モデルの直接対決で旧来版 fix 11/12 に対し
+  scripted+hint 11/12、LLM 呼び出しは 1〜2 回/件。
+  [`../docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`](../docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md)）。
+  **ブラインド自律探索（hint 無し guided）はまだ旧来版が優位**（平均 5.5/12 vs 11/12）なので、
+  その用途と `develop` / CLI は引き続き安定版を使ってください。API は spec
   [`../docs/superpowers/specs/2026-06-11-autonomous-harness-redesign-design.md`](../docs/superpowers/specs/2026-06-11-autonomous-harness-redesign-design.md)
   に沿って育っています。
 

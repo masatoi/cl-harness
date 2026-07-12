@@ -80,6 +80,27 @@ harness bugs had to be removed first — schema noise feeding optional-arg
 hallucination, and benchmark sandboxes shadowed on ASDF's registry (the
 latter fixed in cl-mcp).
 
+#### Adoption status (2026-07-12)
+
+`cl-harness-next` is the **officially adopted base for fix missions
+where the caller supplies source context, and for test authoring**
+(`template-fix` / `scripted` / `authoring-policy`). A same-day
+head-to-head on the 12-fixture suite (nvidia/Qwen3.6-35B-A3B-NVFP4,
+sequential) measured legacy `fix` **11/12** (blind) vs next
+`scripted`+source-hint **11/12** — parity at 1–2 LLM calls per mission
+instead of a mean 6.4 turns, with the event-log audit trail and the
+mandatory clean-image gate. Blind autonomous discovery is not yet
+parity: `guided` without a hint went 0/12, an exploration/memory-layer
+collapse fixed the same day (layout facts + excerpt bounds in the
+change ledger, dedupe-before-window in the view, one parser leniency),
+lifting it to a mean 5.5/12 over n=4 — equal to the June hint-assisted
+baseline, with the residual now in verification-invocation semantics.
+Full detail and the remaining full-replacement gates:
+`docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`.
+The legacy CLI (`fix`/`bench`/`develop`/`scaffold`) remains the
+production entry point for blind fixes, goal-decomposition development
+(`develop` has no next equivalent), and shell workflows.
+
 ## Quick start
 
 ### Prerequisites
