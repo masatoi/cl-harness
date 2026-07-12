@@ -29,6 +29,9 @@
            #:test-run-failed
            #:test-run-clean-p
            #:test-run-seq
+           #:last-invocation-error
+           #:invocation-error-text
+           #:invocation-error-seq
            #:clean-verified-p
            #:active-failures
            #:resolved-failures
@@ -46,6 +49,14 @@
 (defstruct (test-run (:conc-name test-run-))
   passed failed clean-p seq)
 
+(defstruct (invocation-error (:conc-name invocation-error-))
+  ;; A run-tests call that carried no verification signal (0 tests ran,
+  ;; or every failure was a "No test found for ..." crash): the CALL
+  ;; was wrong, not the code. Kept out of LAST-TEST and the failure
+  ;; ledger, but remembered so the view can tell the model its
+  ;; invocation — not its fix — failed.
+  text seq)
+
 (defstruct (failure-record (:conc-name failure-record-))
   test-name reason seq patch-seq (resolved-seq nil))
 
@@ -59,7 +70,10 @@
    (active-failures :initform nil :accessor active-failures
                     :documentation "FAILURE-RECORD structs, newest first.")
    (resolved-failures :initform nil :accessor resolved-failures
-                      :documentation "Newest resolved first (§6.5)."))
+                      :documentation "Newest resolved first (§6.5).")
+   (last-invocation-error :initform nil :accessor last-invocation-error
+                          :documentation "Latest INVOCATION-ERROR
+struct, or NIL — a discarded run-tests call (see the struct)."))
   (:documentation "Verification state (§3.9/§7/§8)."))
 
 (defun %clean-test-p (ledger)
@@ -124,11 +138,45 @@ keys off the record's seq."
     (push failure (resolved-failures ledger)))
   (setf (active-failures ledger) nil))
 
+(defun %not-found-reason-p (reason)
+  "True for cl-mcp's mis-scoped run-tests entry (\"Test runner
+crashed: No test found for ...\")."
+  (and (stringp reason) (search "No test found for" reason) t))
+
+(defun %invocation-error-text (result passed failed)
+  "Reason string when a run-tests RESULT carries no verification
+signal — the CALL was wrong, not the code — else NIL. Two shapes
+(blind-guided trace, 2026-07-12): naming the MAIN system instead of
+the test system runs 0 tests, and folding failed=0 as green RESOLVED
+every active failure; a mis-scoped test name makes every failed_tests
+entry a \"No test found for ...\" crash, and folding it as red sent a
+model that had already landed the correct fix chasing a phantom."
+  (cond
+    ((and (eql passed 0) (eql failed 0))
+     "run-tests ran 0 tests (wrong system? name the TEST system)")
+    ((and failed (plusp failed))
+     (let ((entries (when (hash-table-p result)
+                      (gethash "failed_tests" result))))
+       (when (and (consp entries)
+                  (every (lambda (entry)
+                           (and (hash-table-p entry)
+                                (%not-found-reason-p
+                                 (%failure-reason entry))))
+                         entries))
+         (%failure-reason (first entries)))))))
+
 (defun %record-test-run (ledger interaction)
   (let* ((result (interaction-result interaction))
          (seq (interaction-observation-seq interaction))
          (passed (%result-int result "passed"))
-         (failed (%result-int result "failed")))
+         (failed (%result-int result "failed"))
+         (invocation-error (%invocation-error-text result passed failed)))
+    (when invocation-error
+      ;; The call was wrong, not the code: remember it for the view,
+      ;; touch neither LAST-TEST nor the failure ledger.
+      (setf (last-invocation-error ledger)
+            (make-invocation-error :text invocation-error :seq seq))
+      (return-from %record-test-run))
     (setf (last-test ledger)
           (make-test-run :passed passed :failed failed
                          :clean-p (%clean-test-p ledger) :seq seq))

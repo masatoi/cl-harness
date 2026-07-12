@@ -55,6 +55,9 @@
                 #:test-run-failed
                 #:test-run-clean-p
                 #:test-run-seq
+                #:last-invocation-error
+                #:invocation-error-text
+                #:invocation-error-seq
                 #:clean-verified-p
                 #:active-failures
                 #:resolved-failures
@@ -184,6 +187,20 @@ source instead of re-running the tests (guided live run 3,
                         (when (and patch-seq
                                    (< (test-run-seq run) patch-seq))
                           +pre-patch-note+))
+                lines)))
+      ;; A discarded run-tests call (0 tests ran / test not found) is
+      ;; not a verification result, but the model must SEE that its
+      ;; call was discarded or it re-issues the same wrong invocation.
+      (let ((invocation (last-invocation-error verification))
+            (run (last-test verification)))
+        (when (and invocation
+                   (or (null run)
+                       (> (invocation-error-seq invocation)
+                          (test-run-seq run))))
+          (push (format nil "run-tests DISCARDED (seq ~A): ~A — the ~
+invocation was wrong, not the code; use the canonical run-tests command"
+                        (invocation-error-seq invocation)
+                        (invocation-error-text invocation))
                 lines)))
       (push (format nil "clean-verified: ~A"
                     (if (clean-verified-p verification) "YES" "NO"))

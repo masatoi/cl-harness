@@ -316,3 +316,22 @@
       (ok (search "src/main.lisp" view))
       (ok (search "(defun add (a b) (- a b))" view))
       (ok (search "(deftest add-works)" view)))))
+
+(deftest discarded-run-tests-render-an-invocation-note
+  ;; A mis-invoked run-tests (0 tests ran / test not found) is not a
+  ;; verification result — but the model must SEE that its call was
+  ;; discarded, or it re-issues the same wrong invocation forever.
+  (let ((*seq* 0) (world-model (make-standard-world-model)))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "run-tests"
+                       :result (%hash "passed" 2 "failed" 1 "failed_tests"
+                                      (list (%hash "test_name" "T-X"
+                                                   "reason" "boom"))))
+    (%feed-interaction world-model "run-tests"
+                       :result (%hash "passed" 0 "failed" 0))
+    (let ((view (compile-context world-model)))
+      ;; The red run at seq 3 is still the authoritative verification...
+      (ok (search "passed 2, failed 1" view))
+      ;; ...and the discarded call is annotated, not silently dropped.
+      (ok (search "DISCARDED" view))
+      (ok (search "0 tests" view)))))

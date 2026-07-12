@@ -17,7 +17,11 @@
                 #:load-result-ok-p
                 #:load-result-seq
                 #:test-run-passed
+                #:test-run-seq
                 #:test-run-clean-p
+                #:last-invocation-error
+                #:invocation-error-text
+                #:invocation-error-seq
                 #:clean-verified-p
                 #:active-failures
                 #:resolved-failures
@@ -178,3 +182,55 @@
     (ok (not (load-result-ok-p (last-load ledger))))
     (%feed ledger "run-tests" 7 :result (%tests-result 5 0))
     (ok (not (clean-verified-p ledger)))))
+
+(deftest not-found-run-is-an-invocation-error-not-a-verification
+  ;; Bottleneck 4 (2026-07-12): a mis-scoped run-tests (wrong test name)
+  ;; returns failed=1 whose only failure is cl-mcp's "No test found for
+  ;; ..." crash entry. Folding that as a red verification sent a model
+  ;; that had already landed the correct fix chasing a phantom.
+  (let ((ledger (make-instance 'verification-ledger)))
+    (%feed ledger "run-tests" 3
+           :result (%tests-result
+                    0 1
+                    (list "test_name" "NONEXISTENT-TEST"
+                          "reason"
+                          "Test runner crashed: No test found for S/TESTS::NONEXISTENT-TEST")))
+    (ok (null (last-test ledger)))
+    (ok (null (active-failures ledger)))
+    (let ((invocation (last-invocation-error ledger)))
+      (ok invocation)
+      (ok (search "No test found" (invocation-error-text invocation)))
+      (ok (= 3 (invocation-error-seq invocation))))))
+
+(deftest zero-test-run-neither-verifies-nor-resolves
+  ;; run-tests against the MAIN system instead of the test system runs
+  ;; 0 tests and returns passed=0/failed=0. Folding that as failed=0
+  ;; used to RESOLVE every active failure — a mis-invocation faked
+  ;; green (2026-07-12 blind-guided trace, run-tests {system:"smoke"}).
+  (let ((ledger (make-instance 'verification-ledger)))
+    (%feed ledger "run-tests" 3
+           :result (%tests-result 2 1 (list "test_name" "T-X" "reason" "boom")))
+    (%feed ledger "run-tests" 5 :result (%tests-result 0 0))
+    ;; The red run at seq 3 is still the last VERIFICATION...
+    (ok (= 3 (test-run-seq (last-test ledger))))
+    ;; ...and T-X is still an active failure.
+    (ok (= 1 (length (active-failures ledger))))
+    (ok (null (resolved-failures ledger)))
+    (ok (search "0 tests" (invocation-error-text
+                           (last-invocation-error ledger))))))
+
+(deftest mixed-not-found-and-real-failures-still-verify
+  ;; Over-discarding is worse than noise: when a scoped run names one
+  ;; missing test but ALSO reports a real failure, the run carries
+  ;; genuine verification signal and must be recorded.
+  (let ((ledger (make-instance 'verification-ledger)))
+    (%feed ledger "run-tests" 3
+           :result (%tests-result
+                    1 2
+                    (list "test_name" "GONE"
+                          "reason" "Test runner crashed: No test found for S/TESTS::GONE")
+                    (list "test_name" "T-X" "reason" "boom")))
+    (ok (= 3 (test-run-seq (last-test ledger))))
+    (ok (find "T-X" (active-failures ledger)
+              :key #'failure-record-test-name :test #'equal))
+    (ok (null (last-invocation-error ledger)))))
