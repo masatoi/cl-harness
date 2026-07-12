@@ -94,7 +94,9 @@ parity: `guided` without a hint went 0/12, an exploration/memory-layer
 collapse fixed the same day (layout facts + excerpt bounds in the
 change ledger, dedupe-before-window in the view, one parser leniency),
 lifting it to a mean 5.5/12 over n=4 — equal to the June hint-assisted
-baseline, with the residual now in verification-invocation semantics.
+baseline — and pinning the canonical load/verify invocations in the
+guided view (the verification-invocation residual) lifted it further
+to a mean 7.75/12 (n=4).
 Full detail and the remaining full-replacement gates:
 `docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`.
 The legacy CLI (`fix`/`bench`/`develop`/`scaffold`) remains the

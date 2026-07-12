@@ -131,6 +131,38 @@ pattern:
    not verification results, so a mis-scoped call cannot masquerade as a red
    run.
 
+## Postscript (2026-07-13) — bottleneck 4 fix (a) shipped and validated
+
+Repair (1) from the list above landed as `36cf2f4`: the guided view now
+pins the exact `load-system` / `run-tests` JSON invocations (the policy
+knows `:system` / `:test-system`) plus the rule that "test not found /
+0 tests" means the invocation was wrong, not the fix. Blind guided,
+n=4 sequential sweeps:
+
+| fixture | baseline DONE/4 | canonical-pin DONE/4 |
+|---|:---:|:---:|
+| 000-smoke | 2 | 3 |
+| 001-wrong-operator | 0 | **3** |
+| 002-typo-defun | 4 | 3 |
+| 003-missing-import | 0 | 1 |
+| 004-defmethod-specializer | 0 | 0 |
+| 005-defclass-slot | 2 | 3 |
+| 006-format-arity | 3 | **4** |
+| 007-error-signal | 0 | **4** |
+| 008-macro-expansion | 0 | 0 |
+| 009-handler-case-typo | 2 | 3 |
+| 010-unbound-symbol | 4 | 3 |
+| 011-let-vs-let-star | 3 | 4 |
+| **per-run** | 5/6/7/4 (mean 5.5) | **9/9/6/7 (mean 7.75)** |
+
+Per-fixture sign test: 8 improved / 2 worsened / 2 unchanged. The
+targeted failure mode responded directly — 007 (the stalled-verify
+representative) went 0/4 → 4/4, and 003 recorded its first-ever blind
+DONE. The remaining hard zeros are 004/008, the patch-locate layer
+(repair's known residue), which is repairs (2)/(3) and locate-layer
+work, not verification semantics. Blind guided now stands at a mean
+7.75/12 vs legacy's 11/12 — the gap has roughly halved.
+
 ## Verdict (adoption)
 
 - **Adopted**: `cl-harness-next` as the official base for fix missions where
