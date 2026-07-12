@@ -35,9 +35,14 @@
 (in-package #:cl-harness-next/src/change-ledger)
 
 (alexandria:define-constant +read-tool-names+
-    '("lisp-read-file" "fs-read-file" "clgrep-search")
+    '("lisp-read-file" "fs-read-file" "clgrep-search"
+      "fs-list-directory" "fs-get-project-info")
   :test #'equal
-  :documentation "Tools whose successful use establishes a source fact.")
+  :documentation "Tools whose successful use establishes a source fact.
+Includes layout discovery (fs-list-directory / fs-get-project-info):
+without them the view carries no memory of the project structure and a
+blind LLM policy re-lists and re-roots forever (guided 0/12,
+2026-07-12).")
 
 (defstruct (patch-entry (:conc-name patch-entry-))
   file form-type form-name operation content ok-p seq)
@@ -67,14 +72,14 @@ ledger (and every later context view) within budget even for large
 reads.")
 
 (defun %result-excerpt (interaction)
-  "Bounded excerpt of INTERACTION's result content text, or NIL."
-  (let ((text (result-text interaction)))
+  "Bounded excerpt of INTERACTION's result content text, or NIL.
+RESULT-TEXT is asked for the ledger's own +SOURCE-FACT-CONTENT-LIMIT+
+explicitly — its default 200-char limit silently capped every fact far
+below this bound, so even a small file's substance never reached the
+view (blind-guided re-read loop, 2026-07-12)."
+  (let ((text (result-text interaction :limit +source-fact-content-limit+)))
     (when (and (stringp text) (plusp (length text)))
-      (if (> (length text) +source-fact-content-limit+)
-          (concatenate 'string
-                       (subseq text 0 +source-fact-content-limit+)
-                       " …[truncated]")
-          text))))
+      text)))
 
 (defmethod apply-interaction ((ledger change-ledger) interaction)
   (let ((tool (interaction-tool interaction)))
@@ -92,13 +97,18 @@ reads.")
              (patches ledger)))
       ((and (interaction-succeeded-p interaction)
             (member tool +read-tool-names+ :test #'string=))
-       (push (make-source-fact
-              :file (%interaction-file interaction)
-              :detail (or (argument-string interaction "name_pattern")
-                          (argument-string interaction "pattern"))
-              :content (%result-excerpt interaction)
-              :seq (interaction-observation-seq interaction))
-             (source-facts ledger)))))
+       (let ((file (%interaction-file interaction)))
+         (push (make-source-fact
+                :file file
+                ;; A file-less, pattern-less read (fs-get-project-info)
+                ;; is labelled by its tool name so the view entry is
+                ;; not an anonymous "(search)".
+                :detail (or (argument-string interaction "name_pattern")
+                            (argument-string interaction "pattern")
+                            (and (null file) tool))
+                :content (%result-excerpt interaction)
+                :seq (interaction-observation-seq interaction))
+               (source-facts ledger))))))
   ledger)
 
 (defun source-fact-stale-p (fact ledger)

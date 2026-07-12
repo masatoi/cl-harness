@@ -108,6 +108,20 @@ as type/tool/thought instead of nesting them under \"arguments\"."
              parsed)
     args))
 
+(defun %tool-name-shaped-p (string)
+  "True when STRING looks like an MCP tool name (lowercase alnum with
+at least one dash, e.g. \"lisp-read-file\") rather than a mistyped
+action type. No legitimate action type contains a dash, so a dashed
+token in 'type' unambiguously means the model wrote the tool name
+there."
+  (and (stringp string)
+       (find #\- string)
+       (every (lambda (ch)
+                (or (char<= #\a ch #\z)
+                    (char<= #\0 ch #\9)
+                    (char= ch #\-)))
+              string)))
+
 (defun parse-action (text)
   "Parse TEXT (raw or fenced JSON) into an AGENT-ACTION.
 
@@ -192,6 +206,20 @@ declares an unknown TYPE, or is missing a required field for its variant."
                           :arguments (or args (%extract-flat-arguments parsed))
                           :thought (and (stringp thought) thought)
                           :raw parsed)))
+        ((%tool-name-shaped-p type)
+         ;; Lenient: the model put the tool name in 'type' and omitted
+         ;; 'tool' entirely ({"type":"lisp-read-file",...} — guided
+         ;; 006-format-arity, 2026-07-12). A dashed lowercase token can
+         ;; only be a tool name; dispatching it lets the action-space /
+         ;; environment produce observable feedback instead of a hard
+         ;; parse failure.
+         (make-instance 'agent-action
+                        :type :tool-call
+                        :tool type
+                        :arguments (or (gethash "arguments" parsed)
+                                       (%extract-flat-arguments parsed))
+                        :thought (and (stringp thought) thought)
+                        :raw parsed))
         (t (error 'action-parse-error
                   :message (format nil "unknown action type: ~A"
                                    (or type "<missing>"))

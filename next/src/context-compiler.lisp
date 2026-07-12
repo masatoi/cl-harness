@@ -299,24 +299,29 @@ form, worth echoing so the agent can see what it wrote."
 (defun %source-fact-lines (changes)
   "Recent source facts WITH their content excerpts — the agent must
 see what a read returned, not just that it happened (guided live run,
-2026-06-13). Identical repeated reads render once."
+2026-06-13). Deduplication runs across ALL facts BEFORE the recent
+window is taken: a thrashing policy re-reading one file must not evict
+older distinct facts from the view (blind-guided re-read loop,
+2026-07-12). Identical repeated reads render once."
   (when changes
     (let* ((all (source-facts changes))
-           (facts (remove-duplicates
-                   ;; A stale fact that a NEWER read of the same file
-                   ;; supersedes adds nothing but a standing
-                   ;; \"re-read\" instruction the agent obeys forever
-                   ;; (guided live run 5) — drop it from the view.
-                   (remove-if (lambda (fact)
-                                (and (source-fact-stale-p fact changes)
-                                     (%superseded-p fact all)))
-                              (%take +recent-limit+ all))
-                   :key (lambda (fact)
-                          (list (source-fact-file fact)
-                                (source-fact-detail fact)
-                                (source-fact-content fact)))
-                   :test #'equal
-                   :from-end t)))
+           (facts (%take
+                   +recent-limit+
+                   (remove-duplicates
+                    ;; A stale fact that a NEWER read of the same file
+                    ;; supersedes adds nothing but a standing
+                    ;; \"re-read\" instruction the agent obeys forever
+                    ;; (guided live run 5) — drop it from the view.
+                    (remove-if (lambda (fact)
+                                 (and (source-fact-stale-p fact changes)
+                                      (%superseded-p fact all)))
+                               all)
+                    :key (lambda (fact)
+                           (list (source-fact-file fact)
+                                 (source-fact-detail fact)
+                                 (source-fact-content fact)))
+                    :test #'equal
+                    :from-end t))))
       (loop for fact in facts
             append
             (let ((stale-p (source-fact-stale-p fact changes)))

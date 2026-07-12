@@ -340,3 +340,25 @@ applied. Returns the (repaired) AGENT-ACTION."
     (let ((retry (first prompts)))
       (ok (search "tool_call" retry))
       (ok (search "\\n" retry)))))
+
+(deftest toolname-type-without-tool-key-is-treated-as-tool-call
+  ;; Small models sometimes put the tool name in 'type' and omit 'tool'
+  ;; entirely ({"type":"lisp-read-file","arguments":{...}}) — guided
+  ;; 006-format-arity FAILED on exactly this shape (2026-07-12). A
+  ;; dashed lowercase token is unambiguous: no action type has a dash.
+  (let ((action (parse-action
+                 (concatenate 'string
+                              "{\"type\":\"lisp-read-file\","
+                              "\"arguments\":{\"path\":\"src/a.lisp\"}}"))))
+    (ok (eq :tool-call (agent-action-type action)))
+    (ok (equal "lisp-read-file" (agent-action-tool action)))
+    (ok (equal "src/a.lisp" (gethash "path" (agent-action-arguments action)))))
+  ;; Flat arguments still promote under this fallback.
+  (let ((action (parse-action "{\"type\":\"run-tests\",\"system\":\"s\"}")))
+    (ok (eq :tool-call (agent-action-type action)))
+    (ok (equal "run-tests" (agent-action-tool action)))
+    (ok (equal "s" (gethash "system" (agent-action-arguments action)))))
+  ;; A dash-less unknown type (e.g. a typo of a real action type) must
+  ;; still signal, so garbage does not silently dispatch as a tool.
+  (ok (handler-case (progn (parse-action "{\"type\":\"finnish\",\"status\":\"fixed\"}") nil)
+        (action-parse-error () t))))

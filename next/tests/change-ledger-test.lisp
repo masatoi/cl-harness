@@ -175,3 +175,51 @@
                           :observation-seq 5))
     (ok (not (patch-entry-ok-p (first (patches ledger)))))
     (ok (not (source-fact-stale-p (first (source-facts ledger)) ledger)))))
+
+(deftest directory-listings-and-project-info-become-source-facts
+  ;; Blind guided collapsed (0/12, 2026-07-12) because layout discovery
+  ;; never accumulated: fs-list-directory / fs-get-project-info results
+  ;; were not source facts, so the view carried no memory of them and
+  ;; the model re-listed / re-rooted forever.
+  (let ((ledger (make-instance 'change-ledger)))
+    (apply-interaction
+     ledger (%interaction "fs-list-directory"
+                          :arguments (%hash "path" ".")
+                          :result (%hash "content"
+                                         (list (%hash "type" "text"
+                                                      "text" "3 entries in .
+[dir]  src
+[dir]  tests
+[file] smoke.asd")))
+                          :observation-seq 2))
+    (apply-interaction
+     ledger (%interaction "fs-get-project-info"
+                          :result (%hash "content"
+                                         (list (%hash "type" "text"
+                                                      "text" "Project root: /sandbox/000-smoke/")))
+                          :observation-seq 4))
+    (let ((info (first (source-facts ledger)))
+          (listing (second (source-facts ledger))))
+      (ok (= 2 (length (source-facts ledger))))
+      (ok (equal "." (source-fact-file listing)))
+      (ok (search "[dir]  src" (source-fact-content listing)))
+      ;; No path argument: the tool name labels the fact instead.
+      (ok (null (source-fact-file info)))
+      (ok (equal "fs-get-project-info" (source-fact-detail info)))
+      (ok (search "Project root:" (source-fact-content info))))))
+
+(deftest source-fact-content-reaches-the-ledger-capture-bound
+  ;; %result-excerpt used to call RESULT-TEXT with its default 200-char
+  ;; limit, silently capping every fact far below the ledger's own
+  ;; 480-char bound — even a small test file's deftest body never
+  ;; reached the view (blind guided re-read loop, 2026-07-12).
+  (let ((ledger (make-instance 'change-ledger))
+        (text (make-string 400 :initial-element #\x)))
+    (apply-interaction
+     ledger (%interaction "fs-read-file"
+                          :arguments (%hash "path" "tests/t.lisp")
+                          :result (%hash "content"
+                                         (list (%hash "type" "text"
+                                                      "text" text)))
+                          :observation-seq 2))
+    (ok (equal text (source-fact-content (first (source-facts ledger)))))))

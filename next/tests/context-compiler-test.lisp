@@ -292,3 +292,27 @@
   (let ((view (compile-context (%sample-world-model)
                                :decision-point :failure-analysis)))
     (ok (search "lru list ordering fix" view))))
+
+(deftest source-facts-dedupe-before-the-recent-window
+  ;; A thrashing model re-reading one file must not evict older distinct
+  ;; facts from the view: dedupe across ALL facts first, then take the
+  ;; recent window. With take-then-dedupe, six identical re-reads pushed
+  ;; every other fact out and the view forgot the layout (blind guided
+  ;; re-read loop, 2026-07-12).
+  (let ((*seq* 0) (world-model (make-standard-world-model)))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "lisp-read-file"
+                       :arguments (%hash "path" "src/main.lisp")
+                       :result (%hash "content"
+                                      (list (%hash "type" "text"
+                                                   "text" "(defun add (a b) (- a b))"))))
+    (dotimes (i 6)
+      (%feed-interaction world-model "fs-read-file"
+                         :arguments (%hash "path" "tests/t.lisp")
+                         :result (%hash "content"
+                                        (list (%hash "type" "text"
+                                                     "text" "(deftest add-works)")))))
+    (let ((view (compile-context world-model)))
+      (ok (search "src/main.lisp" view))
+      (ok (search "(defun add (a b) (- a b))" view))
+      (ok (search "(deftest add-works)" view)))))
