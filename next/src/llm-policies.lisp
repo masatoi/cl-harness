@@ -52,7 +52,11 @@
                 #:test-run-passed
                 #:clean-verified-p)
   (:import-from #:cl-harness-next/src/change-ledger
-                #:patches)
+                #:patches
+                #:patch-entry-ok-p
+                #:patch-entry-file)
+  (:import-from #:cl-harness-next/src/projection
+                #:+patch-tool-names+)
   (:export #:llm-step-policy
            #:guided-policy
            #:self-directed-policy
@@ -163,11 +167,25 @@ context view, or NIL."))
       (return-from %llm-step (%give-up "unparseable action: ~A" err)))
     (ecase (agent-action-type action)
       (:tool-call
-       (make-decision :kind :act
-                      :tool (agent-action-tool action)
-                      :arguments (agent-action-arguments action)
-                      :reason (or (agent-action-thought action)
-                                  "agent-chosen step")))
+       (let ((veto (%patch-veto policy action kernel)))
+         (if veto
+             ;; Refused BEFORE dispatch: no patch entry, no action
+             ;; event — the reason reaches the model as the next
+             ;; prompt's action error (the :record branch does not
+             ;; clear KERNEL-LAST-ACTION-ERROR).
+             (progn
+               (setf (kernel-last-action-error kernel) veto)
+               (make-decision :kind :record
+                              :payload (alexandria:plist-hash-table
+                                        (list "kind" "invariant"
+                                              "text" veto)
+                                        :test #'equal)
+                              :reason "test files are protected"))
+             (make-decision :kind :act
+                            :tool (agent-action-tool action)
+                            :arguments (agent-action-arguments action)
+                            :reason (or (agent-action-thought action)
+                                        "agent-chosen step")))))
       (:finding
        (make-decision :kind :record
                       :payload (alexandria:plist-hash-table
@@ -191,6 +209,17 @@ context view, or NIL."))
            (%give-up "model gave up: ~A"
                      (or (agent-action-summary action)
                          "(no summary)")))))))
+
+(defgeneric %patch-veto (policy action kernel)
+  (:documentation "Reason string when the policy refuses to dispatch
+ACTION (a :TOOL-CALL agent-action), or NIL to proceed. The default is
+no veto; GUIDED-POLICY vetoes test-file patches once a source patch is
+in flight (bottleneck 4 (b), 2026-07-12: a model chasing a phantom red
+weakened the acceptance instead of re-checking its verification
+call).")
+  (:method ((policy llm-step-policy) action kernel)
+    (declare (ignore action kernel))
+    nil))
 
 (defgeneric %preempt-finish-p (policy kernel)
   (:documentation "True when the harness should drive straight to the
@@ -272,6 +301,14 @@ finishes at the first green tests (via the mandatory clean gate) instead
 of waiting for the agent's :finish — addressing the weak-model
 done-recognition bottleneck.  Pass :green-stop nil to opt out and get the
 pure agent-driven finish.  See %PREEMPT-FINISH-P.")
+   (protect-test-files :initarg :protect-test-files :initform t
+                       :reader policy-protect-test-files-p
+                       :documentation "When true (the DEFAULT), patch
+tools are vetoed on test files ONCE a successful source patch exists —
+the observed bottleneck-4 vandalism is a model chasing a phantom red
+by weakening the acceptance mid-fix. Test-scaffold fixes BEFORE any
+source patch (003-missing-import's legitimate flow) stay allowed.
+Pass :protect-test-files nil to opt out.")
    (green-stop-spent :initform nil :accessor %green-stop-spent
                      :documentation "Guards green-stop to fire at most
 once per mission: set on the first fire and never cleared.  This both
@@ -281,6 +318,26 @@ away re-triggering on a later, genuinely-different green — past one
 failed clean gate the agent must drive an explicit :finish itself."))
   (:documentation "The guided dial (spec §6): the harness holds the
 agenda and invariants; the agent chooses each step."))
+
+(defun %test-file-path-p (path)
+  "True when PATH names a test file: a \"tests\" directory component,
+or a basename ending in -test.lisp / -tests.lisp."
+  (and (stringp path)
+       (let ((components (uiop:split-string path :separator '(#\/))))
+         (or (and (member "tests" (butlast components) :test #'equal) t)
+             (let ((base (first (last components))))
+               (and base
+                    (or (uiop:string-suffix-p base "-test.lisp")
+                        (uiop:string-suffix-p base "-tests.lisp"))
+                    t))))))
+
+(defun %source-patch-applied-p (world-model)
+  "True when a successful patch on a NON-test file exists — the fix is
+in flight and the acceptance (the tests) must not be weakened."
+  (some (lambda (patch)
+          (and (patch-entry-ok-p patch)
+               (not (%test-file-path-p (patch-entry-file patch)))))
+        (patches (world-model-projection world-model :changes))))
 
 (defun %canonical-command-lines (policy)
   "Render the exact load/verify invocations for the guided view.
@@ -334,6 +391,22 @@ back to agent-driven steps."
 
 (defmethod %note-preempt-fired ((policy guided-policy))
   (setf (%green-stop-spent policy) t))
+
+(defmethod %patch-veto ((policy guided-policy) action kernel)
+  (when (policy-protect-test-files-p policy)
+    (let ((tool (agent-action-tool action)))
+      (when (member tool +patch-tool-names+ :test #'string=)
+        (let* ((arguments (agent-action-arguments action))
+               (path (and (hash-table-p arguments)
+                          (or (gethash "file_path" arguments)
+                              (gethash "path" arguments)))))
+          (when (and (%test-file-path-p path)
+                     (%source-patch-applied-p (kernel-world-model kernel)))
+            (format nil "Invariant: test files are read-only in this fix ~
+mission once a source patch is applied — the failing test defines the ~
+acceptance. Rejected ~A on ~A before dispatch. If the tests look wrong, ~
+re-run them with the canonical run-tests command instead of editing them."
+                    tool path)))))))
 
 ;; --- Self-directed dial -----------------------------------------------------
 

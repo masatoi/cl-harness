@@ -22,6 +22,9 @@
   (:import-from #:cl-harness-next/src/exploration-ledger
                 #:findings
                 #:finding-hypothesis)
+  (:import-from #:cl-harness-next/src/change-ledger
+                #:patches
+                #:patch-entry-file)
   (:import-from #:cl-harness-next/src/kernel
                 #:make-kernel
                 #:kernel-world-model
@@ -115,6 +118,12 @@
                "{\"type\":\"tool_call\",\"tool\":\"lisp-edit-form\","
                "\"arguments\":{\"file_path\":\"a.lisp\","
                "\"content\":\"fix\"}}"))
+
+(defparameter *test-edit-json*
+  (concatenate 'string
+               "{\"type\":\"tool_call\",\"tool\":\"lisp-edit-form\","
+               "\"arguments\":{\"file_path\":\"tests/main-test.lisp\","
+               "\"content\":\"weakened\"}}"))
 
 (defparameter *finish-json*
   "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"done\"}")
@@ -401,3 +410,43 @@
         (ok (search "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
                     prompt))
         (ok (search "test not found" prompt))))))
+
+(deftest guided-blocks-test-file-patches-after-a-source-patch
+  ;; Bottleneck 4 (b): the observed vandalism pattern — a model that has
+  ;; already landed a source patch starts editing the TEST file while
+  ;; chasing a phantom red. Once a source patch is applied, test files
+  ;; are read-only: the edit is vetoed BEFORE dispatch (no patch entry)
+  ;; and the reason reaches the model as the next prompt's action error.
+  (let ((prompts (list nil)))
+    (with-dial-kernel (kernel :responses (list *edit-json* *test-edit-json*
+                                               *give-up-json*)
+                              :prompts-box prompts
+                              :policy-extra-args (list :green-stop nil))
+      (ok (eq :given-up (run-kernel kernel)))
+      (let ((changes (world-model-projection (kernel-world-model kernel)
+                                             :changes)))
+        (ok (= 1 (length (patches changes))))
+        (ok (equal "a.lisp" (patch-entry-file (first (patches changes))))))
+      (ok (search "read-only" (first (car prompts)))))))
+
+(deftest guided-allows-test-scaffold-fixes-before-any-source-patch
+  ;; 003-missing-import: the bug IS in the test scaffold. Before any
+  ;; source patch exists there is no in-flight fix to fake green for —
+  ;; the edit dispatches normally.
+  (with-dial-kernel (kernel :responses (list *test-edit-json* *give-up-json*)
+                            :policy-extra-args (list :green-stop nil))
+    (ok (eq :given-up (run-kernel kernel)))
+    (let ((changes (world-model-projection (kernel-world-model kernel)
+                                           :changes)))
+      (ok (= 1 (length (patches changes))))
+      (ok (equal "tests/main-test.lisp"
+                 (patch-entry-file (first (patches changes))))))))
+
+(deftest guided-test-protection-can-be-opted-out
+  (with-dial-kernel (kernel :responses (list *edit-json* *test-edit-json*
+                                             *give-up-json*)
+                            :policy-extra-args (list :protect-test-files nil
+                                                     :green-stop nil))
+    (ok (eq :given-up (run-kernel kernel)))
+    (ok (= 2 (length (patches (world-model-projection
+                               (kernel-world-model kernel) :changes)))))))
