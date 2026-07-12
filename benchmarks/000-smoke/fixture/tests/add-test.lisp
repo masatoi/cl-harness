@@ -1,4 +1,4 @@
-;;;; tests/fixtures/000-smoke/tests/add-test.lisp
+;;;; tests/add-test.lisp
 ;;;;
 ;;;; Failing rove test exposing the bug in smoke:add.
 

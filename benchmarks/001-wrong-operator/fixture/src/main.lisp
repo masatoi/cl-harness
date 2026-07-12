@@ -1,9 +1,9 @@
-(defpackage #:wrong-op/src/main
-  (:nicknames #:wrong-op)
+(defpackage #:wrong-operator/src/main
+  (:nicknames #:wrong-operator)
   (:use #:cl)
   (:export #:max-of))
 
-(in-package #:wrong-op/src/main)
+(in-package #:wrong-operator/src/main)
 
 (defun max-of (a b)
   "Return the larger of A and B."

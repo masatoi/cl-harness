@@ -1,4 +1,4 @@
-;;;; tests/fixtures/000-smoke/smoke.asd
+;;;; smoke.asd
 ;;;;
 ;;;; Phase 3.5 end-to-end smoke fixture (package-inferred-system layout
 ;;;; mirroring cl-harness's own tests). The ADD function in src/add.lisp

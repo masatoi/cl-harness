@@ -1,8 +1,8 @@
-(defpackage #:wrong-op/tests/main-test
+(defpackage #:wrong-operator/tests/main-test
   (:use #:cl #:rove)
-  (:import-from #:wrong-op #:max-of))
+  (:import-from #:wrong-operator #:max-of))
 
-(in-package #:wrong-op/tests/main-test)
+(in-package #:wrong-operator/tests/main-test)
 
 (deftest max-of-returns-larger
   (testing "max-of 5 3 should be 5"
