@@ -1,0 +1,210 @@
+;;;; src/agent/template-protocol.lisp
+;;;;
+;;;; The edit-template protocol: each template kind (body / head /
+;;;; defpackage-clause / insert-definition) implements four generics —
+;;;; prompt construction, reply extraction/validation, tool-call
+;;;; construction, and the positive done-evidence predicate. The
+;;;; template-fix FSM (template-policy.lisp) drives kinds only through
+;;;; this protocol. Spec:
+;;;; docs/superpowers/specs/2026-07-17-template-fix-vocabulary-design.md
+
+(defpackage #:cl-harness/src/agent/template-protocol
+  (:use #:cl)
+  (:import-from #:cl-harness/src/agent/action
+                #:strip-code-fence)
+  (:export ;; target
+           #:edit-target
+           #:make-edit-target
+           #:target-kind
+           #:target-symbol
+           #:target-file
+           #:target-form-type
+           #:target-form-name
+           #:target-head
+           #:target-contract
+           #:target-original-body
+           #:target-payload
+           #:target-edited-p
+           ;; protocol
+           #:template-system-prompt
+           #:template-prompt
+           #:template-extract
+           #:template-edit-decision
+           #:template-resolved-p
+           #:find-template
+           #:register-template
+           ;; shared reader helpers
+           #:+whitespace+
+           #:strip-reply
+           #:read-body-forms
+           #:read-spans
+           #:definition-form-p
+           #:method-form-p
+           #:extract-definition-body
+           #:degenerate-body-p
+           #:entry-mentions-p
+           #:default-symbol-resolved-p))
+
+(in-package #:cl-harness/src/agent/template-protocol)
+
+(defstruct (edit-target (:conc-name target-))
+  "One hole to fill. KIND is the template keyword (:body / :head /
+:defpackage-clause / :insert-definition). SYMBOL is the test-visible
+operator name (upcased string) used for done evidence; FILE the source
+path; FORM-TYPE / FORM-NAME the lisp-edit-form matcher of the EXISTING
+form (for :insert-definition the anchor is chosen by the harness);
+HEAD / CONTRACT / ORIGINAL-BODY as in the body template; PAYLOAD a
+kind-specific plist; EDITED-P is set once an edit landed (drives
+park-time snapshot restore)."
+  (kind :body) symbol file (form-type "defmethod") form-name head
+  contract original-body payload (edited-p nil))
+
+;;; --- Shared reader helpers -------------------------------------------------
+;;; Copied from template-policy.lisp (Task 3 deletes the originals).
+;;; LLM replies are parsed with the real Lisp reader (*read-eval* nil):
+;;; it handles strings, comments, char literals, and nesting that a
+;;; hand-written char scanner would botch.
+
+(defparameter +whitespace+ '(#\Space #\Tab #\Newline #\Return #\Page))
+
+(defun strip-reply (raw)
+  "Trim whitespace and one markdown fence off RAW."
+  (string-trim +whitespace+ (strip-code-fence raw)))
+
+(defun definition-form-p (form)
+  "True when FORM is a top-level definition (defmethod/defun/...)."
+  (and (consp form)
+       (symbolp (first form))
+       (member (symbol-name (first form))
+               '("DEFMETHOD" "DEFUN" "DEFGENERIC" "DEFCLASS" "DEFMACRO")
+               :test #'string=)))
+
+(defun method-form-p (form)
+  "True when FORM is a defmethod/defun — a method/function definition
+whose body can be meaningfully unwrapped. Other definition forms
+(defgeneric/defclass/defmacro) are NOT unwrappable into a method body."
+  (and (consp form)
+       (symbolp (first form))
+       (member (symbol-name (first form)) '("DEFMETHOD" "DEFUN")
+               :test #'string=)))
+
+(defun read-body-forms (text package)
+  "Read every top-level form from TEXT under *read-eval* nil in PACKAGE.
+Returns (values forms end-position error-string); ERROR-STRING non-NIL
+means TEXT was unbalanced/unreadable."
+  (let ((*package* package)
+        (*read-eval* nil)
+        (forms '())
+        (end 0))
+    (handler-case
+        (with-input-from-string (stream text)
+          (loop
+            (let ((form (read stream nil stream)))
+              (when (eq form stream) (return))
+              (push form forms)
+              (setf end (file-position stream)))))
+      (error (condition)
+        (return-from read-body-forms
+          (values (nreverse forms) end (princ-to-string condition)))))
+    (values (nreverse forms) end nil)))
+
+(defun read-spans (text package)
+  "Read top-level forms from TEXT in PACKAGE (*read-eval* nil), returning
+a list of (form start end) character spans. (values spans error-p msg)."
+  (let ((*package* package) (*read-eval* nil) (spans '()))
+    (handler-case
+        (with-input-from-string (stream text)
+          (loop
+            (let ((start (file-position stream))
+                  (form (read stream nil stream)))
+              (when (eq form stream) (return))
+              (push (list form start (file-position stream)) spans))))
+      (error (condition)
+        (return-from read-spans
+          (values (nreverse spans) t (princ-to-string condition)))))
+    (values (nreverse spans) nil nil)))
+
+(defun extract-definition-body (form)
+  "Body forms of a whole (defmethod ...)/(defun ...) FORM; header discarded."
+  (let ((rest (cddr form)))
+    ;; skip method qualifiers (non-list atoms) before the lambda-list
+    (loop while (and rest (not (listp (first rest)))) do (pop rest))
+    ;; drop the lambda-list; the rest is the body
+    (rest rest)))
+
+(defun degenerate-body-p (forms)
+  "True when FORMS is a stub-equivalent body: after dropping leading
+declarations and a leading docstring, nothing or a single literal
+constant remains."
+  (let ((rest (remove-if (lambda (f)
+                           (and (consp f) (symbolp (first f))
+                                (string= (symbol-name (first f)) "DECLARE")))
+                         forms)))
+    (when (and (cdr rest) (stringp (first rest)))
+      (setf rest (cdr rest)))
+    (or (null rest)
+        (and (= 1 (length rest))
+             (let ((f (first rest)))
+               (or (null f) (eq f t) (keywordp f) (numberp f) (stringp f)))))))
+
+(defun %mentions (sym-name text)
+  (and (stringp text) (search sym-name text :test #'char-equal) t))
+
+(defun entry-mentions-p (entry sym-name)
+  "True when a failed_tests ENTRY names SYM-NAME in its form/description/name."
+  (and (hash-table-p entry)
+       (or (%mentions sym-name (gethash "form" entry))
+           (%mentions sym-name (gethash "description" entry))
+           (%mentions sym-name (gethash "test_name" entry)))))
+
+;;; --- Protocol generics and registry ----------------------------------------
+
+(defgeneric template-system-prompt (template)
+  (:documentation "The oracle system prompt for this template kind."))
+
+(defgeneric template-prompt (template target &key class-text feedback
+                                                  failed-tests goal)
+  (:documentation "The per-target user prompt. CLASS-TEXT / FEEDBACK /
+FAILED-TESTS / GOAL are optional context strings supplied by the FSM."))
+
+(defgeneric template-extract (template raw target &key package)
+  (:documentation "Validate RAW (the LLM reply) into edit content.
+Returns (values candidate NIL NIL) or (values NIL reason feedback)."))
+
+(defgeneric template-edit-decision (template target candidate &key file-text)
+  (:documentation "Build the fully harness-owned edit decision (a
+kernel decision object) for CANDIDATE. FILE-TEXT is the pre-edit file
+snapshot when the kind needs to locate/slice existing source. Returns
+\(values decision NIL) or (values NIL feedback) when the target cannot
+be located."))
+
+(defgeneric template-resolved-p (template target result)
+  (:documentation "Positive done evidence for TARGET given a run-tests
+RESULT hash. Never true on tool errors or detail-less data."))
+
+(defvar *templates* (make-hash-table :test 'eq)
+  "Registry: template kind keyword -> singleton template instance.")
+
+(defun register-template (kind instance)
+  "Register INSTANCE as the implementation of KIND."
+  (setf (gethash kind *templates*) instance))
+
+(defun find-template (kind)
+  "The template instance for KIND, or an error listing known kinds."
+  (or (gethash kind *templates*)
+      (error "unknown template kind ~S (known: ~{~S~^ ~})"
+             kind (loop for k being the hash-keys of *templates* collect k))))
+
+(defun default-symbol-resolved-p (target result)
+  "The shared positive-evidence predicate: suite green, or failed_tests
+present and TARGET's symbol absent from them. Tool errors and
+detail-less failures are NOT resolved."
+  (when (hash-table-p result)
+    (let* ((failed (gethash "failed_tests" result))
+           (failures (coerce (or failed #()) 'list))
+           (sym (target-symbol target)))
+      (cond
+        (failures
+         (notany (lambda (entry) (entry-mentions-p entry sym)) failures))
+        ((eql (gethash "failed" result) 0) t)
+        (t nil)))))

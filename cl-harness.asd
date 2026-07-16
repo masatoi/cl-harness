@@ -79,6 +79,7 @@
                "cl-harness/tests/agent/review-oracle-test"
                "cl-harness/tests/agent/scripted-policy-test"
                "cl-harness/tests/agent/template-policy-test"
+               "cl-harness/tests/agent/template-protocol-test"
                "cl-harness/tests/agent/verification-ledger-test"
                "cl-harness/tests/agent/verification-oracle-test"
                "cl-harness/tests/agent/world-model-test")
