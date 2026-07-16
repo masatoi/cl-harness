@@ -7,21 +7,21 @@
 
 (defpackage #:cl-harness-next/src/miner
   (:use #:cl)
-  (:import-from #:cl-harness-next/src/event
+  (:import-from #:cl-harness/src/agent/event
                 #:event-type
                 #:event-payload)
-  (:import-from #:cl-harness-next/src/event-log
+  (:import-from #:cl-harness/src/agent/event-log
                 #:read-events)
-  (:import-from #:cl-harness-next/src/world-model
+  (:import-from #:cl-harness/src/agent/world-model
                 #:make-standard-world-model
                 #:build-world-model
                 #:world-model-projection)
-  (:import-from #:cl-harness-next/src/change-ledger
+  (:import-from #:cl-harness/src/agent/change-ledger
                 #:patches
                 #:patch-entry-ok-p)
-  (:import-from #:cl-harness-next/src/verification-ledger
+  (:import-from #:cl-harness/src/agent/verification-ledger
                 #:clean-verified-p)
-  (:import-from #:cl-harness-next/src/governor
+  (:import-from #:cl-harness/src/agent/governor
                 #:governor
                 #:governor-action-count
                 #:governor-stalled-verify-cycles)

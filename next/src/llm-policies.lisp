@@ -11,7 +11,7 @@
 
 (defpackage #:cl-harness-next/src/llm-policies
   (:use #:cl)
-  (:import-from #:cl-harness-next/src/kernel
+  (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
                 #:make-decision
@@ -19,19 +19,19 @@
                 #:kernel-last-action-error
                 #:kernel-world-model
                 #:kernel-environment)
-  (:import-from #:cl-harness-next/src/scripted-policy
+  (:import-from #:cl-harness/src/agent/scripted-policy
                 #:policy-system
                 #:policy-test-system)
-  (:import-from #:cl-harness-next/src/oracle
+  (:import-from #:cl-harness/src/agent/oracle
                 #:verdict-pass-p)
-  (:import-from #:cl-harness-next/src/verification-oracle
+  (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
-  (:import-from #:cl-harness-next/src/context-compiler
+  (:import-from #:cl-harness/src/agent/context-compiler
                 #:compile-context
                 #:render-tool-schemas)
-  (:import-from #:cl-harness-next/src/environment
+  (:import-from #:cl-harness/src/agent/environment
                 #:environment-action-space)
-  (:import-from #:cl-harness-next/src/action
+  (:import-from #:cl-harness/src/agent/action
                 #:obtain-action
                 #:action-error-hint
                 #:agent-action-type
@@ -44,18 +44,18 @@
                 #:agent-action-probe
                 #:agent-action-finding
                 #:agent-action-decision)
-  (:import-from #:cl-harness-next/src/world-model
+  (:import-from #:cl-harness/src/agent/world-model
                 #:world-model-projection)
-  (:import-from #:cl-harness-next/src/verification-ledger
+  (:import-from #:cl-harness/src/agent/verification-ledger
                 #:last-test
                 #:test-run-failed
                 #:test-run-passed
                 #:clean-verified-p)
-  (:import-from #:cl-harness-next/src/change-ledger
+  (:import-from #:cl-harness/src/agent/change-ledger
                 #:patches
                 #:patch-entry-ok-p
                 #:patch-entry-file)
-  (:import-from #:cl-harness-next/src/projection
+  (:import-from #:cl-harness/src/agent/projection
                 #:+patch-tool-names+)
   (:export #:llm-step-policy
            #:guided-policy

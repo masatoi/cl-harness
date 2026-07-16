@@ -16,14 +16,23 @@ Public CLI surface (`fix` / `bench` / `develop` / `scaffold`) is
 stable. Versioned changes live in `docs/release-notes/`; per-run
 benchmark effect measurements live in `docs/benchmarks/`.
 
-### next/ — autonomous-harness redesign (experimental)
+### src/agent/ + next/ — autonomous-harness redesign
 
 For a zero-to-running, end-to-end walkthrough of driving an autonomous
-fix mission against your own project with `cl-harness-next`, see
+fix mission against your own project, see
 [`next/README.md`](next/README.md).
 
-`cl-harness-next` (sources under `next/`) is the greenfield redesign
-substrate from
+The redesign's **adopted agent core graduated to the mainline system**
+(2026-07-17): sources under `src/agent/`, packages
+`cl-harness/src/agent/<name>`, facade `cl-harness/src/agent/main`
+(nickname `cl-harness-agent`) — kernel, world model, ledgers, oracles,
+governor, model/MCP glue, and the scripted / template / authoring
+policies. `cl-harness-next` (sources under `next/`) now holds only the
+not-yet-adopted remainder — the guided/adaptive dials, policy packs,
+bench, and the L5 miner/variant/improver loop — and re-exports the
+core facade, so existing `cl-harness-next` callers work unchanged.
+
+The redesign follows
 `docs/superpowers/specs/2026-06-11-autonomous-harness-redesign-design.md`.
 SP1 ships the L0 event log (JSONL event sourcing) and policy pack
 (versioned, fingerprinted prompt/config bundles); SP2 adds the L1
@@ -100,10 +109,17 @@ to a mean 7.75/12 (n=4); the follow-up test-file invariant and
 run-tests invocation-discard hardening held that mean while cutting
 run variance (stdev 1.5 → 0.96) and tripling the stable-4/4 fixtures.
 Full detail and the remaining full-replacement gates:
-`docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`.
+`docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`
+(verdict re-confirmed 2026-07-17 by a reproduction sweep, Postscript 3).
 The legacy CLI (`fix`/`bench`/`develop`/`scaffold`) remains the
 production entry point for blind fixes, goal-decomposition development
 (`develop` has no next equivalent), and shell workflows.
+
+Following the confirmation, the adopted core was moved into the
+mainline system (see `src/agent/` above): load `cl-harness` and use
+the `cl-harness-agent` facade for the adopted API; loading
+`cl-harness-next` is only needed for the experimental dials and the
+L5 loop.
 
 ## Quick start
 

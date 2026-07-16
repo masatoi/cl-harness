@@ -34,8 +34,16 @@
   **正式採用基盤**です（同一 12 fixture・同一モデルの直接対決で旧来版 fix 11/12 に対し
   scripted+hint 11/12、LLM 呼び出しは 1〜2 回/件。
   [`../docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md`](../docs/benchmarks/results-2026-07-12-legacy-vs-next-head-to-head.md)）。
-  **ブラインド自律探索（hint 無し guided）はまだ旧来版が優位**（平均 5.5/12 vs 11/12）なので、
-  その用途と `develop` / CLI は引き続き安定版を使ってください。API は spec
+  **ブラインド自律探索（hint 無し guided）はまだ旧来版が優位**（平均 7.75/12・stdev 0.96
+  vs 11/12。2026-07-17 の採用最終確認走行でも 7/12・8/12 と帯内再現）なので、
+  その用途と `develop` / CLI は引き続き安定版を使ってください。
+- **コードの所在（2026-07-17 移動）**: 採用コア（kernel・world model・ledger・oracle・
+  governor・model/MCP・scripted/template/authoring）は本流システムへ移動しました —
+  ソースは `src/agent/`、パッケージは `cl-harness/src/agent/<name>`、ファサードは
+  `cl-harness/src/agent/main`（nickname **`cl-harness-agent`**、`cl-harness` のロードで
+  入ります）。`next/` に残るのは未採用の実験系（guided/adaptive ダイヤル・policy pack・
+  bench・L5 miner/variant/improver）だけで、`cl-harness-next` ファサードはコアを
+  再輸出しているため本 README のコード例はそのまま動きます。API は spec
   [`../docs/superpowers/specs/2026-06-11-autonomous-harness-redesign-design.md`](../docs/superpowers/specs/2026-06-11-autonomous-harness-redesign-design.md)
   に沿って育っています。
 

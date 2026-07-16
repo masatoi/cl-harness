@@ -7,7 +7,7 @@
 (asdf:load-system :cl-harness-next)
 ;; template-policy is reached only via the test system today (adaptive
 ;; wiring is a follow-up), so pull its package in explicitly.
-(asdf:load-system "cl-harness-next/src/template-policy")
+(asdf:load-system "cl-harness/src/agent/template-policy")
 
 (defpackage #:run-template (:use #:cl #:cl-harness-next))
 (in-package #:run-template)
@@ -30,13 +30,13 @@
 (defparameter *snippet-fn*
   (make-judge-fn *provider*
                  :system-prompt
-                 cl-harness-next/src/template-policy:+template-snippet-system-prompt+))
+                 cl-harness/src/agent/template-policy:+template-snippet-system-prompt+))
 
 (defparameter *class-text*
   "(defclass histogram () ((table :initform (make-hash-table :test 'eql) :accessor histogram-table)))")
 
 (defun tgt (sym head contract)
-  (cl-harness-next/src/template-policy:make-fix-target
+  (cl-harness/src/agent/template-policy:make-fix-target
    :symbol sym :file "src/main.lisp" :form-type "defmethod"
    :form-name head :head head :contract contract))
 
@@ -67,12 +67,12 @@
   (if (uiop:getenv "CLH_DISCOVER")
       ;; B2: no injected targets — the FSM reads src/main.lisp and discovers
       ;; the stubs + class + package itself.
-      (make-instance 'cl-harness-next/src/template-policy:template-fix-policy
+      (make-instance 'cl-harness/src/agent/template-policy:template-fix-policy
                      :system "clh-histogram" :test-system "clh-histogram/tests"
                      :snippet-fn *snippet-fn*
                      :source-files (list "src/main.lisp")
                      :clear-fasls t :k 3)
-      (make-instance 'cl-harness-next/src/template-policy:template-fix-policy
+      (make-instance 'cl-harness/src/agent/template-policy:template-fix-policy
                      :system "clh-histogram" :test-system "clh-histogram/tests"
                      :sut-package "CLH-HISTOGRAM/SRC/MAIN"
                      :snippet-fn *snippet-fn* :class-text *class-text*

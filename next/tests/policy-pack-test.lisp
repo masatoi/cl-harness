@@ -19,7 +19,12 @@
                 #:pack-oracle-profile
                 #:pack-dial-rule
                 #:pack-fingerprint
-                #:pack-tool-policy))
+                #:pack-tool-policy)
+  (:import-from #:cl-harness/src/agent/oracle
+                #:evaluate
+                #:verdict-oracle)
+  (:import-from #:cl-harness/src/agent/review-oracle
+                #:review-oracle))
 
 (in-package #:cl-harness-next/tests/policy-pack-test)
 
@@ -162,3 +167,24 @@
                           :tool-policies ((:rules (\"fs-*\"))))")
     (ok (handler-case (progn (load-policy-pack path) nil)
           (policy-pack-invalid () t)))))
+
+(deftest oracle-profile-feeds-review-oracle
+  ;; Moved from review-oracle-test when the agent core graduated to
+  ;; the mainline: exercises the pack -> oracle-profile -> review-oracle
+  ;; integration, which is a policy-pack feature.
+  (uiop:with-temporary-file (:pathname path :type "sexp")
+    (with-open-file (out path :direction :output :if-exists :supersede
+                              :external-format :utf-8)
+      (write-string "(:name \"p\" :version \"0.1.0\"
+                      :oracle-profiles ((:id :review-tests
+                                         :strictness :strict
+                                         :instructions \"No skip.\")))"
+                    out))
+    (let* ((pack (load-policy-pack path))
+           (oracle (make-instance 'review-oracle
+                                  :profile (pack-oracle-profile
+                                            pack :review-tests)
+                                  :judge-fn (lambda (prompt)
+                                              (declare (ignore prompt))
+                                              "REJECT: no"))))
+      (ok (eq :review-tests (verdict-oracle (evaluate oracle "tests")))))))

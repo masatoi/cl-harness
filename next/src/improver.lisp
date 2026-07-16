@@ -9,7 +9,7 @@
 
 (defpackage #:cl-harness-next/src/improver
   (:use #:cl)
-  (:import-from #:cl-harness-next/src/event-log
+  (:import-from #:cl-harness/src/agent/event-log
                 #:emit-event)
   (:import-from #:cl-harness-next/src/policy-pack
                 #:load-policy-pack

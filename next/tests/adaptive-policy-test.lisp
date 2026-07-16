@@ -6,32 +6,32 @@
 
 (defpackage #:cl-harness-next/tests/adaptive-policy-test
   (:use #:cl #:rove)
-  (:import-from #:cl-harness-next/src/mcp-client
+  (:import-from #:cl-harness/src/agent/mcp-client
                 #:make-mcp-client)
-  (:import-from #:cl-harness-next/src/environment
+  (:import-from #:cl-harness/src/agent/environment
                 #:make-cl-mcp-environment)
-  (:import-from #:cl-harness-next/src/event-log
+  (:import-from #:cl-harness/src/agent/event-log
                 #:open-event-log
                 #:emit-event
                 #:read-events)
-  (:import-from #:cl-harness-next/src/event
+  (:import-from #:cl-harness/src/agent/event
                 #:event-type
                 #:event-payload
                 #:make-harness-event)
-  (:import-from #:cl-harness-next/src/projection
+  (:import-from #:cl-harness/src/agent/projection
                 #:apply-event)
-  (:import-from #:cl-harness-next/src/world-model
+  (:import-from #:cl-harness/src/agent/world-model
                 #:world-model-projection
                 #:make-world-model
                 #:build-world-model)
-  (:import-from #:cl-harness-next/src/verification-ledger
+  (:import-from #:cl-harness/src/agent/verification-ledger
                 #:clean-verified-p)
-  (:import-from #:cl-harness-next/src/governor
+  (:import-from #:cl-harness/src/agent/governor
                 #:governor
                 #:governor-consecutive-failed-patches
                 #:progress-stalled
                 #:budget-exhausted)
-  (:import-from #:cl-harness-next/src/kernel
+  (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
                 #:make-decision
@@ -42,7 +42,7 @@
                 #:run-kernel)
   (:import-from #:cl-harness-next/src/llm-policies
                 #:self-directed-policy)
-  (:import-from #:cl-harness-next/src/scripted-policy
+  (:import-from #:cl-harness/src/agent/scripted-policy
                 #:scripted-fix-policy)
   (:import-from #:cl-harness-next/src/adaptive-policy
                 #:adaptive-policy
@@ -53,10 +53,10 @@
 ;; The dial-transport and canned JSON live in llm-policies-test;
 ;; tests here import that package's package-qualified symbols would
 ;; couple test files, so the transport is duplicated minimally.
-(defclass stall-transport (cl-harness-next/src/mcp-client:mcp-transport)
+(defclass stall-transport (cl-harness/src/agent/mcp-client:mcp-transport)
   ((fixed-p :initform nil :accessor stall-fixed-p)))
 
-(defmethod cl-harness-next/src/mcp-client:transport-send-request
+(defmethod cl-harness/src/agent/mcp-client:transport-send-request
     ((transport stall-transport) body)
   (let* ((parsed (yason:parse body))
          (id (gethash "id" parsed))

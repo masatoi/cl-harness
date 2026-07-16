@@ -9,22 +9,22 @@
 
 (defpackage #:cl-harness-next/src/adaptive-policy
   (:use #:cl)
-  (:import-from #:cl-harness-next/src/projection
+  (:import-from #:cl-harness/src/agent/projection
                 #:projection
                 #:apply-event)
-  (:import-from #:cl-harness-next/src/event
+  (:import-from #:cl-harness/src/agent/event
                 #:event-type
                 #:event-payload)
-  (:import-from #:cl-harness-next/src/event-log
+  (:import-from #:cl-harness/src/agent/event-log
                 #:emit-event)
-  (:import-from #:cl-harness-next/src/kernel
+  (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
                 #:handle-intervention
                 #:decision-kind
                 #:kernel-governor
                 #:kernel-event-log)
-  (:import-from #:cl-harness-next/src/governor
+  (:import-from #:cl-harness/src/agent/governor
                 #:progress-stalled
                 #:budget-exhausted
                 #:intervention-governor

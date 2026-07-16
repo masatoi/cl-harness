@@ -10,7 +10,7 @@
 
 (deftest facade-package-exists
   (ok (find-package '#:cl-harness-next))
-  (ok (equal "0.1.0" (cl-harness-next:substrate-version))))
+  (ok (equal "0.2.0" (cl-harness-next:substrate-version))))
 
 (deftest run-start-records-pack-fingerprint
   ;; SP1 acceptance: a run can durably record which policy pack it

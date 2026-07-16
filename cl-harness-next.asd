@@ -1,16 +1,23 @@
 ;;;; cl-harness-next.asd
 ;;;;
-;;;; Greenfield redesign substrate (spec:
+;;;; Experimental layer of the autonomous harness redesign (spec:
 ;;;; docs/superpowers/specs/2026-06-11-autonomous-harness-redesign-design.md).
-;;;; Coexists with the legacy "cl-harness" system; sources live under next/.
+;;;; The adopted agent core lives in the mainline system under
+;;;; src/agent/ (facade cl-harness/src/agent/main, nickname
+;;;; cl-harness-agent); this system keeps the not-yet-adopted modules
+;;;; (guided/adaptive dials, policy packs, bench, L5 loop) under next/
+;;;; and re-exports the core facade for backward compatibility.
 
 (asdf:defsystem "cl-harness-next"
   :class :package-inferred-system
   :pathname "next"
-  :description "L0 substrate for the autonomous cl-harness redesign."
+  :description "Experimental layer of the autonomous cl-harness redesign
+(guided/adaptive dials, policy packs, bench, L5 miner/variant/improver).
+The adopted agent core graduated to the mainline cl-harness system
+(src/agent/); this system re-exports it for backward compatibility."
   :author "cl-harness contributors"
   :license "MIT"
-  :version "0.1.0"
+  :version "0.2.0"
   :depends-on ("alexandria"
                "yason"
                "local-time"
@@ -27,37 +34,9 @@
   :depends-on ("rove"
                "cl-harness-next"
                "cl-harness-next/tests/main-test"
-               "cl-harness-next/tests/event-test"
-               "cl-harness-next/tests/event-log-test"
                "cl-harness-next/tests/policy-pack-test"
-               "cl-harness-next/tests/mcp-client-test"
-               "cl-harness-next/tests/mcp-stdio-test"
-               "cl-harness-next/tests/action-space-test"
-               "cl-harness-next/tests/environment-test"
-               "cl-harness-next/tests/projection-test"
-               "cl-harness-next/tests/goal-projection-test"
-               "cl-harness-next/tests/exploration-ledger-test"
-               "cl-harness-next/tests/change-ledger-test"
-               "cl-harness-next/tests/verification-ledger-test"
-               "cl-harness-next/tests/world-model-test"
-               "cl-harness-next/tests/context-compiler-test"
-               "cl-harness-next/tests/oracle-test"
-               "cl-harness-next/tests/invariant-oracle-test"
-               "cl-harness-next/tests/verification-oracle-test"
-               "cl-harness-next/tests/review-oracle-test"
-               "cl-harness-next/tests/governor-test"
-               "cl-harness-next/tests/model-test"
-               "cl-harness-next/tests/action-test"
-               "cl-harness-next/tests/judge-test"
-               "cl-harness-next/tests/json-test"
-               "cl-harness-next/tests/kernel-test"
-               "cl-harness-next/tests/scripted-policy-test"
-               "cl-harness-next/tests/template-policy-test"
-               "cl-harness-next/tests/authoring-policy-test"
                "cl-harness-next/tests/llm-policies-test"
                "cl-harness-next/tests/adaptive-policy-test"
-               "cl-harness-next/tests/mission-test"
-               "cl-harness-next/tests/mission-runner-test"
                "cl-harness-next/tests/bench-test"
                "cl-harness-next/tests/miner-test"
                "cl-harness-next/tests/variant-test"

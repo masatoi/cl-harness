@@ -5,7 +5,7 @@
 
 (defpackage #:cl-harness-next/tests/miner-test
   (:use #:cl #:rove)
-  (:import-from #:cl-harness-next/src/event-log
+  (:import-from #:cl-harness/src/agent/event-log
                 #:open-event-log
                 #:emit-event)
   (:import-from #:cl-harness-next/src/miner

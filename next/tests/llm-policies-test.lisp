@@ -7,25 +7,25 @@
 
 (defpackage #:cl-harness-next/tests/llm-policies-test
   (:use #:cl #:rove)
-  (:import-from #:cl-harness-next/src/mcp-client
+  (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
                 #:transport-send-request
                 #:make-mcp-client)
-  (:import-from #:cl-harness-next/src/environment
+  (:import-from #:cl-harness/src/agent/environment
                 #:make-cl-mcp-environment)
-  (:import-from #:cl-harness-next/src/event-log
+  (:import-from #:cl-harness/src/agent/event-log
                 #:open-event-log)
-  (:import-from #:cl-harness-next/src/world-model
+  (:import-from #:cl-harness/src/agent/world-model
                 #:world-model-projection)
-  (:import-from #:cl-harness-next/src/verification-ledger
+  (:import-from #:cl-harness/src/agent/verification-ledger
                 #:clean-verified-p)
-  (:import-from #:cl-harness-next/src/exploration-ledger
+  (:import-from #:cl-harness/src/agent/exploration-ledger
                 #:findings
                 #:finding-hypothesis)
-  (:import-from #:cl-harness-next/src/change-ledger
+  (:import-from #:cl-harness/src/agent/change-ledger
                 #:patches
                 #:patch-entry-file)
-  (:import-from #:cl-harness-next/src/kernel
+  (:import-from #:cl-harness/src/agent/kernel
                 #:make-kernel
                 #:kernel-world-model
                 #:run-kernel)
@@ -34,7 +34,7 @@
                 #:self-directed-policy
                 #:policy-green-stop-p
                 #:%clean-oracle)
-  (:import-from #:cl-harness-next/src/verification-oracle
+  (:import-from #:cl-harness/src/agent/verification-oracle
                 #:oracle-clear-fasls-p))
 
 (in-package #:cl-harness-next/tests/llm-policies-test)
@@ -359,10 +359,10 @@
   (let ((policy (make-instance 'guided-policy
                                :system "s" :test-system "s/tests"
                                :step-fn (constantly ""))))
-    (ok (equal "s" (cl-harness-next/src/scripted-policy:policy-system
+    (ok (equal "s" (cl-harness/src/agent/scripted-policy:policy-system
                     policy)))
     (ok (equal "s/tests"
-               (cl-harness-next/src/scripted-policy:policy-test-system
+               (cl-harness/src/agent/scripted-policy:policy-test-system
                 policy)))))
 
 (deftest clear-fasls-threads-to-the-clean-oracle

@@ -75,9 +75,16 @@ mallet src/*.lisp
 
 ```
 cl-harness.asd    ASDF system (package-inferred-system) + tests system
-src/              Implementation (Phase 0: main, config, log, cli)
-next/             Greenfield redesign (system cl-harness-next; spec 2026-06-11)
-tests/            Rove test suites (mirrored naming: *-test.lisp)
+src/              Legacy harness implementation (fix/bench/develop, CLI)
+src/agent/        Adopted agent core, graduated from next/ (kernel, world
+                  model, oracles, governor, model/MCP glue, scripted/
+                  template/authoring policies; facade nickname
+                  cl-harness-agent)
+next/             Experimental remainder (system cl-harness-next: guided/
+                  adaptive dials, policy packs, bench, L5 miner/variant/
+                  improver; re-exports the agent core for compatibility)
+tests/            Rove test suites (mirrored naming: *-test.lisp;
+                  tests/agent/ mirrors src/agent/)
 docs/             PRD and design notes (cl-harness-prd.md, ...)
 prompts/          System prompts for AI agents
 .claude/          Project-local Claude Code skills, commands, settings
@@ -86,9 +93,9 @@ prompts/          System prompts for AI agents
 
 Each `src/<name>.lisp` defines package `cl-harness/src/<name>`; the public
 facade `cl-harness/src/main` (nickname `cl-harness`) re-exports user-facing
-symbols via `:import-from` + `:export`. Add a new file by extending
+symbols via `:import-from` + `:export`. The agent core mirrors this one
+level down: `src/agent/<name>.lisp` defines `cl-harness/src/agent/<name>`,
+with facade `cl-harness/src/agent/main` (nickname `cl-harness-agent`).
+The adopted API is deliberately NOT merged into the `cl-harness` nickname
+(21 symbol names collide with legacy exports). Add a new file by extending
 `cl-harness.asd`'s `:depends-on` chain.
-
-Planned additions per PRD §10 / §16: `src/agent`, `src/mcp`, `src/model`,
-`src/workflow/*`, `src/patch`, `src/verify`, `src/bench`, plus `benchmarks/`
-and `scripts/`. Add them as the corresponding phase ships, not before.

@@ -9,7 +9,7 @@
 
 (defpackage #:cl-harness-next/src/variant
   (:use #:cl)
-  (:import-from #:cl-harness-next/src/json
+  (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
   (:import-from #:cl-harness-next/src/policy-pack
                 #:pack-name

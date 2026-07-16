@@ -5,7 +5,7 @@
   :description "Runtime-native coding agent harness for Common Lisp."
   :author "cl-harness contributors"
   :license "MIT"
-  :version "0.6.0"
+  :version "0.7.0"
   :depends-on ("alexandria"
                "yason"
                "local-time"
@@ -14,7 +14,8 @@
                "bordeaux-threads"
                "clingon"
                "cl-harness/src/scaffold"
-               "cl-harness/src/main")
+               "cl-harness/src/main"
+               "cl-harness/src/agent/main")
   :in-order-to ((test-op (test-op "cl-harness/tests"))))
 
 (asdf:defsystem "cl-harness/tests"
@@ -52,7 +53,35 @@
                "cl-harness/tests/context-view-test"
                "cl-harness/tests/report-test"
                "cl-harness/tests/review-test"
-               "cl-harness/tests/scaffold-test")
+               "cl-harness/tests/scaffold-test"
+               "cl-harness/tests/agent/action-test"
+               "cl-harness/tests/agent/action-space-test"
+               "cl-harness/tests/agent/authoring-policy-test"
+               "cl-harness/tests/agent/change-ledger-test"
+               "cl-harness/tests/agent/context-compiler-test"
+               "cl-harness/tests/agent/environment-test"
+               "cl-harness/tests/agent/event-test"
+               "cl-harness/tests/agent/event-log-test"
+               "cl-harness/tests/agent/exploration-ledger-test"
+               "cl-harness/tests/agent/goal-projection-test"
+               "cl-harness/tests/agent/governor-test"
+               "cl-harness/tests/agent/invariant-oracle-test"
+               "cl-harness/tests/agent/json-test"
+               "cl-harness/tests/agent/judge-test"
+               "cl-harness/tests/agent/kernel-test"
+               "cl-harness/tests/agent/mcp-client-test"
+               "cl-harness/tests/agent/mcp-stdio-test"
+               "cl-harness/tests/agent/mission-test"
+               "cl-harness/tests/agent/mission-runner-test"
+               "cl-harness/tests/agent/model-test"
+               "cl-harness/tests/agent/oracle-test"
+               "cl-harness/tests/agent/projection-test"
+               "cl-harness/tests/agent/review-oracle-test"
+               "cl-harness/tests/agent/scripted-policy-test"
+               "cl-harness/tests/agent/template-policy-test"
+               "cl-harness/tests/agent/verification-ledger-test"
+               "cl-harness/tests/agent/verification-oracle-test"
+               "cl-harness/tests/agent/world-model-test")
   :perform (test-op (o c)
                     (declare (ignore o))
                     (let ((test-packages

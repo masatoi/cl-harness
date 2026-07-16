@@ -5,7 +5,7 @@
 
 (require :asdf)
 (asdf:load-system :cl-harness-next)
-(asdf:load-system "cl-harness-next/src/template-policy")
+(asdf:load-system "cl-harness/src/agent/template-policy")
 
 (defpackage #:run-tdd (:use #:cl #:cl-harness-next))
 (in-package #:run-tdd)
@@ -32,7 +32,7 @@
   (make-cl-mcp-environment :condition :runtime-native :event-log log))
 
 (defun policy-factory (mission)
-  (make-instance 'cl-harness-next/src/authoring-policy:authoring-policy
+  (make-instance 'cl-harness/src/agent/authoring-policy:authoring-policy
    :mode :tdd
    :goal (mission-goal mission)
    :system *system* :test-system *test-system*
@@ -42,18 +42,18 @@
    :author-fn (make-judge-fn
                *provider*
                :system-prompt
-               cl-harness-next/src/authoring-policy:+test-author-system-prompt+)
-   :reviewer (make-instance 'cl-harness-next/src/review-oracle:review-oracle
+               cl-harness/src/agent/authoring-policy:+test-author-system-prompt+)
+   :reviewer (make-instance 'cl-harness/src/agent/review-oracle:review-oracle
               :judge-fn (make-judge-fn *provider*)
               :profile (list :id :tests-review :strictness :strict
                              :instructions
                              "Approve only rove tests that genuinely assert the goal."))
-   :fix-policy (make-instance 'cl-harness-next/src/template-policy:template-fix-policy
+   :fix-policy (make-instance 'cl-harness/src/agent/template-policy:template-fix-policy
                 :system *system* :test-system *test-system*
                 :snippet-fn (make-judge-fn
                              *provider*
                              :system-prompt
-                             cl-harness-next/src/template-policy:+template-snippet-system-prompt+)
+                             cl-harness/src/agent/template-policy:+template-snippet-system-prompt+)
                 :source-files (list "src/main.lisp") :clear-fasls t :k 3)
    :clear-fasls t :k 3))
 

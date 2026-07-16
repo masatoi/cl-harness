@@ -26,7 +26,7 @@
 
 (require :asdf)
 (asdf:load-system :cl-harness-next)
-(asdf:load-system "cl-harness-next/src/template-policy")
+(asdf:load-system "cl-harness/src/agent/template-policy")
 
 (defpackage #:run-coverage (:use #:cl #:cl-harness-next))
 (in-package #:run-coverage)
@@ -53,7 +53,7 @@
   (make-cl-mcp-environment :condition :runtime-native :event-log log))
 
 (defun policy-factory (mission)
-  (make-instance 'cl-harness-next/src/authoring-policy:authoring-policy
+  (make-instance 'cl-harness/src/agent/authoring-policy:authoring-policy
    :mode :coverage
    :goal (mission-goal mission)
    :system *system* :test-system *test-system*
@@ -63,8 +63,8 @@
    :author-fn (make-judge-fn
                *provider*
                :system-prompt
-               cl-harness-next/src/authoring-policy:+test-author-system-prompt+)
-   :reviewer (make-instance 'cl-harness-next/src/review-oracle:review-oracle
+               cl-harness/src/agent/authoring-policy:+test-author-system-prompt+)
+   :reviewer (make-instance 'cl-harness/src/agent/review-oracle:review-oracle
               :judge-fn (make-judge-fn *provider*)
               :profile (list :id :tests-review :strictness :strict
                              :instructions
