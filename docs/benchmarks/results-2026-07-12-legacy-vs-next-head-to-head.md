@@ -189,6 +189,33 @@ patches source first (1/4 → 0/4). Remaining levers for legacy parity
 (e.g. lifting the veto when the model has re-verified with the
 canonical command and the source matches the goal).
 
+## Postscript 3 (2026-07-17) — adoption-decision confirmation sweep
+
+A final confirmation pass on unchanged main (`55099cd`), same model and
+protocol, before ratifying the verdict below. Code health first: both
+suites green (`cl-harness/tests` 498/0, `cl-harness-next/tests` 357/0),
+`compile-system :force t` clean for both systems, mallet clean on
+`next/src` (three pre-existing style warnings remain in legacy `src/`).
+
+| configuration | recorded (07-12/13) | confirmation (07-17) |
+|---|:---:|:---:|
+| legacy `fix`, blind | 11/12 | **12/12** |
+| next `scripted` + hint | 11/12 (miss: 003) | **11/12** (miss: 003) |
+| next `guided`, blind | 9/7/8/7 (mean 7.75, stdev 0.96) | **7, 8** (in band) |
+
+Every recorded number reproduced within its band. Two nuances are new:
+
+- **Legacy passed 003 this run** — its sole recorded miss is flaky, not
+  a wall, so the legacy blind ceiling is effectively 11–12/12. This
+  slightly widens the blind-autonomy gap and does not affect the
+  adopted scope (which excludes blind fix).
+- Blind guided run detail: run 1 = 7 (parked 000/003/004/008/011),
+  run 2 = 8 (parked 001/003/004/008). 003/004/008 stay the hard
+  residue (test-scaffold trade-off and the patch-locate layer), as
+  recorded. Pooled with the (b)+(c) runs: n=6, mean 7.67.
+
+The verdict below stands confirmed as of 2026-07-17.
+
 ## Verdict (adoption)
 
 - **Adopted**: `cl-harness-next` as the official base for fix missions where
