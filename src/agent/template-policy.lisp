@@ -32,13 +32,17 @@
                 #:target-head
                 #:target-contract
                 #:target-original-body
+                #:target-payload
                 #:target-edited-p
                 #:find-template
+                #:template-system-prompt
                 #:template-prompt
                 #:template-extract
                 #:template-edit-decision
                 #:template-resolved-p
                 #:read-spans
+                #:bare-form-name
+                #:find-named-span
                 #:extract-definition-body
                 #:degenerate-body-p
                 #:entry-mentions-p
@@ -152,7 +156,8 @@ a constant / declare-only (reuses DEGENERATE-BODY-P)."
 
 (defclass template-fix-policy (control-policy)
   ((snippet-fn :initarg :snippet-fn :reader policy-snippet-fn
-               :documentation "Function (prompt-string → raw-LLM-string).")
+               :documentation "Function (system-prompt user-prompt →
+raw-LLM-string); the system prompt is the current target template's.")
    (system :initarg :system :reader policy-system)
    (test-system :initarg :test-system :reader policy-test-system)
    (sut-package :initarg :sut-package :initform "CL-USER"
@@ -232,10 +237,14 @@ stays snapshot-less and its parks skip the restore."
            :reason "snapshot before first edit")))))
 
 (defun %snapshot (policy kernel)
-  "Store the snapshot text, then emit the pending edit. A failed read
-\(action error) stores nothing — its result text is an ERROR MESSAGE,
-which must never be written back as source — so the target proceeds
-snapshot-less and its parks skip the restore."
+  "Store the snapshot text, then resume. A failed read (action error)
+stores nothing — its result text is an ERROR MESSAGE, which must never
+be written back as source — so the target proceeds snapshot-less and
+its parks skip the restore. With a pending candidate (the pre-edit
+snapshot path) the held edit is emitted; without one (a non-:body
+target's pre-generation snapshot, see %START-TARGET) the target's
+:original-form-text payload is filled from the snapshot and generation
+starts."
   (let ((text (%result-text (kernel-last-result kernel)))
         (tgt (policy-current policy))
         (candidate (policy-pending-candidate policy)))
@@ -243,7 +252,11 @@ snapshot-less and its parks skip the restore."
                (not (kernel-last-action-error kernel)))
       (setf (gethash (target-file tgt) (policy-snapshots policy)) text))
     (setf (policy-pending-candidate policy) nil)
-    (%make-edit-decision policy candidate)))
+    (if candidate
+        (%make-edit-decision policy candidate)
+        (progn
+          (%fill-original-form-text policy tgt)
+          (%gen policy)))))
 
 (defun %make-edit-decision (policy candidate)
   "Ask the current target's template for the edit decision. On success,
@@ -306,17 +319,74 @@ fine, because the clean oracle re-verifies from source with the policy's
         (policy-attempts policy) 0
         (policy-feedback policy) nil)
   (%snapshot-pre-count policy)
-  (if (policy-current policy)
-      (%gen policy)
-      (%clean-consult policy)))
+  (%start-target policy))
+
+(defun policy-failed-summary (policy)
+  "One line per entry (up to 5) of the latest run-tests failed_tests —
+`- test_name: reason-or-description` — or NIL when no failure detail
+has been captured."
+  (let* ((result (policy-last-tests-result policy))
+         (failed (and (hash-table-p result) (gethash "failed_tests" result)))
+         (entries (coerce (or failed #()) 'list))
+         (lines (loop for entry in entries
+                      for i from 0 below 5
+                      when (hash-table-p entry)
+                        collect (format nil "- ~A: ~A"
+                                        (or (gethash "test_name" entry) "?")
+                                        (or (gethash "reason" entry)
+                                            (gethash "description" entry)
+                                            "failed")))))
+    (when lines
+      (format nil "~{~A~^~%~}" lines))))
+
+(defun %fill-original-form-text (policy tgt)
+  "Fill TGT's :original-form-text payload from its file's snapshot so
+TEMPLATE-PROMPT can quote the definition. No-op when the snapshot is
+missing, the form cannot be located, or the payload is already filled."
+  (let ((text (%snapshot-for policy tgt)))
+    (when (and (stringp text)
+               (target-form-name tgt)
+               (null (getf (target-payload tgt) :original-form-text)))
+      (let ((span (find-named-span text
+                                   (bare-form-name (target-form-name tgt))
+                                   (find-package :cl-user))))
+        (when span
+          (destructuring-bind (form start end) span
+            (declare (ignore form))
+            (setf (target-payload tgt)
+                  (list* :original-form-text
+                         (string-trim +whitespace+ (subseq text start end))
+                         (target-payload tgt)))))))))
+
+(defun %start-target (policy)
+  "Begin the current target (or run the final clean gate when none is
+left). Non-:body kinds first capture their file's pre-edit snapshot so
+TEMPLATE-PROMPT can quote the original definition; :body targets and
+files already snapshotted (or already edited snapshot-less) go straight
+to generation."
+  (let ((tgt (policy-current policy)))
+    (cond
+      ((null tgt) (%clean-consult policy))
+      ((and (not (eq (target-kind tgt) :body))
+            (not (%snapshot-for policy tgt))
+            (not (gethash (target-file tgt) (policy-edited-files policy))))
+       (setf (policy-pending-candidate policy) nil
+             (policy-state policy) :snapshot)
+       (make-decision
+        :kind :act :tool "fs-read-file"
+        :arguments (alexandria:plist-hash-table
+                    (list "path" (target-file tgt)) :test #'equal)
+        :reason "snapshot before generation"))
+      (t (%gen policy)))))
 
 (defun %gen (policy)
   "Sample a valid candidate (≤ K in-decide re-samples, feeding errors
 back) through the current target's template and emit the edit, or park
-the current form and advance. Worst case multiplies with
-%MAKE-EDIT-DECISION's locate-retries: each of its K failures re-enters
-this K-sample loop, so one pathological target can cost up to K² snippet
-calls before parking."
+the current form and advance. The snippet-fn receives the template's
+own system prompt plus the per-target user prompt. Worst case
+multiplies with %MAKE-EDIT-DECISION's locate-retries: each of its K
+failures re-enters this K-sample loop, so one pathological target can
+cost up to K² snippet calls before parking."
   (dotimes (attempt (policy-k policy))
     (declare (ignorable attempt))
     (let* ((tgt (policy-current policy))
@@ -324,8 +394,11 @@ calls before parking."
            (prompt (template-prompt template tgt
                                     :class-text (policy-class-text policy)
                                     :feedback (policy-feedback policy)
+                                    :failed-tests (policy-failed-summary policy)
                                     :goal (policy-goal policy)))
-           (raw (handler-case (funcall (policy-snippet-fn policy) prompt)
+           (raw (handler-case (funcall (policy-snippet-fn policy)
+                                       (template-system-prompt template)
+                                       prompt)
                   (error (condition)
                     (setf (policy-feedback policy)
                           (format nil "snippet call error: ~A" condition))
@@ -400,15 +473,19 @@ detail-less failure is never resolved."
                        (policy-current policy) result))
 
 (defun %symbol-shared-p (policy)
-  "True when another discovered target shares the current target's symbol — an
-overloaded generic. Per-form run-tests evidence keys off the operator symbol,
-which cannot tell overloads apart, so done-detection must not gate on it for
-these targets (else an already-patched overload looks unresolved whenever a
-sibling overload still fails)."
+  "True when another discovered target of the SAME KIND shares the
+current target's symbol — an overloaded generic. Per-form run-tests
+evidence keys off the operator symbol, which cannot tell overloads
+apart, so done-detection must not gate on it for these targets (else an
+already-patched overload looks unresolved whenever a sibling overload
+still fails). A different-kind target on the same symbol (say a :head
+rename next to a :body fill) is NOT an overload and must not slip into
+the overload accounting."
   (let ((current (policy-current policy)))
     (and current
          (some (lambda (tgt)
                  (and (not (eq tgt current))
+                      (eq (target-kind tgt) (target-kind current))
                       (equal (target-symbol tgt) (target-symbol current))))
                (policy-targets policy)))))
 
@@ -517,9 +594,7 @@ test has run, set up the work queue and start."
         (policy-attempts policy) 0
         (policy-feedback policy) nil)
   (%snapshot-pre-count policy)
-  (if (policy-current policy)
-      (%gen policy)
-      (%clean-consult policy)))
+  (%start-target policy))
 
 (defun %disc-read-next (policy)
   "Emit an fs-read-file :act for the next source file, or finish discovery."

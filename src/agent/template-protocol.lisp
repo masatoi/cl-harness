@@ -38,6 +38,8 @@
            #:strip-reply
            #:read-body-forms
            #:read-spans
+           #:bare-form-name
+           #:find-named-span
            #:definition-form-p
            #:method-form-p
            #:extract-definition-body
@@ -123,6 +125,26 @@ a list of (form start end) character spans. (values spans error-p msg)."
         (return-from read-spans
           (values (nreverse spans) t (princ-to-string condition)))))
     (values (nreverse spans) nil nil)))
+
+(defun bare-form-name (form-name)
+  "FORM-NAME's definition name up to the first space — a defmethod
+matcher like \"speak ((animal cat))\" yields \"speak\"."
+  (let ((space (position #\Space form-name)))
+    (if space (subseq form-name 0 space) form-name)))
+
+(defun find-named-span (text name package)
+  "The first (form start end) span in TEXT whose top-level definition
+name (SECOND of the form) is string-equal to NAME, or NIL. Overloads
+sharing NAME are not told apart — the first match wins (v1 limitation).
+Partial spans from an unreadable tail are still searched."
+  (multiple-value-bind (spans err msg) (read-spans text package)
+    (declare (ignore err msg))
+    (find-if (lambda (span)
+               (let ((form (first span)))
+                 (and (consp form)
+                      (symbolp (second form))
+                      (string-equal name (symbol-name (second form))))))
+             spans)))
 
 (defun extract-definition-body (form)
   "Body forms of a whole (defmethod ...)/(defun ...) FORM; header discarded."

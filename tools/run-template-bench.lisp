@@ -62,9 +62,12 @@
    'cl-harness/src/agent/template-policy:template-fix-policy
    :system (env "CLH_SYSTEM") :test-system (env "CLH_TEST_SYSTEM")
    :goal (env "CLH_GOAL" "fix the failing tests")
-   :snippet-fn (make-judge-fn *provider*
-                              :system-prompt
-                              cl-harness/src/agent/template-body:+template-snippet-system-prompt+)
+   ;; 2-arg snippet contract: the FSM hands each call the current
+   ;; template's own system prompt (body / head / ... differ).
+   :snippet-fn (lambda (system-prompt user-prompt)
+                 (funcall (make-judge-fn *provider*
+                                         :system-prompt system-prompt)
+                          user-prompt))
    :targets (targets-from-env)
    :source-files (source-files)
    :clear-fasls t :k 3))

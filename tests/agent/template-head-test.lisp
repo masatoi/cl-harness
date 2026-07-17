@@ -1,0 +1,96 @@
+;;;; tests/agent/template-head-test.lisp
+;;;;
+;;;; Unit tests for src/agent/template-head.lisp: reader-positioned
+;;;; header surgery (verbatim body preservation) and the :head
+;;;; template's extract / edit-decision protocol methods.
+
+(defpackage #:cl-harness/tests/agent/template-head-test
+  (:use #:cl #:rove)
+  (:import-from #:cl-harness/src/agent/kernel
+                #:decision-tool
+                #:decision-arguments)
+  (:import-from #:cl-harness/src/agent/template-protocol
+                #:make-edit-target
+                #:find-template
+                #:template-extract
+                #:template-edit-decision)
+  (:import-from #:cl-harness/src/agent/template-head
+                #:head-end-position
+                #:recompose-definition))
+
+(in-package #:cl-harness/tests/agent/template-head-test)
+
+(defun %head-target (&key (form-name "farewel") (form-type "defun"))
+  (make-edit-target :kind :head :symbol "FAREWELL" :file "src/main.lisp"
+                    :form-type form-type :form-name form-name))
+
+(deftest head-end-skips-name-and-lambda-list
+  (let ((text (format nil "(defun farewel (name)~%  \"doc\"~%  (format nil \"Bye ~~A\" name))")))
+    (ok (= (length "(defun farewel (name)")
+           (head-end-position text (find-package :cl-user))))))
+
+(deftest head-end-handles-defmethod-qualifier-and-specializers
+  (let ((text "(defmethod speak :around ((a cat) x) x)"))
+    (ok (= (length "(defmethod speak :around ((a cat) x)")
+           (head-end-position text (find-package :cl-user))))))
+
+(deftest recompose-preserves-body-verbatim
+  (let ((original (format nil "(defun farewel (name)~%  \"Return a farewell.\"  ; keep this comment~%  (format nil \"Bye ~~A\" name))")))
+    (let ((new (recompose-definition original "farewell (name)"
+                                     (find-package :cl-user))))
+      (ok (uiop:string-prefix-p "(defun farewell (name)" new))
+      (ok (search "keep this comment" new))
+      (ok (search "(format nil \"Bye ~A\" name))" new)))))
+
+(deftest head-extract-accepts-bare-header
+  (multiple-value-bind (candidate reason)
+      (template-extract (find-template :head) "farewell (name)" (%head-target))
+    (declare (ignore reason))
+    (ok (equal "farewell (name)" candidate))))
+
+(deftest head-extract-unwraps-full-definition-reply
+  (multiple-value-bind (candidate)
+      (template-extract (find-template :head)
+                        "(defun farewell (name) (format nil \"Bye ~A\" name))"
+                        (%head-target))
+    (ok (equal "farewell (name)" candidate))))
+
+(deftest head-extract-rejects-prose
+  (multiple-value-bind (candidate reason feedback)
+      (template-extract (find-template :head) "you should rename it"
+                        (%head-target))
+    (declare (ignore reason))
+    (ok (null candidate))
+    (ok (stringp feedback))))
+
+(deftest head-edit-decision-replaces-old-form
+  (let ((file-text (format nil "(in-package :x)~2%(defun farewel (name)~%  (format nil \"Bye ~~A\" name))"))
+        (tgt (%head-target)))
+    (multiple-value-bind (decision feedback)
+        (template-edit-decision (find-template :head) tgt "farewell (name)"
+                                :file-text file-text)
+      (ok (null feedback))
+      (let ((args (decision-arguments decision)))
+        (ok (equal "lisp-edit-form" (decision-tool decision)))
+        (ok (equal "farewel" (gethash "form_name" args)))
+        (ok (uiop:string-prefix-p "(defun farewell (name)"
+                                  (gethash "content" args)))
+        (ok (search "(format nil \"Bye ~A\" name))" (gethash "content" args)))))))
+
+(deftest head-edit-decision-fails-closed-when-form-missing
+  (multiple-value-bind (decision feedback)
+      (template-edit-decision (find-template :head) (%head-target)
+                              "farewell (name)"
+                              :file-text "(defun other () 1)")
+    (ok (null decision))
+    (ok (stringp feedback))))
+
+(deftest head-edit-decision-fails-closed-without-file-text
+  ;; No snapshot text at all (the :snapshot read failed) must fail
+  ;; closed with feedback, never guess a location.
+  (multiple-value-bind (decision feedback)
+      (template-edit-decision (find-template :head) (%head-target)
+                              "farewell (name)"
+                              :file-text nil)
+    (ok (null decision))
+    (ok (stringp feedback))))

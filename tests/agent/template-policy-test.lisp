@@ -22,9 +22,12 @@
                 #:make-edit-target
                 #:register-template
                 #:*templates*
+                #:template-system-prompt
                 #:template-prompt
                 #:template-extract
                 #:template-edit-decision)
+  ;; side-effect dependency: registers the :head template
+  (:import-from #:cl-harness/src/agent/template-head)
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
                 #:transport-send-request
@@ -264,8 +267,10 @@
     ("TOP-KEY" . "(let ((best nil) (n -1)) (maphash (lambda (k v) (when (> v n) (setf best k n v))) (histogram-table h)) best)")))
 
 (defun %snippet (bodies)
-  "A snippet-fn that returns the body whose symbol appears in the prompt."
-  (lambda (prompt)
+  "A 2-arg snippet-fn returning the body whose symbol appears in the
+user prompt; the system prompt is ignored."
+  (lambda (system prompt)
+    (declare (ignore system))
     (loop for (sym . body) in bodies
           when (search sym prompt :test #'char-equal)
             return body)))
@@ -301,11 +306,12 @@
   ;; The first reply is junk; the in-decide re-sample yields a valid body
   ;; and the mission still reaches :done.
   (let ((calls 0))
-    (flet ((snip (prompt)
+    (flet ((snip (system prompt)
+             (declare (ignore system))
              (incf calls)
              (if (= calls 1)
                  "I cannot help with that"
-                 (funcall (%snippet *hist-bodies*) prompt))))
+                 (funcall (%snippet *hist-bodies*) nil prompt))))
       (with-template-kernel (kernel :targets (%hist-targets)
                                     :class-text *hist-class*
                                     :symbols *hist-symbols*
@@ -319,10 +325,11 @@
   ;; A persistently wrong body for one form (marker BAD keeps it red) is
   ;; parked after K tries; the other four are patched; the run gives up
   ;; naming the parked form. Partial progress, not 0/5.
-  (flet ((snip (prompt)
+  (flet ((snip (system prompt)
+           (declare (ignore system))
            (if (search "TOP-KEY" prompt :test #'char-equal)
                "(progn 'BAD nil)"
-               (funcall (%snippet *hist-bodies*) prompt))))
+               (funcall (%snippet *hist-bodies*) nil prompt))))
     (with-template-kernel (kernel :targets (%hist-targets)
                                   :class-text *hist-class*
                                   :symbols *hist-symbols*
@@ -379,11 +386,12 @@
   ;; fixed" — that empty failed_tests would make notany vacuously true. The
   ;; policy retries within K on the missing positive signal and reaches :done.
   (let ((calls 0))
-    (flet ((snip (prompt)
+    (flet ((snip (system prompt)
+             (declare (ignore system))
              (incf calls)
              (if (= calls 1)
                  "(NOCOMPILE)"
-                 (funcall (%snippet *hist-bodies*) prompt))))
+                 (funcall (%snippet *hist-bodies*) nil prompt))))
       (with-template-kernel (kernel :targets (%hist-targets)
                                     :class-text *hist-class*
                                     :symbols *hist-symbols*
@@ -402,9 +410,10 @@
   ;; just because a sibling overload still mentions the shared symbol. Both are
   ;; patched exactly once and the run reaches :done.
   (let ((calls 0))
-    (flet ((snip (prompt)
+    (flet ((snip (system prompt)
+             (declare (ignore system))
              (incf calls)
-             (funcall (%snippet '(("AREA" . "(* 2 2)"))) prompt)))
+             (funcall (%snippet '(("AREA" . "(* 2 2)"))) nil prompt)))
       (let ((targets (list (make-fix-target :symbol "AREA" :file "src/main.lisp"
                                             :form-type "defmethod"
                                             :form-name "area ((s square))"
@@ -436,7 +445,8 @@
   ;; consume the per-form retry budget — it must NOT be advanced just because
   ;; run-tests returned without a tool error. A correct retry then drives :done.
   (let ((square-calls 0))
-    (flet ((snip (prompt)
+    (flet ((snip (system prompt)
+             (declare (ignore system))
              (cond
                ((search "SQUARE" prompt :test #'char-equal)
                 (incf square-calls)
@@ -477,14 +487,15 @@
   ;; resolved. STALEGREEN models exactly that: edit OK, load isError, but the
   ;; form's symbol is marked resolved so run-tests would call it green.
   (let ((observe-calls 0))
-    (flet ((snip (prompt)
+    (flet ((snip (system prompt)
+             (declare (ignore system))
              (if (search "OBSERVE" prompt :test #'char-equal)
                  (progn
                    (incf observe-calls)
                    (if (= observe-calls 1)
                        "(STALEGREEN 0)"
-                       (funcall (%snippet *hist-bodies*) prompt)))
-                 (funcall (%snippet *hist-bodies*) prompt))))
+                       (funcall (%snippet *hist-bodies*) nil prompt)))
+                 (funcall (%snippet *hist-bodies*) nil prompt))))
       (with-template-kernel (kernel :targets (%hist-targets)
                                     :class-text *hist-class*
                                     :symbols *hist-symbols*
@@ -506,7 +517,8 @@
   ;; target must require positive evidence too: NODETAIL keeps the form red with
   ;; no per-test detail, so it must be retried, not advanced.
   (let ((square-calls 0))
-    (flet ((snip (prompt)
+    (flet ((snip (system prompt)
+             (declare (ignore system))
              (cond
                ((search "SQUARE" prompt :test #'char-equal)
                 (incf square-calls)
@@ -575,8 +587,8 @@
   (with-template-kernel (kernel :targets (list (first (%hist-targets)))
                                 :class-text *hist-class*
                                 :symbols (list (first *hist-symbols*))
-                                :snippet-fn (lambda (prompt)
-                                              (declare (ignore prompt))
+                                :snippet-fn (lambda (system prompt)
+                                              (declare (ignore system prompt))
                                               "(progn 'BAD 0)")
                                 :source "ORIGINAL-SOURCE"
                                 :transport-var tr)
@@ -599,8 +611,8 @@
   (with-template-kernel (kernel :targets (list (first (%hist-targets)))
                                 :class-text *hist-class*
                                 :symbols (list (first *hist-symbols*))
-                                :snippet-fn (lambda (prompt)
-                                              (declare (ignore prompt))
+                                :snippet-fn (lambda (system prompt)
+                                              (declare (ignore system prompt))
                                               "no code here at all")
                                 :source "ORIGINAL-SOURCE"
                                 :transport-var tr)
@@ -622,8 +634,8 @@
   (with-template-kernel (kernel :targets (list (first (%hist-targets)))
                                 :class-text *hist-class*
                                 :symbols (list (first *hist-symbols*))
-                                :snippet-fn (lambda (prompt)
-                                              (declare (ignore prompt))
+                                :snippet-fn (lambda (system prompt)
+                                              (declare (ignore system prompt))
                                               "(progn 'BAD 0)")
                                 :source "ORIGINAL-SOURCE"
                                 :transport-var tr)
@@ -638,9 +650,66 @@
         (ok (= 1 (count "fs-read-file" names :test #'equal)))
         (ok (not (find "fs-write-file" names :test #'equal)))))))
 
+(deftest non-body-target-snapshots-before-generation
+  ;; A non-:body target must capture its file's pre-edit snapshot BEFORE
+  ;; the first snippet call, so the prompt can quote the original
+  ;; definition; the 2-arg snippet-fn receives the kind's own system
+  ;; prompt and a user prompt carrying the definition and the baseline
+  ;; failure summary.
+  (let ((source (format nil "(in-package :cl-user)~2%(defun farewel (name)~%  (format nil \"Bye ~~A\" name))"))
+        (captured-system nil)
+        (captured-prompt nil))
+    (with-template-kernel (kernel :targets (list (make-edit-target
+                                                  :kind :head
+                                                  :symbol "FAREWELL"
+                                                  :file "src/main.lisp"
+                                                  :form-type "defun"
+                                                  :form-name "farewel"))
+                                  :class-text ""
+                                  :symbols '(("farewel" . "FAREWELL"))
+                                  :snippet-fn (lambda (system prompt)
+                                                (setf captured-system system
+                                                      captured-prompt prompt)
+                                                "farewell (name)")
+                                  :source source
+                                  :transport-var tr)
+      (let ((policy (kernel-policy kernel)))
+        ;; :init → baseline load; :disc-baseline-test → baseline run-tests
+        (kernel-step kernel)
+        (kernel-step kernel)
+        ;; the head target's FIRST action is the snapshot read — no
+        ;; snippet call has happened yet
+        (kernel-step kernel)
+        (ok (eq :snapshot (policy-state policy)))
+        (ok (null captured-prompt))
+        (destructuring-bind (tool . args) (first (tt-calls tr))
+          (ok (equal "fs-read-file" tool))
+          (ok (equal "src/main.lisp" (gethash "path" args))))
+        ;; feeding the canned file text back: the prompt quotes the
+        ;; original definition and the baseline failure summary
+        (kernel-step kernel)
+        (ok (stringp captured-prompt))
+        (ok (search "(defun farewel (name)" captured-prompt))
+        (ok (search "histogram-counts" captured-prompt))
+        (ok (and (stringp captured-system)
+                 (search "definition-header oracle" captured-system)))
+        ;; the emitted edit preserves the body under the corrected header
+        (ok (eq :await-edit (policy-state policy)))
+        (destructuring-bind (tool . args) (first (tt-calls tr))
+          (ok (equal "lisp-edit-form" tool))
+          (ok (uiop:string-prefix-p "(defun farewell (name)"
+                                    (gethash "content" args)))
+          (ok (search "(format nil \"Bye ~A\" name))"
+                      (gethash "content" args))))
+        ;; and the run still drives to :done through the clean gate
+        (ok (eq :done (run-kernel kernel :max-steps 60)))))))
+
 (defclass lost-template () ()
   (:documentation "Test-only template kind whose TEMPLATE-EDIT-DECISION
 can never locate its target."))
+
+(defmethod template-system-prompt ((template lost-template))
+  "You are the lost-template oracle.")
 
 (defmethod template-prompt ((template lost-template) target
                             &key class-text feedback failed-tests goal)
@@ -674,8 +743,9 @@ can never locate its target."))
             (with-template-kernel (kernel :targets targets
                                           :class-text ""
                                           :symbols symbols
-                                          :snippet-fn (lambda (prompt)
-                                                        (declare (ignore prompt))
+                                          :snippet-fn (lambda (system prompt)
+                                                        (declare
+                                                         (ignore system prompt))
                                                         (incf calls)
                                                         "(fill-hole)")
                                           :source "ORIGINAL-SOURCE"

@@ -50,10 +50,13 @@
                              "Approve only rove tests that genuinely assert the goal."))
    :fix-policy (make-instance 'cl-harness/src/agent/template-policy:template-fix-policy
                 :system *system* :test-system *test-system*
-                :snippet-fn (make-judge-fn
-                             *provider*
-                             :system-prompt
-                             cl-harness/src/agent/template-policy:+template-snippet-system-prompt+)
+                ;; 2-arg snippet contract: the FSM hands each call the
+                ;; current template's own system prompt.
+                :snippet-fn (lambda (system-prompt user-prompt)
+                              (funcall (make-judge-fn
+                                        *provider*
+                                        :system-prompt system-prompt)
+                                       user-prompt))
                 :source-files (list "src/main.lisp") :clear-fasls t :k 3)
    :clear-fasls t :k 3))
 
