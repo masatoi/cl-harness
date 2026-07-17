@@ -221,6 +221,22 @@ lines' leading whitespace, unlike plain ~<Newline>.)"
       (ok (null decision))
       (ok (search "no :clause-key" feedback)))))
 
+(deftest clause-extract-rejects-unknown-clause-key-target
+  ;; A payload clause-key that is PRESENT but not a known clause kind
+  ;; must be rejected at extract time — otherwise a valid clause reply
+  ;; passes extract and burns the K locate budget at edit-decision.
+  (let ((tgt (make-edit-target :kind :defpackage-clause :symbol "ADD-ONE"
+                               :file "src/main.lisp" :form-type "defpackage"
+                               :form-name "missing-import-src/src/main"
+                               :payload (list :clause-key "frobnicate"))))
+    (multiple-value-bind (candidate reason feedback)
+        (template-extract (find-template :defpackage-clause)
+                          "(:import-from #:x #:y)" tgt)
+      (declare (ignore reason))
+      (ok (null candidate))
+      (ok (and (stringp feedback)
+               (search "unknown clause key" feedback))))))
+
 (deftest clause-edit-decision-matches-string-named-defpackage
   ;; defpackage also takes string designators: (defpackage "MY-PKG" ...).
   ;; The clause template's defpackage lookup must match those too

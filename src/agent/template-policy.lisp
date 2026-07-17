@@ -339,6 +339,41 @@ snapshot generate directly."
           :reason "restore pre-edit text before retry"))
         (%gen policy))))
 
+(defun %refresh-snapshot-then-advance (policy)
+  "After a target resolves: when its edit landed, re-read its file so
+the stored snapshot becomes the POST-fix text before moving on — a
+later same-file target's retry/park restore must never roll back this
+target's landed fix with stale pre-fix text. Targets that resolved
+without an edit advance directly (no extra read)."
+  (let ((tgt (policy-current policy)))
+    (if (and tgt (target-edited-p tgt))
+        (progn
+         (setf (policy-state policy) :snapshot-refresh)
+         (make-decision :kind :act :tool "fs-read-file" :arguments
+          (alexandria:plist-hash-table
+           (list "path" (target-file tgt)) :test #'equal)
+          :reason "refresh snapshot after resolve"))
+        (%advance policy))))
+
+(defun %snapshot-refresh (policy kernel)
+  "Record the refreshed post-fix snapshot, then advance. On a clean
+read the file's snapshot is REPLACED and the file leaves EDITED-FILES:
+the new text is the pre-edit baseline for later same-file targets
+\(their %START-TARGET fill quotes it too). On a failed read the stale
+snapshot is DROPPED while EDITED-FILES keeps the file — later parks
+and retries then skip the restore write (the established snapshot-less
+semantics) instead of rolling back the resolved fix with stale text."
+  (let* ((tgt (policy-current policy))
+         (file (and tgt (target-file tgt)))
+         (text (%result-text (kernel-last-result kernel))))
+    (when file
+      (if (and (stringp text) (not (kernel-last-action-error kernel)))
+          (progn
+           (setf (gethash file (policy-snapshots policy)) text)
+           (remhash file (policy-edited-files policy)))
+          (remhash file (policy-snapshots policy))))
+    (%advance policy)))
+
 (defun %advance (policy)
   "Move to the next target and return its first decision."
   (setf (policy-current policy) (pop (policy-queue policy))
@@ -589,7 +624,7 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
             ;; cheap guard: a run-tests tool error is never positive evidence
             (and (not (%run-tests-errored-p result))
                  (%form-resolved-p policy result)))
-        (%advance policy)
+        (%refresh-snapshot-then-advance policy)
         (progn
           (incf (policy-attempts policy))
           (setf (policy-feedback policy)
@@ -729,6 +764,7 @@ is skipped for explicit targets (see %disc-filter)."
                    (setf (policy-restore-continuation policy) :advance)
                    (%gen policy))
                   (%advance policy)))
+    (:snapshot-refresh (%snapshot-refresh policy kernel))
     (:await-edit (%await-edit policy kernel))
     (:verify (%verify policy kernel))
     (:check (%check policy kernel))

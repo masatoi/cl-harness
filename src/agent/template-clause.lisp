@@ -137,6 +137,14 @@ Reply with ONLY the corrected clause s-expression."
     (unless (getf (target-payload target) :clause-key)
       (return-from template-extract
         (values nil :no-clause-key "target payload has no :clause-key")))
+    ;; a clause-key that is present but unknown can never produce an
+    ;; edit — reject here instead of burning the K locate budget
+    (unless expected
+      (return-from template-extract
+        (values nil :unknown-clause-key
+                (format nil "unknown clause key ~S (known: ~{~S~^ ~})"
+                        (getf (target-payload target) :clause-key)
+                        +clause-keywords+))))
     (let ((text (strip-reply raw)))
       (when (zerop (length text))
         (return-from template-extract

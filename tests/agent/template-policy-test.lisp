@@ -99,13 +99,22 @@
 
 (defclass template-transport (mcp-transport)
   ((symbols :initarg :symbols :initform nil :reader tt-symbols)
-   (source :initarg :source :initform nil :reader tt-source)
+   (source :initarg :source :initform nil :accessor tt-source
+           :documentation "The modeled on-disk file text: fs-read-file
+returns it, lisp-patch-form applies old_text→new_text to it, and
+fs-write-file replaces it — enough disk fidelity for the snapshot
+refresh/restore tests.")
    (resolved :initform (make-hash-table :test 'equal) :reader tt-resolved)
    (bad-p :initform nil :accessor tt-bad-p)
    (load-fail-p :initform nil :accessor tt-load-fail-p)
    (aggregate-only-p :initform nil :accessor tt-aggregate-only-p)
    (kill-count :initform 0 :accessor tt-kill-count)
    (read-fail-p :initform nil :accessor tt-read-fail-p)
+   (read-count :initform 0 :accessor tt-read-count)
+   (fail-reads-after :initform nil :accessor tt-fail-reads-after
+                     :documentation "When an integer N, fs-read-file
+calls after the Nth return isError — models a snapshot refresh read
+failing while the initial snapshot read succeeded.")
    (calls :initform nil :accessor tt-calls
           :documentation "tools/call log, most recent first: (tool . args).")))
 
@@ -181,7 +190,18 @@
               (when fn
                 (setf (gethash fn (tt-resolved transport))
                       (not (or (search "BAD" content) (search "NOCOMPILE" content)
-                               (search "NODETAIL" content))))))
+                               (search "NODETAIL" content)))))
+              ;; model the disk: apply a patch's old_text→new_text to
+              ;; the source once (lisp-edit-form edits stay unmodeled)
+              (when (equal tool "lisp-patch-form")
+                (let ((old (gethash "old_text" args))
+                      (src (tt-source transport)))
+                  (when (and (stringp src) (stringp old))
+                    (let ((at (search old src)))
+                      (when at
+                        (setf (tt-source transport)
+                              (concatenate 'string (subseq src 0 at) content
+                                           (subseq src (+ at (length old)))))))))))
             (%tt-encode id (%tt-ok)))
            ((equal tool "pool-kill-worker")
             (incf (tt-kill-count transport))
@@ -196,8 +216,17 @@
             (if (tt-bad-p transport)
                 (%tt-encode id (%tt-error "test system failed to load"))
                 (%tt-encode id (%tt-run-tests-result transport))))
+           ((equal tool "fs-write-file")
+            ;; model the disk: a write replaces the whole source
+            (let ((content (gethash "content" args)))
+              (when (stringp content)
+                (setf (tt-source transport) content)))
+            (%tt-encode id (%tt-ok)))
            ((equal tool "fs-read-file")
-            (if (tt-read-fail-p transport)
+            (incf (tt-read-count transport))
+            (if (or (tt-read-fail-p transport)
+                    (let ((limit (tt-fail-reads-after transport)))
+                      (and limit (> (tt-read-count transport) limit))))
                 (%tt-encode id (%tt-error "read failed"))
                 (%tt-encode
                  id (alexandria:plist-hash-table
@@ -673,6 +702,136 @@ user prompt; the system prompt is ignored."
                        (gethash "old_text" args2)))
             (ok (equal "(:import-from #:util-pkg #:add-one)"
                        (gethash "new_text" args2)))))))))
+
+(deftest same-file-sibling-fix-survives-retry-restore
+  ;; Two targets in ONE file: A (sib-a's :import-from) resolves, then
+  ;; B (sib-b's :export) lands a wrong clause and retries. B's retry
+  ;; restore must write back the POST-A text — the snapshot must have
+  ;; been refreshed when A resolved. Restoring the stale pre-A snapshot
+  ;; would roll back A's landed fix (the overwrite-safety contract
+  ;; %overload-resolved-p's KNOWN LIMITATION declares).
+  (let ((sib-source (format nil "(defpackage #:sib-a~%~:
+  (:use #:cl)~%~:
+  (:import-from #:util-pkg~%~:
+                #:add-1)~%~:
+  (:export #:bump))~2%~:
+(defpackage #:sib-b~%~:
+  (:use #:cl)~%~:
+  (:export #:main-b))~2%~:
+(in-package #:sib-a)"))
+        (b-calls 0))
+    (flet ((snip (system prompt)
+             (declare (ignore system))
+             (if (search "IMPORT-FROM" prompt :test #'char-equal)
+                 "(:import-from #:util-pkg #:add-one)"
+                 (progn
+                   (incf b-calls)
+                   (if (= b-calls 1)
+                       "(:export #:the-BAD-export)"
+                       "(:export #:main-b #:scale-b)")))))
+      (with-template-kernel (kernel
+                             :targets (list (make-edit-target
+                                             :kind :defpackage-clause
+                                             :symbol "ADD-ONE"
+                                             :file "src/main.lisp"
+                                             :form-type "defpackage"
+                                             :form-name "sib-a"
+                                             :payload (list :clause-key
+                                                            :import-from))
+                                            (make-edit-target
+                                             :kind :defpackage-clause
+                                             :symbol "SCALE-B"
+                                             :file "src/main.lisp"
+                                             :form-type "defpackage"
+                                             :form-name "sib-b"
+                                             :payload (list :clause-key
+                                                            :export)))
+                             :class-text ""
+                             :symbols '(("sib-a" . "ADD-ONE")
+                                        ("sib-b" . "SCALE-B"))
+                             :source sib-source
+                             :snippet-fn #'snip
+                             :transport-var tr)
+        (multiple-value-bind (status reason) (run-kernel kernel :max-steps 80)
+          (ok (eq :done status))
+          (ok (and (stringp reason) (search "clean" reason))))
+        (let* ((calls-chrono (reverse (tt-calls tr)))
+               (b-patches (loop for c in calls-chrono for i from 0
+                                when (and (equal "lisp-patch-form" (car c))
+                                          (equal "sib-b"
+                                                 (gethash "form_name" (cdr c))))
+                                  collect i))
+               (writes (loop for c in calls-chrono for i from 0
+                             when (equal "fs-write-file" (car c))
+                               collect i)))
+          (ok (= 2 (length b-patches)))
+          (let ((between (remove-if-not (lambda (i)
+                                          (< (first b-patches) i
+                                             (second b-patches)))
+                                        writes)))
+            (ok (= 1 (length between))
+                "one restore write between B's two patches")
+            (when between
+              (let ((content (gethash "content"
+                                      (cdr (nth (first between)
+                                                calls-chrono)))))
+                ;; the restore carries A's landed fix, not pre-A text
+                (ok (search "#:add-one" content))
+                (ok (not (search "#:add-1" content)))
+                ;; and B's own clause is still the original there
+                (ok (search "(:export #:main-b)" content))))))))))
+
+(deftest refresh-read-failure-degrades-to-no-restore
+  ;; When the post-resolve snapshot refresh read fails, the STALE
+  ;; snapshot must be dropped, not kept — keeping it would let a later
+  ;; same-file target restore pre-A text over A's landed fix. With the
+  ;; snapshot gone, B's retries and park skip the restore write
+  ;; entirely (the established snapshot-less semantics).
+  (let ((sib-source (format nil "(defpackage #:sib-a~%~:
+  (:use #:cl)~%~:
+  (:import-from #:util-pkg~%~:
+                #:add-1)~%~:
+  (:export #:bump))~2%~:
+(in-package #:sib-a)~2%~:
+(defun scale-it (n) n)")))
+    (flet ((snip (system prompt)
+             (declare (ignore system))
+             (if (search "IMPORT-FROM" prompt :test #'char-equal)
+                 "(:import-from #:util-pkg #:add-one)"
+                 "(progn 'BAD 0)")))
+      (with-template-kernel (kernel
+                             :targets (list (make-edit-target
+                                             :kind :defpackage-clause
+                                             :symbol "ADD-ONE"
+                                             :file "src/main.lisp"
+                                             :form-type "defpackage"
+                                             :form-name "sib-a"
+                                             :payload (list :clause-key
+                                                            :import-from))
+                                            (make-fix-target
+                                             :symbol "SCALE-B"
+                                             :file "src/main.lisp"
+                                             :form-type "defun"
+                                             :form-name "scale-it"
+                                             :head "scale-it (n)"
+                                             :contract "scale it"))
+                             :class-text ""
+                             :symbols '(("sib-a" . "ADD-ONE")
+                                        ("scale-it" . "SCALE-B"))
+                             :source sib-source
+                             :snippet-fn #'snip
+                             :transport-var tr)
+        ;; the initial snapshot read succeeds; the refresh read fails
+        (setf (tt-fail-reads-after tr) 1)
+        (multiple-value-bind (status reason) (run-kernel kernel :max-steps 80)
+          (ok (eq :given-up status))
+          (ok (and (stringp reason) (search "SCALE-B" reason))))
+        (let ((names (%tt-call-names tr)))
+          ;; no restore write anywhere: B's retries and park must skip
+          ;; it once the stale snapshot is dropped
+          (ok (not (find "fs-write-file" names :test #'equal)))
+          ;; exactly two reads: the initial snapshot + the failed refresh
+          (ok (= 2 (count "fs-read-file" names :test #'equal))))))))
 
 (deftest park-before-edit-skips-restore
   ;; A target that never produces a valid candidate (extract always
