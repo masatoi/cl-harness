@@ -182,6 +182,11 @@ TEMPLATE-PROMPT.")
               :documentation "File path → pre-edit text, captured by a
 :snapshot read before the first edit touches that file; a park-time
 restore writes this text back.")
+   (edited-files :initform (make-hash-table :test 'equal)
+                 :reader policy-edited-files
+                 :documentation "File path → T once any edit landed on
+that file. Suppresses late :snapshot reads that would capture post-edit
+text as pre-edit when the original snapshot read failed.")
    (pending-candidate :initform nil :accessor policy-pending-candidate
                       :documentation "Candidate held while the :snapshot
 read is in flight.")
@@ -209,9 +214,13 @@ LLM only fills a method body. Targets are discovered from SOURCE-FILES
 
 (defun %ensure-snapshot-then-edit (policy candidate)
   "If the current target's file has no snapshot yet, read it first
-\(:snapshot state); otherwise emit the edit decision now."
+\(:snapshot state); otherwise emit the edit decision now. A file that
+was already edited without a snapshot (its :snapshot read failed) is
+never re-read — that would capture post-edit text as pre-edit — so it
+stays snapshot-less and its parks skip the restore."
   (let ((tgt (policy-current policy)))
-    (if (%snapshot-for policy tgt)
+    (if (or (%snapshot-for policy tgt)
+            (gethash (target-file tgt) (policy-edited-files policy)))
         (%make-edit-decision policy candidate)
         (progn
           (setf (policy-pending-candidate policy) candidate
@@ -223,12 +232,18 @@ LLM only fills a method body. Targets are discovered from SOURCE-FILES
            :reason "snapshot before first edit")))))
 
 (defun %snapshot (policy kernel)
-  "Store the snapshot text, then emit the pending edit."
+  "Store the snapshot text, then emit the pending edit. A failed read
+\(action error) stores nothing — its result text is an ERROR MESSAGE,
+which must never be written back as source — so the target proceeds
+snapshot-less and its parks skip the restore."
   (let ((text (%result-text (kernel-last-result kernel)))
-        (tgt (policy-current policy)))
-    (when (stringp text)
+        (tgt (policy-current policy))
+        (candidate (policy-pending-candidate policy)))
+    (when (and (stringp text)
+               (not (kernel-last-action-error kernel)))
       (setf (gethash (target-file tgt) (policy-snapshots policy)) text))
-    (%make-edit-decision policy (policy-pending-candidate policy))))
+    (setf (policy-pending-candidate policy) nil)
+    (%make-edit-decision policy candidate)))
 
 (defun %make-edit-decision (policy candidate)
   "Ask the current target's template for the edit decision. On success,
@@ -268,8 +283,9 @@ its file and a pre-edit snapshot exists, request a restore write
 (defun %maybe-restore-then-advance (policy)
   "If a park requested a restore, emit the fs-write-file first; else advance.
 After the restore write the in-image code still carries the parked (bad)
-patch until the next target's reload or the final clean-gate reload — that
-is fine, because the clean oracle reloads with clear-fasls before judging."
+patch until the next target's reload or the final clean gate — that is
+fine, because the clean oracle re-verifies from source with the policy's
+:clear-fasls setting (default T) before judging."
   (let ((file (policy-pending-restore policy)))
     (if file
         (progn
@@ -338,8 +354,9 @@ calls before parking."
             (%gen policy)
             (progn (%park-current policy "edit kept failing")
                    (%maybe-restore-then-advance policy))))
-      (progn
-        (setf (target-edited-p (policy-current policy)) t
+      (let ((tgt (policy-current policy)))
+        (setf (target-edited-p tgt) t
+              (gethash (target-file tgt) (policy-edited-files policy)) t
               (policy-state policy) :verify)
         (make-decision
          :kind :act :tool "load-system"
@@ -471,7 +488,7 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
           (if (< (policy-attempts policy) (policy-k policy))
               (%gen policy)
               (progn
-                (%park-current policy "wrong body after retries")
+                (%park-current policy "wrong edit after retries")
                 (%maybe-restore-then-advance policy)))))))
 
 (defun %final (policy kernel)

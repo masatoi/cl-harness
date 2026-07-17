@@ -16,7 +16,8 @@
                 #:target-head
                 #:target-contract
                 #:policy-state
-                #:policy-parked)
+                #:policy-parked
+                #:policy-snapshots)
   (:import-from #:cl-harness/src/agent/template-protocol
                 #:make-edit-target
                 #:register-template
@@ -99,6 +100,7 @@
    (load-fail-p :initform nil :accessor tt-load-fail-p)
    (aggregate-only-p :initform nil :accessor tt-aggregate-only-p)
    (kill-count :initform 0 :accessor tt-kill-count)
+   (read-fail-p :initform nil :accessor tt-read-fail-p)
    (calls :initform nil :accessor tt-calls
           :documentation "tools/call log, most recent first: (tool . args).")))
 
@@ -190,13 +192,15 @@
                 (%tt-encode id (%tt-error "test system failed to load"))
                 (%tt-encode id (%tt-run-tests-result transport))))
            ((equal tool "fs-read-file")
-            (%tt-encode
-             id (alexandria:plist-hash-table
-                 (list "content"
-                       (list (alexandria:plist-hash-table
-                              (list "type" "text" "text" (or (tt-source transport) ""))
-                              :test 'equal)))
-                 :test 'equal)))
+            (if (tt-read-fail-p transport)
+                (%tt-encode id (%tt-error "read failed"))
+                (%tt-encode
+                 id (alexandria:plist-hash-table
+                     (list "content"
+                           (list (alexandria:plist-hash-table
+                                  (list "type" "text" "text" (or (tt-source transport) ""))
+                                  :test 'equal)))
+                     :test 'equal))))
            (t (%tt-encode id (%tt-ok))))))
       (t (error "unexpected method ~S" method)))))
 
@@ -609,6 +613,30 @@
         (ok (not (find "lisp-edit-form" names :test #'equal))))
       (ok (equal '(("OBSERVE" . "could not produce a valid candidate"))
                  (policy-parked policy))))))
+
+(deftest snapshot-read-error-skips-storage-and-restore
+  ;; A failed :snapshot read (isError) must store NOTHING — the error
+  ;; text must never be written back as source. The edit proceeds
+  ;; snapshot-less, retries do not re-issue the read (the file is now
+  ;; edited), and the eventual park skips the restore write.
+  (with-template-kernel (kernel :targets (list (first (%hist-targets)))
+                                :class-text *hist-class*
+                                :symbols (list (first *hist-symbols*))
+                                :snippet-fn (lambda (prompt)
+                                              (declare (ignore prompt))
+                                              "(progn 'BAD 0)")
+                                :source "ORIGINAL-SOURCE"
+                                :transport-var tr)
+    (setf (tt-read-fail-p tr) t)
+    (let ((policy (kernel-policy kernel)))
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
+        (ok (eq :given-up status))
+        (ok (and (stringp reason) (search "OBSERVE" reason))))
+      (ok (zerop (hash-table-count (policy-snapshots policy))))
+      (let ((names (%tt-call-names tr)))
+        ;; retries must not re-issue the snapshot read on the edited file
+        (ok (= 1 (count "fs-read-file" names :test #'equal)))
+        (ok (not (find "fs-write-file" names :test #'equal)))))))
 
 (defclass lost-template () ()
   (:documentation "Test-only template kind whose TEMPLATE-EDIT-DECISION
