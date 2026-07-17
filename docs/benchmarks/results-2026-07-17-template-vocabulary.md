@@ -31,10 +31,12 @@ This log accumulates per-phase results as each template kind lands.
 | P1 | 000-smoke | body | DONE | clean verification green | 4.8 s | 1 | `/tmp/tmplbench-3993280998.jsonl` (run of commit fdb62a6) |
 | P2 | 012-rename-function | head | DONE | clean verification green | 4.6 s | 1 | `/tmp/tmplbench-3993284472.jsonl` |
 | P2 | 013-method-specializer | head | DONE | clean verification green | 4.6 s | 1 | `/tmp/tmplbench-3993284586.jsonl` |
+| P3 | 014-missing-import-src | defpackage-clause | DONE | clean verification green | 4.8 s | 1 | `/tmp/tmplbench-3993285897.jsonl` |
+| P3 | 015-missing-export | defpackage-clause | DONE | clean verification green | 4.8 s | 1 | `/tmp/tmplbench-3993285962.jsonl` |
 
-All three runs: first-sample accept (single generation window: 342 ms for
-000, 365 ms for 012, 376 ms for 013), exit 0, clean-image oracle
-`"1 tests passed (clean image)"`.
+The three P1/P2 runs: first-sample accept (single generation window:
+342 ms for 000, 365 ms for 012, 376 ms for 013), exit 0, clean-image
+oracle `"1 tests passed (clean image)"`.
 
 ### P2 012 — verbatim-body-preservation proof
 
@@ -88,3 +90,67 @@ whole `lisp-edit-form` call.
   P2: both runs prove the surgery touches exactly one header while the
   body survives verbatim, which is what the out-of-model 002/004 failures
   kept corrupting.
+
+## P3 — defpackage-clause (2026-07-18)
+
+Runs of commit `4e9c22a` (`feat(agent): defpackage-clause template`).
+Both fixtures DONE on the first sample: one generation window each
+(014: 378 ms, seq 10 → 11; 015: 388 ms, seq 10 → 11), so 1 LLM call
+per run; elapsed 4.79 s each (event-log span, seq 1 → 28; both logs
+have the identical 28-event shape: baseline load → baseline tests →
+snapshot → patch → reload → verify → clean gate).
+
+### P3 014 — load-error-baseline path, end-to-end
+
+014 is the first fixture whose BASELINE IS A LOAD ERROR, and this run
+exercised that FSM property end-to-end: the baseline `load-system`
+errored (`no symbol named "ADD-1" in "MISSING-IMPORT-SRC/SRC/UTIL"`,
+seq 4) and the baseline `run-tests` reported `LOAD FAILED` (seq 7) —
+the FSM recorded both and proceeded to the snapshot/generation states
+instead of stopping, exactly as the plan requires. Done-evidence after
+the clause fix is suite green (`Passed: 1, Failed: 0`) plus the
+clean-image oracle `"1 tests passed (clean image)"`.
+
+Sandbox diff against the pristine fixture:
+
+```diff
+-  (:import-from #:missing-import-src/src/util
+-                #:add-1)
++  (:import-from #:missing-import-src/src/util #:add-one)
+```
+
+Only the `:import-from` clause changed — the misspelled two-line
+clause slice was the `lisp-patch-form` `old_text` (located by
+`locate-clause` inside the defpackage span) and the LLM's corrected
+clause (reflowed to one line by the model, which is fine — the patch
+is clause-scoped) the `new_text`. The `;; BUG:` comment above the
+clause, the `(:nicknames ...)`/`(:use ...)`/`(:export ...)` clauses,
+and everything below the defpackage are byte-identical.
+
+### P3 015 — missing :export proof
+
+015 loads clean at baseline; the baseline suite is red because the
+test asserts `SCALE`'s visibility is `:external` (got `:INTERNAL`).
+
+```diff
+-  (:export #:main-entry))
++  (:export #:main-entry #:scale))
+```
+
+Only the `:export` clause changed: `old_text` `(:export #:main-entry)`
+→ `new_text` `(:export #:main-entry #:scale)`. Comments and all other
+clauses untouched; verify green and the clean-image oracle passed.
+
+### P3 notes
+
+- The harness, not the LLM, builds the whole `lisp-patch-form` call
+  (`file_path` / `form_type "defpackage"` / `form_name` = package name /
+  `old_text` = located clause slice / `new_text` = validated candidate);
+  the LLM's entire output surface is one clause s-expression.
+- `find-named-span` now matches a `defpackage` span when the target's
+  form-type names it explicitly (the form-type is the safety filter),
+  which is what feeds the defpackage text into the clause prompt via
+  the kind-agnostic pre-generation snapshot (`%fill-original-form-text`).
+- Clause keys arrive from `CLH_TARGETS_JSON` as strings
+  (`"import-from"` / `"export"`); the template normalizes them by
+  lookup against `+clause-keywords+` — no runtime interning.
