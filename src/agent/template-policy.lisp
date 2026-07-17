@@ -321,7 +321,7 @@ fine, because the clean oracle re-verifies from source with the policy's
   (%snapshot-pre-count policy)
   (%start-target policy))
 
-(defun policy-failed-summary (policy)
+(defun %policy-failed-summary (policy)
   "One line per entry (up to 5) of the latest run-tests failed_tests —
 `- test_name: reason-or-description` — or NIL when no failure detail
 has been captured."
@@ -361,23 +361,28 @@ missing, the form cannot be located, or the payload is already filled."
 (defun %start-target (policy)
   "Begin the current target (or run the final clean gate when none is
 left). Non-:body kinds first capture their file's pre-edit snapshot so
-TEMPLATE-PROMPT can quote the original definition; :body targets and
-files already snapshotted (or already edited snapshot-less) go straight
-to generation."
+TEMPLATE-PROMPT can quote the original definition; when a fresh
+snapshot is already on hand (file untouched), the payload is filled
+from it directly. :body targets and files already edited snapshot-less
+go straight to generation."
   (let ((tgt (policy-current policy)))
     (cond
       ((null tgt) (%clean-consult policy))
-      ((and (not (eq (target-kind tgt) :body))
-            (not (%snapshot-for policy tgt))
-            (not (gethash (target-file tgt) (policy-edited-files policy))))
+      ((eq (target-kind tgt) :body) (%gen policy))
+      ((gethash (target-file tgt) (policy-edited-files policy))
+       ;; the snapshot (if any) predates edits — do not quote stale text
+       (%gen policy))
+      ((%snapshot-for policy tgt)
+       (%fill-original-form-text policy tgt)
+       (%gen policy))
+      (t
        (setf (policy-pending-candidate policy) nil
              (policy-state policy) :snapshot)
        (make-decision
         :kind :act :tool "fs-read-file"
         :arguments (alexandria:plist-hash-table
                     (list "path" (target-file tgt)) :test #'equal)
-        :reason "snapshot before generation"))
-      (t (%gen policy)))))
+        :reason "snapshot before generation")))))
 
 (defun %gen (policy)
   "Sample a valid candidate (≤ K in-decide re-samples, feeding errors
@@ -394,7 +399,7 @@ cost up to K² snippet calls before parking."
            (prompt (template-prompt template tgt
                                     :class-text (policy-class-text policy)
                                     :feedback (policy-feedback policy)
-                                    :failed-tests (policy-failed-summary policy)
+                                    :failed-tests (%policy-failed-summary policy)
                                     :goal (policy-goal policy)))
            (raw (handler-case (funcall (policy-snippet-fn policy)
                                        (template-system-prompt template)

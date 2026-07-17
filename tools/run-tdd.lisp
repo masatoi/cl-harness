@@ -52,11 +52,8 @@
                 :system *system* :test-system *test-system*
                 ;; 2-arg snippet contract: the FSM hands each call the
                 ;; current template's own system prompt.
-                :snippet-fn (lambda (system-prompt user-prompt)
-                              (funcall (make-judge-fn
-                                        *provider*
-                                        :system-prompt system-prompt)
-                                       user-prompt))
+                :snippet-fn (cl-harness/src/agent/judge:make-snippet-fn
+                             *provider*)
                 :source-files (list "src/main.lisp") :clear-fasls t :k 3)
    :clear-fasls t :k 3))
 

@@ -38,29 +38,29 @@ No defun/defmethod keyword, no body, no markdown, no prose."
 
 (defun head-end-position (text package)
   "Character position in TEXT (one whole definition form) right after
-the lambda-list: reads operator, name, any qualifier atoms, then the
-lambda-list, using the real reader (*read-eval* nil)."
+the lambda-list, plus the operator name (downcased string) as a second
+value: reads operator, name, any qualifier atoms, then the lambda-list,
+using the real reader (*read-eval* nil)."
   (let ((*package* package) (*read-eval* nil))
     (with-input-from-string (stream text)
       (loop for ch = (read-char stream)
             until (char= ch #\())
-      (read stream)                     ; operator
-      (read stream)                     ; name
-      ;; READ-PRESERVING-WHITESPACE: plain READ discards one trailing
-      ;; whitespace char, which would shift the position past the
-      ;; lambda-list and eat the body's first newline.
-      (loop for form = (read-preserving-whitespace stream)
-            until (listp form)
-            finally (return (file-position stream))))))
+      (let ((operator (read stream)))
+        (read stream)                   ; name
+        ;; READ-PRESERVING-WHITESPACE: plain READ discards one trailing
+        ;; whitespace char, which would shift the position past the
+        ;; lambda-list and eat the body's first newline.
+        (loop for form = (read-preserving-whitespace stream)
+              until (listp form)
+              finally (return (values (file-position stream)
+                                      (string-downcase
+                                       (princ-to-string operator)))))))))
 
 (defun recompose-definition (original-text new-head package)
   "ORIGINAL-TEXT with its header replaced by NEW-HEAD; the body text
 after the lambda-list is preserved verbatim."
-  (let ((end (head-end-position original-text package))
-        (operator (let ((*read-eval* nil) (*package* package))
-                     (with-input-from-string (s original-text)
-                      (loop for ch = (read-char s) until (char= ch #\())
-                      (string-downcase (princ-to-string (read s)))))))
+  (multiple-value-bind (end operator)
+      (head-end-position original-text package)
     (format nil "(~A ~A~A" operator new-head (subseq original-text end))))
 
 (defun %unwrap-header (form package)
@@ -73,23 +73,33 @@ definition FORM, downcased; NIL when FORM has no lambda-list."
           do (push (pop rest) quals))
     (when (and rest (listp (first rest)))
       (let ((*print-case* :downcase) (*package* package) (*print-pretty* nil))
-        (format nil "~A~{ ~S~} ~S" name (nreverse quals) (first rest))))))
+        ;; ~S keeps escapes on names like |weird name|; *print-case*
+        ;; :downcase already governs the ordinary case.
+        (format nil "~S~{ ~S~} ~S" name (nreverse quals) (first rest))))))
 
 (defun %headerp (form)
   "True when FORM (the reply wrapped in one pair of parens) reads as a
-header: a non-keyword symbol name followed by at least one list (the
-lambda-list), with no definition form anywhere inside."
+header and NOTHING more: a non-keyword symbol name, zero or more atom
+qualifiers, then exactly one trailing list — the lambda-list. Any list
+before the last element is smuggled body (e.g. `name (args) (do-it)`)
+and is rejected: recompose would silently land a form that differs
+from the advertised header-only surgery."
   (and (consp form)
        (symbolp (first form))
        (not (keywordp (first form)))
-       (some #'listp (rest form))
+       (let ((rest (rest form)))
+         (and rest
+              (listp (car (last rest)))
+              (every #'atom (butlast rest))))
        (not (definition-form-p form))
        (notany #'definition-form-p (rest form))))
 
 (defclass head-template () ()
   (:documentation "Header surgery: the LLM emits only the corrected
 `name (lambda-list)`; the harness re-slices the on-disk definition and
-preserves its body text verbatim (comments included)."))
+preserves its body text verbatim (comments included). Applies to
+defun/defmethod-shaped definitions only — a defclass superclass list
+is not a lambda-list and is out of scope."))
 
 (defmethod template-system-prompt ((template head-template))
   +head-system-prompt+)

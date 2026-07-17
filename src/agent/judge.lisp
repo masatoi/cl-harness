@@ -10,7 +10,8 @@
                 #:complete-chat
                 #:make-chat-message
                 #:chat-response-content)
-  (:export #:make-judge-fn))
+  (:export #:make-judge-fn
+           #:make-snippet-fn))
 
 (in-package #:cl-harness/src/agent/judge)
 
@@ -25,3 +26,13 @@ fails closed on judge errors."
                                                        system-prompt)))
                             (list (make-chat-message "user" prompt)))))
       (chat-response-content (complete-chat provider messages)))))
+
+(defun make-snippet-fn (provider)
+  "Return a 2-arg snippet function (system-prompt user-prompt →
+response-string) backed by PROVIDER — the template-fix policy's
+snippet-fn contract, where the FSM hands each call the current
+template's own system prompt (body / head / ... differ). MODEL-ERRORs
+propagate; the policy's %GEN already feeds them back as retries."
+  (lambda (system-prompt user-prompt)
+    (funcall (make-judge-fn provider :system-prompt system-prompt)
+             user-prompt)))

@@ -7,9 +7,9 @@
 
 (require :asdf)
 (asdf:load-system :cl-harness)
-;; template-policy is not reachable from the cl-harness-agent facade
-;; (adaptive wiring is a follow-up), so pull its package in explicitly;
-;; it drags template-protocol and template-body along.
+;; :cl-harness now depends on template-policy/template-head directly
+;; (cl-harness.asd), so all template kinds are already registered by the
+;; load above; this explicit load is redundant but harmless.
 (asdf:load-system "cl-harness/src/agent/template-policy")
 
 (defpackage #:run-template-bench (:use #:cl #:cl-harness-agent))
@@ -64,10 +64,7 @@
    :goal (env "CLH_GOAL" "fix the failing tests")
    ;; 2-arg snippet contract: the FSM hands each call the current
    ;; template's own system prompt (body / head / ... differ).
-   :snippet-fn (lambda (system-prompt user-prompt)
-                 (funcall (make-judge-fn *provider*
-                                         :system-prompt system-prompt)
-                          user-prompt))
+   :snippet-fn (cl-harness/src/agent/judge:make-snippet-fn *provider*)
    :targets (targets-from-env)
    :source-files (source-files)
    :clear-fasls t :k 3))

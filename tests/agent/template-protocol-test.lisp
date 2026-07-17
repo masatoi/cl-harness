@@ -13,6 +13,7 @@
                 #:*templates*
                 #:default-symbol-resolved-p
                 #:read-spans
+                #:find-named-span
                 #:degenerate-body-p))
 
 (in-package #:cl-harness/tests/agent/template-protocol-test)
@@ -71,3 +72,17 @@
     ;; error path: (values partial-spans t message)
     (ok error-p)
     (ok (stringp msg))))
+
+(deftest find-named-span-skips-non-definition-forms
+  ;; A same-named non-definition form — (defvar farewel 42),
+  ;; (in-package :x) — must never satisfy the lookup: only a true
+  ;; definition form (DEFINITION-FORM-P) may match, else a wrong
+  ;; original-form-text reaches the prompt and burns the K budget.
+  (let* ((text (format nil "(in-package :x)~2%(defvar farewel 42)~2%~
+(defun farewel (name) name)"))
+         (span (find-named-span text "farewel" (find-package :cl-user))))
+    (ok span)
+    (ok (string= "DEFUN" (symbol-name (first (first span)))))
+    ;; a name that only a non-definition form carries finds nothing
+    (ok (null (find-named-span "(defvar lonely 1)" "lonely"
+                               (find-package :cl-user))))))

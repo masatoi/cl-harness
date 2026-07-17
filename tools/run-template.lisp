@@ -30,9 +30,7 @@
 (defparameter *snippet-fn*
   ;; 2-arg snippet contract: the FSM hands each call the current
   ;; template's own system prompt (body / head / ... differ).
-  (lambda (system-prompt user-prompt)
-    (funcall (make-judge-fn *provider* :system-prompt system-prompt)
-             user-prompt)))
+  (cl-harness/src/agent/judge:make-snippet-fn *provider*))
 
 (defparameter *class-text*
   "(defclass histogram () ((table :initform (make-hash-table :test 'eql) :accessor histogram-table)))")

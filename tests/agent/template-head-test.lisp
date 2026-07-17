@@ -63,6 +63,18 @@
     (ok (null candidate))
     (ok (stringp feedback))))
 
+(deftest head-extract-rejects-header-plus-body
+  ;; A reply that smuggles body forms after the lambda-list must be
+  ;; rejected — recompose would otherwise silently land a form that
+  ;; differs from the advertised header-only surgery.
+  (multiple-value-bind (candidate reason feedback)
+      (template-extract (find-template :head)
+                        "farewell (name) (format nil \"Bye ~A\" name)"
+                        (%head-target))
+    (declare (ignore reason))
+    (ok (null candidate))
+    (ok (stringp feedback))))
+
 (deftest head-edit-decision-replaces-old-form
   (let ((file-text (format nil "(in-package :x)~2%(defun farewel (name)~%  (format nil \"Bye ~~A\" name))"))
         (tgt (%head-target)))
@@ -76,6 +88,28 @@
         (ok (uiop:string-prefix-p "(defun farewell (name)"
                                   (gethash "content" args)))
         (ok (search "(format nil \"Bye ~A\" name))" (gethash "content" args)))))))
+
+(deftest head-edit-decision-handles-defmethod-specializers
+  ;; End-to-end for a defmethod target whose form-name carries
+  ;; specializers: the span is located by the bare name and the emitted
+  ;; content is the corrected header plus the verbatim body.
+  (let ((file-text (format nil "(in-package :x)~2%(defmethod speak ((a cat))~%  ;; keep~%  (purr a))"))
+        (tgt (make-edit-target :kind :head :symbol "SPEAK" :file "src/zoo.lisp"
+                               :form-type "defmethod"
+                               :form-name "speak ((animal cat))")))
+    (multiple-value-bind (decision feedback)
+        (template-edit-decision (find-template :head) tgt
+                                "speak ((animal dog))"
+                                :file-text file-text)
+      (ok (null feedback))
+      (let ((args (decision-arguments decision)))
+        (ok (equal "lisp-edit-form" (decision-tool decision)))
+        (ok (equal "defmethod" (gethash "form_type" args)))
+        (ok (equal "speak ((animal cat))" (gethash "form_name" args)))
+        (ok (uiop:string-prefix-p "(defmethod speak ((animal dog))"
+                                  (gethash "content" args)))
+        (ok (search ";; keep" (gethash "content" args)))
+        (ok (search "(purr a))" (gethash "content" args)))))))
 
 (deftest head-edit-decision-fails-closed-when-form-missing
   (multiple-value-bind (decision feedback)

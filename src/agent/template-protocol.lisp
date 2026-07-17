@@ -133,15 +133,18 @@ matcher like \"speak ((animal cat))\" yields \"speak\"."
     (if space (subseq form-name 0 space) form-name)))
 
 (defun find-named-span (text name package)
-  "The first (form start end) span in TEXT whose top-level definition
-name (SECOND of the form) is string-equal to NAME, or NIL. Overloads
-sharing NAME are not told apart — the first match wins (v1 limitation).
-Partial spans from an unreadable tail are still searched."
+  "The first (form start end) span in TEXT that is a definition form
+\(DEFINITION-FORM-P) whose name (SECOND of the form) is string-equal
+to NAME, or NIL. Non-definition forms — (defvar name ...),
+\(in-package :name) — never match, so a wrong original-form-text can
+not reach the prompt. Overloads sharing NAME are not told apart — the
+first match wins (v1 limitation). Partial spans from an unreadable
+tail are still searched."
   (multiple-value-bind (spans err msg) (read-spans text package)
     (declare (ignore err msg))
     (find-if (lambda (span)
                (let ((form (first span)))
-                 (and (consp form)
+                 (and (definition-form-p form)
                       (symbolp (second form))
                       (string-equal name (symbol-name (second form))))))
              spans)))
