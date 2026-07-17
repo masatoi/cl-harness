@@ -14,6 +14,7 @@
                 #:default-symbol-resolved-p
                 #:read-spans
                 #:find-named-span
+                #:definition-head-text
                 #:degenerate-body-p))
 
 (in-package #:cl-harness/tests/agent/template-protocol-test)
@@ -122,3 +123,24 @@
       (ok (string= "DEFPACKAGE" (symbol-name (first (first span))))))
     (ok (null (find-named-span text "missing-import-src/src/main"
                                (find-package :cl-user))))))
+
+(deftest definition-head-text-renders-name-and-lambda-list
+  ;; the shared head renderer: `name (lambda-list)` downcased, the
+  ;; shape lisp-edit-form form_name matchers and the body template's
+  ;; re-wrap head both use
+  (let ((package (find-package :cl-user)))
+    (flet ((head-of (text)
+             (definition-head-text
+              (first (first (read-spans text package))) package)))
+      ;; defun: the real lambda-list rides along
+      (ok (equal "add (x y)" (head-of "(defun add (x y) (+ x y))")))
+      ;; zero-arg defun (same rendering the stub discovery always used)
+      (ok (equal "ping nil" (head-of "(defun ping () :pong)")))
+      ;; defmethod: specializers included
+      (ok (equal "speak ((animal cat))"
+                 (head-of "(defmethod speak ((animal cat)) \"meow\")")))
+      ;; defmethod with a qualifier: form_name-compatible, qualifier kept
+      (ok (equal "speak :around ((animal cat))"
+                 (head-of "(defmethod speak :around ((animal cat)) 1)")))
+      ;; a form with no lambda-list has no head
+      (ok (null (head-of "(defvar *x* 1)"))))))

@@ -40,6 +40,7 @@
            #:read-spans
            #:bare-form-name
            #:find-named-span
+           #:definition-head-text
            #:definition-form-p
            #:method-form-p
            #:extract-definition-body
@@ -159,6 +160,27 @@ an unreadable tail are still searched."
                       (symbolp (second form))
                       (string-equal name (symbol-name (second form))))))
              spans)))
+
+(defun definition-head-text (form package)
+  "The header text `name [qualifiers...] (lambda-list)` of a whole
+defun/defmethod-shaped definition FORM, printed downcase in PACKAGE
+with *PRINT-PRETTY* off — the exact shape lisp-edit-form form_name
+matchers use for defmethods and the body template re-wraps candidates
+under (so it must carry the REAL lambda-list, which a bare definition
+name does not). Method qualifiers ride along. NIL when FORM has no
+lambda-list (e.g. defvar, defpackage)."
+  (let ((rest (cddr form))
+        (quals '()))
+    (loop while (and rest (not (listp (first rest))))
+          do (push (pop rest) quals))
+    (when (and rest (listp (first rest)))
+      (let ((*print-case* :downcase)
+            (*print-pretty* nil)
+            (*package* package))
+        (format nil "~A~{ ~S~} ~S"
+                (princ-to-string (second form))
+                (nreverse quals)
+                (first rest))))))
 
 (defun extract-definition-body (form)
   "Body forms of a whole (defmethod ...)/(defun ...) FORM; header discarded."

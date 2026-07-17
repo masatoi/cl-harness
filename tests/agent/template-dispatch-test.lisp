@@ -150,6 +150,35 @@
         (ok (eq :defpackage-clause (target-kind tgt)))
         (ok (equal "export" (getf (target-payload tgt) :clause-key)))))))
 
+(deftest validate-derives-body-heads-from-the-located-span
+  ;; A dispatched body spec names only the defun (form_name "add"), but
+  ;; the body template re-wraps the reply under target-head — so the
+  ;; built target's head must carry the REAL lambda-list from the span
+  ;; the validation located, or the edit lands a headless defun.
+  (let ((sources '(("src/main.lisp" . "(defun add (x y) (- x y))"))))
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "body" "file" "src/main.lisp"
+                      "form_type" "defun" "form_name" "add" "symbol" "ADD"))
+         sources)
+      (ok (null feedback))
+      (let ((tgt (first valid)))
+        (ok (equal "add (x y)" (target-head tgt)))
+        ;; the matcher stays the spec's form_name
+        (ok (equal "add" (target-form-name tgt))))))
+  ;; defmethod: the specializer-carrying head comes from the span too
+  (let ((sources
+          '(("src/main.lisp"
+             . "(defclass cat () ()) (defmethod speak ((animal cat)) \"woof\")"))))
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "body" "file" "src/main.lisp"
+                      "form_type" "defmethod"
+                      "form_name" "speak ((animal cat))" "symbol" "SPEAK"))
+         sources)
+      (ok (null feedback))
+      (ok (equal "speak ((animal cat))" (target-head (first valid)))))))
+
 (deftest build-edit-target-maps-kinds-and-payload
   ;; "clause" alias -> :defpackage-clause; clause_key stays a raw string
   (let ((tgt (build-edit-target

@@ -17,7 +17,8 @@
                 #:make-edit-target
                 #:strip-reply
                 #:bare-form-name
-                #:find-named-span)
+                #:find-named-span
+                #:definition-head-text)
   (:import-from #:cl-harness/src/agent/template-clause
                 #:+clause-keywords+)
   (:export #:dispatch-targets
@@ -96,19 +97,22 @@ body, head, defpackage-clause")))
   "True when PATH looks like a test file (tests/ directory or -test name)."
   (and (or (search "tests/" path) (search "-test" path)) t))
 
-(defun %form-exists-p (spec sources package &optional form-type)
-  "True when SPEC's form_name names a matching top-level form in SPEC's
-file text (an entry of the SOURCES alist). FORM-TYPE (or the spec's
+(defun %spec-span (spec sources package &optional form-type)
+  "The (form start end) span SPEC's form_name matches in SPEC's file
+text (an entry of the SOURCES alist), or NIL. FORM-TYPE (or the spec's
 form_type) is FIND-NAMED-SPAN's operator filter — \"defpackage\" lets
 clause targets validate; NIL restricts to definition forms."
   (let* ((file (gethash "file" spec))
          (text (cdr (assoc file sources :test #'equal)))
          (name (gethash "form_name" spec)))
-    (and (stringp text)
-         (stringp name)
-         (find-named-span text (bare-form-name name) package
-                          (or form-type (gethash "form_type" spec)))
-         t)))
+    (when (and (stringp text) (stringp name))
+      (find-named-span text (bare-form-name name) package
+                       (or form-type (gethash "form_type" spec))))))
+
+(defun %form-exists-p (spec sources package &optional form-type)
+  "True when SPEC's form_name names a matching top-level form in SPEC's
+file text (see %SPEC-SPAN)."
+  (and (%spec-span spec sources package form-type) t))
 
 (defun %known-clause-key-p (raw)
   "True when RAW (a string like \"export\" / \":export\") names a member
@@ -118,8 +122,10 @@ of +CLAUSE-KEYWORDS+. String comparison only — never interns."
              :test #'string-equal)
        t))
 
-(defun build-edit-target (spec)
-  "An edit-target from a validated dispatch SPEC hash-table. The
+(defun build-edit-target (spec &optional head)
+  "An edit-target from a validated dispatch SPEC hash-table. HEAD, when
+supplied, is the span-derived `name [qualifiers] (lambda-list)` header
+\(see %DERIVED-HEAD); without it the spec's form_name stands in. The
 clause_key rides along as a RAW STRING payload — the clause template's
 own lookup normalizes it against +CLAUSE-KEYWORDS+, so nothing from
 the model is ever interned."
@@ -131,10 +137,21 @@ the model is ever interned."
      :form-type (or (gethash "form_type" spec)
                     (if (eq kind :defpackage-clause) "defpackage" "defun"))
      :form-name (gethash "form_name" spec)
-     :head (gethash "form_name" spec)
+     :head (or head (gethash "form_name" spec))
      :contract (gethash "contract" spec)
      :payload (let ((clause (gethash "clause_key" spec)))
                 (when clause (list :clause-key clause))))))
+
+(defun %derived-head (spec sources package)
+  "The `name [qualifiers] (lambda-list)` header derived from the span
+SPEC validated against, or NIL (defpackage-clause specs and headless
+forms). The body template re-wraps the model's reply under target-head,
+so a defun spec's bare form_name would land a headless — unloadable —
+definition; the located span carries the real lambda-list."
+  (unless (eq (%spec-kind spec) :defpackage-clause)
+    (let ((span (%spec-span spec sources package)))
+      (when span
+        (definition-head-text (first span) package)))))
 
 (defun validate-dispatch-targets (specs sources
                                   &key allow-test-targets
@@ -180,7 +197,11 @@ existing definition" kind))
                          (gethash "form_name" spec) file))))))))
     (if problems
         (values nil (format nil "~{- ~A~^~%~}" (nreverse problems)))
-        (values (mapcar #'build-edit-target specs) nil))))
+        (values (mapcar (lambda (spec)
+                          (build-edit-target
+                           spec (%derived-head spec sources package)))
+                        specs)
+                nil))))
 
 (defun %dispatch-prompt (goal failed-summary sources feedback)
   "The dispatch user prompt: goal, failing evidence, quoted sources,

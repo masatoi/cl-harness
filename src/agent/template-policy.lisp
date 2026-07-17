@@ -43,6 +43,7 @@
                 #:read-spans
                 #:bare-form-name
                 #:find-named-span
+                #:definition-head-text
                 #:extract-definition-body
                 #:degenerate-body-p
                 #:entry-mentions-p
@@ -109,17 +110,7 @@ a constant / declare-only (reuses DEGENERATE-BODY-P)."
              (loop for opt in (cdddr form)
                    when (and (consp opt) (symbolp (first opt))
                              (string= (symbol-name (first opt)) "DOCUMENTATION"))
-                     return (second opt)))
-           (lambda-list-of (form)
-             (let ((rest (cddr form)))
-               (loop while (and rest (not (listp (first rest)))) do (pop rest))
-               (first rest)))
-           (head-text (form)
-             (let ((*print-case* :downcase) (*print-pretty* nil)
-                   (*package* package))
-               (format nil "~A ~A"
-                       (princ-to-string (second form))
-                       (prin1-to-string (lambda-list-of form))))))
+                     return (second opt))))
     (multiple-value-bind (spans err) (read-spans source package)
       (when err (return-from discover-targets (values nil "" nil)))
       (let ((contracts (make-hash-table :test 'equal))
@@ -145,7 +136,7 @@ a constant / declare-only (reuses DEGENERATE-BODY-P)."
                 (when (and (symbolp (second form)) (degenerate-body-p body))
                   (let ((sym (symbol-name (second form)))
                         (ft (string-downcase (op-name form)))
-                        (head (head-text form)))
+                        (head (definition-head-text form package)))
                     (push (make-edit-target
                            :kind :body
                            :symbol sym :file file :form-type ft
