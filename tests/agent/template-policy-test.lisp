@@ -14,7 +14,16 @@
                 #:target-form-type
                 #:target-form-name
                 #:target-head
-                #:target-contract)
+                #:target-contract
+                #:policy-state
+                #:policy-parked)
+  (:import-from #:cl-harness/src/agent/template-protocol
+                #:make-edit-target
+                #:register-template
+                #:*templates*
+                #:template-prompt
+                #:template-extract
+                #:template-edit-decision)
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
                 #:transport-send-request
@@ -25,7 +34,9 @@
                 #:open-event-log)
   (:import-from #:cl-harness/src/agent/kernel
                 #:make-kernel
-                #:run-kernel))
+                #:run-kernel
+                #:kernel-step
+                #:kernel-policy))
 
 (in-package #:cl-harness/tests/agent/template-policy-test)
 
@@ -87,7 +98,9 @@
    (bad-p :initform nil :accessor tt-bad-p)
    (load-fail-p :initform nil :accessor tt-load-fail-p)
    (aggregate-only-p :initform nil :accessor tt-aggregate-only-p)
-   (kill-count :initform 0 :accessor tt-kill-count)))
+   (kill-count :initform 0 :accessor tt-kill-count)
+   (calls :initform nil :accessor tt-calls
+          :documentation "tools/call log, most recent first: (tool . args).")))
 
 (defun %tt-run-tests-result (transport)
   (let ((unresolved (loop for (fn . sym) in (tt-symbols transport)
@@ -144,12 +157,13 @@
                             (alexandria:plist-hash-table (list "name" n) :test 'equal))
                           '("lisp-edit-form" "lisp-patch-form" "load-system"
                             "run-tests" "pool-kill-worker" "lisp-read-file"
-                            "fs-read-file" "clgrep-search")))
+                            "fs-read-file" "fs-write-file" "clgrep-search")))
             :test 'equal)))
       ((equal method "tools/call")
        (let* ((params (gethash "params" parsed))
               (tool (gethash "name" params))
               (args (gethash "arguments" params)))
+         (push (cons tool args) (tt-calls transport))
          (cond
            ((member tool '("lisp-edit-form" "lisp-patch-form") :test #'equal)
             (let ((fn (gethash "form_name" args))
@@ -185,6 +199,10 @@
                  :test 'equal)))
            (t (%tt-encode id (%tt-ok))))))
       (t (error "unexpected method ~S" method)))))
+
+(defun %tt-call-names (transport)
+  "Names of TRANSPORT's tools/call invocations in chronological order."
+  (mapcar #'car (reverse (tt-calls transport))))
 
 (defmacro with-template-kernel ((kernel &key targets class-text snippet-fn
                                         (sut-package "CL-USER") symbols source
@@ -514,3 +532,136 @@
           (ok (>= square-calls 2))
           (ok (= 2 (loop for (fn . sym) in symbols
                          count (gethash fn (tt-resolved tr))))))))))
+
+;;; --- Snapshot-based park restore ------------------------------------------
+
+(deftest snapshot-read-precedes-first-edit
+  ;; The first gen for a file must first capture its pre-edit text
+  ;; (:snapshot state, fs-read-file on the target's file) and only then
+  ;; emit the lisp-edit-form replace.
+  (with-template-kernel (kernel :targets (list (first (%hist-targets)))
+                                :class-text *hist-class*
+                                :symbols (list (first *hist-symbols*))
+                                :snippet-fn (%snippet *hist-bodies*)
+                                :source "ORIGINAL-SOURCE"
+                                :transport-var tr)
+    (let ((policy (kernel-policy kernel)))
+      ;; :init → baseline load; :disc-baseline-test → baseline run-tests
+      (kernel-step kernel)
+      (kernel-step kernel)
+      ;; first gen: the decision after gen is the snapshot read
+      (kernel-step kernel)
+      (ok (eq :snapshot (policy-state policy)))
+      (destructuring-bind (tool . args) (first (tt-calls tr))
+        (ok (equal "fs-read-file" tool))
+        (ok (equal "src/main.lisp" (gethash "path" args))))
+      ;; after feeding the canned file text, the NEXT decision is the edit
+      (kernel-step kernel)
+      (ok (eq :await-edit (policy-state policy)))
+      (destructuring-bind (tool . args) (first (tt-calls tr))
+        (ok (equal "lisp-edit-form" tool))
+        (ok (equal "replace" (gethash "operation" args)))
+        (ok (equal "src/main.lisp" (gethash "file_path" args)))))))
+
+(deftest park-after-edit-restores-snapshot
+  ;; A target whose edit landed (edited-p set) but which keeps failing
+  ;; verification is parked AND its file's pre-edit snapshot is written
+  ;; back (fs-write-file with the snapshot text) before the run proceeds
+  ;; to the clean gate.
+  (with-template-kernel (kernel :targets (list (first (%hist-targets)))
+                                :class-text *hist-class*
+                                :symbols (list (first *hist-symbols*))
+                                :snippet-fn (lambda (prompt)
+                                              (declare (ignore prompt))
+                                              "(progn 'BAD 0)")
+                                :source "ORIGINAL-SOURCE"
+                                :transport-var tr)
+    (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
+      (ok (eq :given-up status))
+      (ok (and (stringp reason) (search "OBSERVE" reason))))
+    (let* ((calls (reverse (tt-calls tr)))
+           (names (mapcar #'car calls))
+           (restore (find "fs-write-file" calls :key #'car :test #'equal)))
+      (ok restore)
+      (ok (equal "src/main.lisp" (gethash "path" (cdr restore))))
+      (ok (equal "ORIGINAL-SOURCE" (gethash "content" (cdr restore))))
+      ;; the restore write precedes the clean gate's kill→load→test
+      (ok (< (position "fs-write-file" names :test #'equal)
+             (position "pool-kill-worker" names :test #'equal))))))
+
+(deftest park-before-edit-skips-restore
+  ;; A target that never produces a valid candidate (extract always
+  ;; fails) parks WITHOUT any restore write — its file was never edited.
+  (with-template-kernel (kernel :targets (list (first (%hist-targets)))
+                                :class-text *hist-class*
+                                :symbols (list (first *hist-symbols*))
+                                :snippet-fn (lambda (prompt)
+                                              (declare (ignore prompt))
+                                              "no code here at all")
+                                :source "ORIGINAL-SOURCE"
+                                :transport-var tr)
+    (let ((policy (kernel-policy kernel)))
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
+        (ok (eq :given-up status))
+        (ok (and (stringp reason) (search "OBSERVE" reason))))
+      (let ((names (%tt-call-names tr)))
+        (ok (not (find "fs-write-file" names :test #'equal)))
+        (ok (not (find "lisp-edit-form" names :test #'equal))))
+      (ok (equal '(("OBSERVE" . "could not produce a valid candidate"))
+                 (policy-parked policy))))))
+
+(defclass lost-template () ()
+  (:documentation "Test-only template kind whose TEMPLATE-EDIT-DECISION
+can never locate its target."))
+
+(defmethod template-prompt ((template lost-template) target
+                            &key class-text feedback failed-tests goal)
+  (declare (ignore class-text feedback failed-tests goal))
+  (format nil "fill the hole for ~A" (target-symbol target)))
+
+(defmethod template-extract ((template lost-template) raw target &key package)
+  (declare (ignore target package))
+  (values raw nil nil))
+
+(defmethod template-edit-decision ((template lost-template) target candidate
+                                   &key file-text)
+  (declare (ignore target candidate file-text))
+  (values nil "cannot locate"))
+
+(deftest unlocatable-template-kind-parks-with-feedback
+  ;; Task-3 uncovered branch: a template kind whose TEMPLATE-EDIT-DECISION
+  ;; always returns (values nil feedback) consumes the K attempt budget,
+  ;; parks with that feedback, and never emits an edit decision.
+  (let ((calls 0))
+    (unwind-protect
+        (progn
+          (register-template :lost (make-instance 'lost-template))
+          (let ((targets (list (make-edit-target
+                                :kind :lost :symbol "LOST-SYM"
+                                :file "src/main.lisp"
+                                :form-type "defmethod"
+                                :form-name "lost ((x t))"
+                                :head "lost ((x t))")))
+                (symbols '(("lost ((x t))" . "LOST-SYM"))))
+            (with-template-kernel (kernel :targets targets
+                                          :class-text ""
+                                          :symbols symbols
+                                          :snippet-fn (lambda (prompt)
+                                                        (declare (ignore prompt))
+                                                        (incf calls)
+                                                        "(fill-hole)")
+                                          :source "ORIGINAL-SOURCE"
+                                          :transport-var tr)
+              (let ((policy (kernel-policy kernel)))
+                (multiple-value-bind (status reason)
+                    (run-kernel kernel :max-steps 60)
+                  (ok (eq :given-up status))
+                  (ok (and (stringp reason) (search "LOST-SYM" reason))))
+                (ok (equal '(("LOST-SYM" . "cannot locate"))
+                           (policy-parked policy)))
+                ;; one snippet call per edit-decision attempt, K in total
+                (ok (= 3 calls))
+                (let ((names (%tt-call-names tr)))
+                  (ok (not (find "lisp-edit-form" names :test #'equal)))
+                  (ok (not (find "lisp-patch-form" names :test #'equal))))))))
+      (remhash :lost *templates*))))

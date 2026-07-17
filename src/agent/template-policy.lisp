@@ -32,6 +32,7 @@
                 #:target-head
                 #:target-contract
                 #:target-original-body
+                #:target-edited-p
                 #:find-template
                 #:template-prompt
                 #:template-extract
@@ -75,11 +76,14 @@
 ;;; discovered from SOURCE-FILES or injected via the :targets initarg.
 
 (deftype fix-target ()
-  "Backward-compatible alias: fix-targets are :body edit-targets."
+  "Backward-compatible alias for EDIT-TARGET; MAKE-FIX-TARGET constructs
+the :body kind."
   'edit-target)
 
 (defun make-fix-target (&rest args &key &allow-other-keys)
-  "Backward-compatible constructor: a :body edit-target."
+  "Backward-compatible constructor: a :body edit-target. A
+caller-supplied :kind is ignored; this constructor always builds the
+:body kind."
   (apply #'make-edit-target :kind :body args))
 
 (defun %target-template (tgt)
@@ -174,6 +178,16 @@ TEMPLATE-PROMPT.")
    (attempts :initform 0 :accessor policy-attempts)
    (feedback :initform nil :accessor policy-feedback)
    (parked :initform nil :accessor policy-parked)
+   (snapshots :initform (make-hash-table :test 'equal) :reader policy-snapshots
+              :documentation "File path → pre-edit text, captured by a
+:snapshot read before the first edit touches that file; a park-time
+restore writes this text back.")
+   (pending-candidate :initform nil :accessor policy-pending-candidate
+                      :documentation "Candidate held while the :snapshot
+read is in flight.")
+   (pending-restore :initform nil :accessor policy-pending-restore
+                    :documentation "File whose snapshot a park requested
+to be written back, or NIL.")
    (injected-p :initform nil :accessor policy-injected-p
                :documentation "True when targets were injected (not discovered)
 — the baseline cross-check filter is skipped for explicit targets.")
@@ -190,10 +204,31 @@ LLM only fills a method body. Targets are discovered from SOURCE-FILES
 (or injected via :targets)."))
 
 (defun %snapshot-for (policy tgt)
-  "The pre-edit file text captured for TGT's file, or NIL (Task 4 fills
-this in)."
-  (declare (ignore policy tgt))
-  nil)
+  "The pre-edit file text captured for TGT's file, or NIL."
+  (gethash (target-file tgt) (policy-snapshots policy)))
+
+(defun %ensure-snapshot-then-edit (policy candidate)
+  "If the current target's file has no snapshot yet, read it first
+\(:snapshot state); otherwise emit the edit decision now."
+  (let ((tgt (policy-current policy)))
+    (if (%snapshot-for policy tgt)
+        (%make-edit-decision policy candidate)
+        (progn
+          (setf (policy-pending-candidate policy) candidate
+                (policy-state policy) :snapshot)
+          (make-decision
+           :kind :act :tool "fs-read-file"
+           :arguments (alexandria:plist-hash-table
+                       (list "path" (target-file tgt)) :test #'equal)
+           :reason "snapshot before first edit")))))
+
+(defun %snapshot (policy kernel)
+  "Store the snapshot text, then emit the pending edit."
+  (let ((text (%result-text (kernel-last-result kernel)))
+        (tgt (policy-current policy)))
+    (when (stringp text)
+      (setf (gethash (target-file tgt) (policy-snapshots policy)) text))
+    (%make-edit-decision policy (policy-pending-candidate policy))))
 
 (defun %make-edit-decision (policy candidate)
   "Ask the current target's template for the edit decision. On success,
@@ -213,7 +248,7 @@ the failure back and re-sample (bounded by the attempts cap) or park."
                  (%gen policy)
                  (progn (%park-current policy
                                        (or feedback "could not locate target"))
-                        (%advance policy))))))))
+                        (%maybe-restore-then-advance policy))))))))
 
 (defun %clean-consult (policy)
   (setf (policy-state policy) :final)
@@ -221,9 +256,33 @@ the failure back and re-sample (bounded by the attempts cap) or park."
                  :reason "final clean verification"))
 
 (defun %park-current (policy reason)
-  (when (policy-current policy)
-    (push (cons (target-symbol (policy-current policy)) reason)
-          (policy-parked policy))))
+  "Park the current target under REASON. When an edit already landed on
+its file and a pre-edit snapshot exists, request a restore write
+\(picked up by %MAYBE-RESTORE-THEN-ADVANCE)."
+  (let ((tgt (policy-current policy)))
+    (when tgt
+      (push (cons (target-symbol tgt) reason) (policy-parked policy))
+      (when (and (target-edited-p tgt) (%snapshot-for policy tgt))
+        (setf (policy-pending-restore policy) (target-file tgt))))))
+
+(defun %maybe-restore-then-advance (policy)
+  "If a park requested a restore, emit the fs-write-file first; else advance.
+After the restore write the in-image code still carries the parked (bad)
+patch until the next target's reload or the final clean-gate reload — that
+is fine, because the clean oracle reloads with clear-fasls before judging."
+  (let ((file (policy-pending-restore policy)))
+    (if file
+        (progn
+          (setf (policy-pending-restore policy) nil
+                (policy-state policy) :restore)
+          (make-decision
+           :kind :act :tool "fs-write-file"
+           :arguments (alexandria:plist-hash-table
+                       (list "path" file
+                             "content" (gethash file (policy-snapshots policy)))
+                       :test #'equal)
+           :reason "restore parked target's file"))
+        (%advance policy))))
 
 (defun %advance (policy)
   "Move to the next target and return its first decision."
@@ -238,17 +297,19 @@ the failure back and re-sample (bounded by the attempts cap) or park."
 (defun %gen (policy)
   "Sample a valid candidate (≤ K in-decide re-samples, feeding errors
 back) through the current target's template and emit the edit, or park
-the current form and advance."
+the current form and advance. Worst case multiplies with
+%MAKE-EDIT-DECISION's locate-retries: each of its K failures re-enters
+this K-sample loop, so one pathological target can cost up to K² snippet
+calls before parking."
   (dotimes (attempt (policy-k policy))
     (declare (ignorable attempt))
     (let* ((tgt (policy-current policy))
            (template (%target-template tgt))
-           (raw (handler-case
-                    (funcall (policy-snippet-fn policy)
-                             (template-prompt template tgt
-                                              :class-text (policy-class-text policy)
-                                              :feedback (policy-feedback policy)
-                                              :goal (policy-goal policy)))
+           (prompt (template-prompt template tgt
+                                    :class-text (policy-class-text policy)
+                                    :feedback (policy-feedback policy)
+                                    :goal (policy-goal policy)))
+           (raw (handler-case (funcall (policy-snippet-fn policy) prompt)
                   (error (condition)
                     (setf (policy-feedback policy)
                           (format nil "snippet call error: ~A" condition))
@@ -258,12 +319,14 @@ the current form and advance."
             (template-extract template raw tgt
                               :package (or (find-package (policy-sut-package policy))
                                            (find-package :cl-user)))
-          (declare (ignore reason))
           (if candidate
-              (return-from %gen (%make-edit-decision policy candidate))
-              (setf (policy-feedback policy) feedback))))))
-  (%park-current policy "could not produce a valid body")
-  (%advance policy))
+              (return-from %gen (%ensure-snapshot-then-edit policy candidate))
+              (setf (policy-feedback policy)
+                    (or feedback
+                        (and reason (princ-to-string reason))
+                        "invalid reply")))))))
+  (%park-current policy "could not produce a valid candidate")
+  (%maybe-restore-then-advance policy))
 
 (defun %await-edit (policy kernel)
   (if (kernel-last-action-error kernel)
@@ -274,9 +337,10 @@ the current form and advance."
         (if (< (policy-attempts policy) (policy-k policy))
             (%gen policy)
             (progn (%park-current policy "edit kept failing")
-                   (%advance policy))))
+                   (%maybe-restore-then-advance policy))))
       (progn
-        (setf (policy-state policy) :verify)
+        (setf (target-edited-p (policy-current policy)) t
+              (policy-state policy) :verify)
         (make-decision
          :kind :act :tool "load-system"
          :arguments (alexandria:plist-hash-table
@@ -294,14 +358,14 @@ load proceeds to run-tests."
   (if (kernel-last-action-error kernel)
       (progn
         (setf (policy-feedback policy)
-              (format nil "the patched body did not load: ~A"
+              (format nil "the patched form did not load: ~A"
                       (kernel-last-action-error kernel)))
         (incf (policy-attempts policy))
         (if (< (policy-attempts policy) (policy-k policy))
             (%gen policy)
             (progn
-              (%park-current policy "body kept failing to load")
-              (%advance policy))))
+              (%park-current policy "the patch kept failing to load")
+              (%maybe-restore-then-advance policy))))
       (progn
         (setf (policy-state policy) :check)
         (make-decision
@@ -396,17 +460,19 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
             ;; specializer, so judge by progress against the pre-count — a
             ;; compiling-but-wrong body makes no progress and is retried.
             (%overload-resolved-p policy result)
-            (%form-resolved-p policy result))
+            ;; cheap guard: a run-tests tool error is never positive evidence
+            (and (not (%run-tests-errored-p result))
+                 (%form-resolved-p policy result)))
         (%advance policy)
         (progn
           (incf (policy-attempts policy))
           (setf (policy-feedback policy)
-                "the tests still fail for this method; the body is wrong")
+                "the tests still fail for this target; the edit is wrong")
           (if (< (policy-attempts policy) (policy-k policy))
               (%gen policy)
               (progn
                 (%park-current policy "wrong body after retries")
-                (%advance policy)))))))
+                (%maybe-restore-then-advance policy)))))))
 
 (defun %final (policy kernel)
   (let ((verdict (kernel-last-verdict kernel)))
@@ -529,6 +595,10 @@ is skipped for explicit targets (see %disc-filter)."
     (:disc (%disc policy kernel))
     (:disc-baseline-test (%baseline-test policy))
     (:disc-filter (%disc-filter policy kernel))
+    (:snapshot (%snapshot policy kernel))
+    ;; The restore write's result is deliberately not inspected: even if the
+    ;; write fails we continue — the final clean gate re-verifies everything.
+    (:restore (%advance policy))
     (:await-edit (%await-edit policy kernel))
     (:verify (%verify policy kernel))
     (:check (%check policy kernel))
