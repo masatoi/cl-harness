@@ -83,8 +83,10 @@ header and NOTHING more: a non-keyword symbol name, zero or more atom
 qualifiers, then exactly one trailing list — the lambda-list. Any list
 before the last element is smuggled body (e.g. `name (args) (do-it)`)
 and is rejected: recompose would silently land a form that differs
-from the advertised header-only surgery."
+from the advertised header-only surgery. A dotted reply (`name . 5`)
+is rejected up front — LAST/BUTLAST need a proper list."
   (and (consp form)
+       (alexandria:proper-list-p form)
        (symbolp (first form))
        (not (keywordp (first form)))
        (let ((rest (rest form)))
@@ -162,7 +164,8 @@ Reply with ONLY the corrected header (name and lambda list)."
   (let* ((package (find-package :cl-user))
          (span (find-named-span file-text
                                 (bare-form-name (target-form-name target))
-                                package)))
+                                package
+                                (target-form-type target))))
     (if (null span)
         (values nil (format nil "form ~A not found in ~A"
                             (target-form-name target) (target-file target)))

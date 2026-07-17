@@ -349,7 +349,8 @@ missing, the form cannot be located, or the payload is already filled."
                (null (getf (target-payload tgt) :original-form-text)))
       (let ((span (find-named-span text
                                    (bare-form-name (target-form-name tgt))
-                                   (find-package :cl-user))))
+                                   (find-package :cl-user)
+                                   (target-form-type tgt))))
         (when span
           (destructuring-bind (form start end) span
             (declare (ignore form))

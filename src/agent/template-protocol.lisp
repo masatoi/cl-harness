@@ -132,19 +132,25 @@ matcher like \"speak ((animal cat))\" yields \"speak\"."
   (let ((space (position #\Space form-name)))
     (if space (subseq form-name 0 space) form-name)))
 
-(defun find-named-span (text name package)
+(defun find-named-span (text name package &optional form-type)
   "The first (form start end) span in TEXT that is a definition form
 \(DEFINITION-FORM-P) whose name (SECOND of the form) is string-equal
-to NAME, or NIL. Non-definition forms — (defvar name ...),
-\(in-package :name) — never match, so a wrong original-form-text can
-not reach the prompt. Overloads sharing NAME are not told apart — the
-first match wins (v1 limitation). Partial spans from an unreadable
-tail are still searched."
+to NAME, or NIL. FORM-TYPE (a string designator, e.g. \"defmethod\")
+additionally restricts matches to that operator — without it the first
+same-named definition wins, which picks the defgeneric when it
+precedes its methods. Non-definition forms — (defvar name ...),
+\(in-package :name) — never match; a same-named definition of another
+operator can still match when FORM-TYPE is omitted. Overloads sharing
+NAME and operator are not told apart — the first match wins (v1
+limitation). Partial spans from an unreadable tail are still searched."
   (multiple-value-bind (spans err msg) (read-spans text package)
     (declare (ignore err msg))
     (find-if (lambda (span)
                (let ((form (first span)))
                  (and (definition-form-p form)
+                      (or (null form-type)
+                          (string-equal (string form-type)
+                                        (symbol-name (first form))))
                       (symbolp (second form))
                       (string-equal name (symbol-name (second form))))))
              spans)))

@@ -86,3 +86,23 @@
     ;; a name that only a non-definition form carries finds nothing
     (ok (null (find-named-span "(defvar lonely 1)" "lonely"
                                (find-package :cl-user))))))
+
+(deftest find-named-span-honors-form-type
+  ;; The 013 fixture layout: the same-named defgeneric PRECEDES the
+  ;; buggy defmethod. With form-type "defmethod" the lookup must return
+  ;; the defmethod span, not the first same-named definition; without
+  ;; form-type the first definition still wins.
+  (let ((text (format nil "(defgeneric speak (animal)~%  ~
+(:documentation \"Say something.\"))~2%~
+(defmethod speak ((a cat))~%  (purr a))")))
+    (let ((span (find-named-span text "speak" (find-package :cl-user)
+                                 "defmethod")))
+      (ok span)
+      (ok (string= "DEFMETHOD" (symbol-name (first (first span))))))
+    (ok (string= "DEFGENERIC"
+                 (symbol-name
+                  (first (first (find-named-span text "speak"
+                                                 (find-package :cl-user)))))))
+    ;; a form-type nothing carries finds nothing
+    (ok (null (find-named-span text "speak" (find-package :cl-user)
+                               "defun")))))

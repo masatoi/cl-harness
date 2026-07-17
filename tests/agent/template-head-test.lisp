@@ -75,6 +75,16 @@
     (ok (null candidate))
     (ok (stringp feedback))))
 
+(deftest head-extract-rejects-dotted-reply
+  ;; "farewell . 5" wraps to a dotted pair; the header check must
+  ;; reject it with feedback instead of letting a TYPE-ERROR from LAST
+  ;; escape through DECIDE.
+  (multiple-value-bind (candidate reason feedback)
+      (template-extract (find-template :head) "farewell . 5" (%head-target))
+    (declare (ignore reason))
+    (ok (null candidate))
+    (ok (stringp feedback))))
+
 (deftest head-edit-decision-replaces-old-form
   (let ((file-text (format nil "(in-package :x)~2%(defun farewel (name)~%  (format nil \"Bye ~~A\" name))"))
         (tgt (%head-target)))
@@ -91,9 +101,14 @@
 
 (deftest head-edit-decision-handles-defmethod-specializers
   ;; End-to-end for a defmethod target whose form-name carries
-  ;; specializers: the span is located by the bare name and the emitted
-  ;; content is the corrected header plus the verbatim body.
-  (let ((file-text (format nil "(in-package :x)~2%(defmethod speak ((a cat))~%  ;; keep~%  (purr a))"))
+  ;; specializers, in the 013 fixture layout where the same-named
+  ;; defgeneric PRECEDES the buggy defmethod: the span lookup must
+  ;; honor the target's form-type and slice the defmethod — never
+  ;; replace the defgeneric — and the emitted content is the corrected
+  ;; header plus the verbatim body.
+  (let ((file-text (format nil "(in-package :x)~2%~
+(defgeneric speak (animal)~%  (:documentation \"Say something.\"))~2%~
+(defmethod speak ((a cat))~%  ;; keep~%  (purr a))"))
         (tgt (make-edit-target :kind :head :symbol "SPEAK" :file "src/zoo.lisp"
                                :form-type "defmethod"
                                :form-name "speak ((animal cat))")))
