@@ -106,3 +106,19 @@
     ;; a form-type nothing carries finds nothing
     (ok (null (find-named-span text "speak" (find-package :cl-user)
                                "defun")))))
+
+(deftest find-named-span-matches-defpackage-with-form-type
+  ;; A defpackage is not DEFINITION-FORM-P, but when the caller names
+  ;; the operator explicitly the form-type IS the safety filter: the
+  ;; clause template needs the defpackage span for its prompt quote
+  ;; and patch anchor. Without form-type the definitions-only
+  ;; behavior is kept, so a defpackage still never matches by name.
+  (let ((text (format nil "(in-package :x)~2%~
+(defpackage #:missing-import-src/src/main~%  (:use #:cl))~2%~
+(defun bump-twice (n) n)")))
+    (let ((span (find-named-span text "missing-import-src/src/main"
+                                 (find-package :cl-user) "defpackage")))
+      (ok span)
+      (ok (string= "DEFPACKAGE" (symbol-name (first (first span))))))
+    (ok (null (find-named-span text "missing-import-src/src/main"
+                               (find-package :cl-user))))))
