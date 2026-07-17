@@ -1,0 +1,8 @@
+{
+  "id": "012-rename-function",
+  "description": "rename-function: farewell is undefined because defun was misspelled farewel.",
+  "system": "rename-function",
+  "test-system": "rename-function/tests",
+  "issue": "The rename-function/tests::farewell-says-bye rove test fails because rename-function:farewell is undefined. Fix the definition name so the exported function exists.",
+  "fixture-dir": "fixture"
+}

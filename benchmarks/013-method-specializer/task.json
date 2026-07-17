@@ -1,0 +1,8 @@
+{
+  "id": "013-method-specializer",
+  "description": "method-specializer: speak is specialized on cat but the suite exercises dog.",
+  "system": "method-specializer",
+  "test-system": "method-specializer/tests",
+  "issue": "The method-specializer/tests::speak-dog-woofs test fails with no-applicable-method: speak is specialized on the wrong class. Fix the method's specializer so a dog can speak.",
+  "fixture-dir": "fixture"
+}
