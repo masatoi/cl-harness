@@ -1,15 +1,15 @@
 ;;;; src/agent/template-policy.lisp
 ;;;;
-;;;; The lowest dial rung (spec docs/superpowers/specs/2026-06-13-template-fix-policy-design.md):
+;;;; The lowest dial rung (specs docs/superpowers/specs/2026-06-13-template-fix-policy-design.md
+;;;; and docs/superpowers/specs/2026-07-17-template-fix-vocabulary-design.md):
 ;;;; the harness FSM owns all agency; the LLM is reduced to a stateless
-;;;; code-generation oracle that emits only a method body for a fully
-;;;; specified hole. This file is built increment by increment; it
-;;;; starts with the reader-based body extractor.
+;;;; code-generation oracle that fills fully specified holes. The FSM
+;;;; drives edit-template kinds through the edit-template protocol
+;;;; (template-protocol.lisp); the :body template lives in
+;;;; template-body.lisp.
 
 (defpackage #:cl-harness/src/agent/template-policy
   (:use #:cl)
-  (:import-from #:cl-harness/src/agent/action
-                #:strip-code-fence)
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
@@ -21,6 +21,27 @@
                 #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
+  (:import-from #:cl-harness/src/agent/template-protocol
+                #:edit-target
+                #:make-edit-target
+                #:target-kind
+                #:target-symbol
+                #:target-file
+                #:target-form-type
+                #:target-form-name
+                #:target-head
+                #:target-contract
+                #:target-original-body
+                #:find-template
+                #:template-prompt
+                #:template-extract
+                #:template-edit-decision
+                #:template-resolved-p
+                #:read-spans
+                #:extract-definition-body
+                #:degenerate-body-p
+                #:entry-mentions-p
+                #:+whitespace+)
   (:import-from #:cl-harness/src/agent/template-body
                 #:extract-method-body
                 #:+template-snippet-system-prompt+)
@@ -44,115 +65,33 @@
 
 (in-package #:cl-harness/src/agent/template-policy)
 
-;;; --- Reader-based body extraction -----------------------------------------
-;;; The policy runs in the worker, so we parse the LLM reply with the real
-;;; Lisp reader (*read-eval* nil): it handles strings, comments, char
-;;; literals, and nesting that a hand-written char scanner would botch.
-
-(defparameter +whitespace+ '(#\Space #\Tab #\Newline #\Return #\Page))
-
-(defun %strip (raw)
-  "Trim whitespace and one markdown fence off RAW."
-  (string-trim +whitespace+ (strip-code-fence raw)))
-
-(defun %definition-form-p (form)
-  "True when FORM is a top-level definition (defmethod/defun/...)."
-  (and (consp form)
-       (symbolp (first form))
-       (member (symbol-name (first form))
-               '("DEFMETHOD" "DEFUN" "DEFGENERIC" "DEFCLASS" "DEFMACRO")
-               :test #'string=)))
-
-(defun %method-form-p (form)
-  "True when FORM is a defmethod/defun — a method/function definition
-whose body can be meaningfully unwrapped. Other definition forms
-(defgeneric/defclass/defmacro) are NOT unwrappable into a method body."
-  (and (consp form)
-       (symbolp (first form))
-       (member (symbol-name (first form)) '("DEFMETHOD" "DEFUN")
-               :test #'string=)))
-
-(defun %read-body-forms (text package)
-  "Read every top-level form from TEXT under *read-eval* nil in PACKAGE.
-Returns (values forms end-position error-string); ERROR-STRING non-NIL
-means TEXT was unbalanced/unreadable."
-  (let ((*package* package)
-        (*read-eval* nil)
-        (forms '())
-        (end 0))
-    (handler-case
-        (with-input-from-string (stream text)
-          (loop
-            (let ((form (read stream nil stream)))
-              (when (eq form stream) (return))
-              (push form forms)
-              (setf end (file-position stream)))))
-      (error (condition)
-        (return-from %read-body-forms
-          (values (nreverse forms) end (princ-to-string condition)))))
-    (values (nreverse forms) end nil)))
-
-(defun %extract-definition-body (form)
-  "Body forms of a whole (defmethod ...)/(defun ...) FORM; header discarded."
-  (let ((rest (cddr form)))
-    ;; skip method qualifiers (non-list atoms) before the lambda-list
-    (loop while (and rest (not (listp (first rest)))) do (pop rest))
-    ;; drop the lambda-list; the rest is the body
-    (rest rest)))
-
-(defun %degenerate-body-p (forms)
-  "True when FORMS is a stub-equivalent body: after dropping leading
-declarations and a leading docstring, nothing or a single literal
-constant remains."
-  (let ((rest (remove-if (lambda (f)
-                           (and (consp f) (symbolp (first f))
-                                (string= (symbol-name (first f)) "DECLARE")))
-                         forms)))
-    (when (and (cdr rest) (stringp (first rest)))
-      (setf rest (cdr rest)))
-    (or (null rest)
-        (and (= 1 (length rest))
-             (let ((f (first rest)))
-               (or (null f) (eq f t) (keywordp f) (numberp f) (stringp f)))))))
-
 ;;; --- The template-fix FSM -------------------------------------------------
-;;; The harness owns 100% of agency; the LLM only fills a body. The kernel
-;;; is one-decision-per-step (kernel.lisp), so each read/edit/verify is its
+;;; The harness owns 100% of agency; the LLM only fills the current
+;;; template's hole (prompt/extract/edit/resolution are delegated to the
+;;; target's edit-template, see template-protocol.lisp). The kernel is
+;;; one-decision-per-step (kernel.lisp), so each read/edit/verify is its
 ;;; own state; the LLM round-trip happens inside DECIDE at :gen (it is NOT a
-;;; kernel :consult, which needs an oracle returning a verdict). DISCOVER is
-;;; injected here (the :targets initarg); deriving targets from source is a
-;;; later increment.
+;;; kernel :consult, which needs an oracle returning a verdict). Targets are
+;;; discovered from SOURCE-FILES or injected via the :targets initarg.
 
-(defstruct (fix-target (:conc-name target-))
-  "One hole to fill: SYMBOL is the upcased operator name (string), FILE
-the source path, FORM-TYPE \"defmethod\"/\"defun\", FORM-NAME the
-lisp-edit-form matcher, HEAD the text re-wrapped around the body
-(name + specialized lambda list), CONTRACT the defgeneric docstring,
-ORIGINAL-BODY the stub text (revert payload)."
-  symbol file (form-type "defmethod") form-name head contract original-body)
+(deftype fix-target ()
+  "Backward-compatible alias: fix-targets are :body edit-targets."
+  'edit-target)
 
-(defun %read-spans (text package)
-  "Read top-level forms from TEXT in PACKAGE (*read-eval* nil), returning
-a list of (form start end) character spans. (values spans error-p msg)."
-  (let ((*package* package) (*read-eval* nil) (spans '()))
-    (handler-case
-        (with-input-from-string (stream text)
-          (loop
-            (let ((start (file-position stream))
-                  (form (read stream nil stream)))
-              (when (eq form stream) (return))
-              (push (list form start (file-position stream)) spans))))
-      (error (condition)
-        (return-from %read-spans
-          (values (nreverse spans) t (princ-to-string condition)))))
-    (values (nreverse spans) nil nil)))
+(defun make-fix-target (&rest args &key &allow-other-keys)
+  "Backward-compatible constructor: a :body edit-target."
+  (apply #'make-edit-target :kind :body args))
+
+(defun %target-template (tgt)
+  "The template instance for TGT's kind."
+  (find-template (target-kind tgt)))
 
 (defun discover-targets (source file &key (package (find-package :cl-user)))
   "Parse SOURCE (text of FILE) and return (values TARGETS CLASS-TEXT
-SUT-PACKAGE): the stub defmethod/defun forms as FIX-TARGETs, the
+SUT-PACKAGE): the stub defmethod/defun forms as :body EDIT-TARGETs, the
 concatenated defclass source, and the (in-package …) name string. Pure;
 the FSM feeds it the fs-read-file result. A stub is a form whose body is
-a constant / declare-only (reuses %DEGENERATE-BODY-P)."
+a constant / declare-only (reuses DEGENERATE-BODY-P)."
   (labels ((op-name (form) (and (consp form) (symbolp (first form))
                                 (symbol-name (first form))))
            (op= (form name) (equal (op-name form) name))
@@ -171,7 +110,7 @@ a constant / declare-only (reuses %DEGENERATE-BODY-P)."
                (format nil "~A ~A"
                        (princ-to-string (second form))
                        (prin1-to-string (lambda-list-of form))))))
-    (multiple-value-bind (spans err) (%read-spans source package)
+    (multiple-value-bind (spans err) (read-spans source package)
       (when err (return-from discover-targets (values nil "" nil)))
       (let ((contracts (make-hash-table :test 'equal))
             (class-parts '()) (sut-package nil) (targets '()))
@@ -191,13 +130,14 @@ a constant / declare-only (reuses %DEGENERATE-BODY-P)."
           (let ((form (first span)))
             (when (member (op-name form) '("DEFMETHOD" "DEFUN") :test #'equal)
               (let ((body (if (string= (op-name form) "DEFMETHOD")
-                              (%extract-definition-body form)
+                              (extract-definition-body form)
                               (cdddr form))))
-                (when (and (symbolp (second form)) (%degenerate-body-p body))
+                (when (and (symbolp (second form)) (degenerate-body-p body))
                   (let ((sym (symbol-name (second form)))
                         (ft (string-downcase (op-name form)))
                         (head (head-text form)))
-                    (push (make-fix-target
+                    (push (make-edit-target
+                           :kind :body
                            :symbol sym :file file :form-type ft
                            :form-name (if (string= ft "defmethod") head sym)
                            :head head :contract (gethash sym contracts))
@@ -221,6 +161,9 @@ clean-but-wrong retries).")
             :documentation "When supplied, discovery is skipped (tests /
 explicit). When NIL, DISCOVER reads SOURCE-FILES and fills this.")
    (class-text :initarg :class-text :initform "" :accessor policy-class-text)
+   (goal :initarg :goal :initform nil :reader policy-goal
+         :documentation "Optional mission/goal context string handed to
+TEMPLATE-PROMPT.")
    (source-files :initarg :source-files :initform (list "src/main.lisp")
                  :reader policy-source-files)
    (disc-files :initform nil :accessor policy-disc-files)
@@ -246,34 +189,31 @@ shared (overloaded) symbol's done-detection compares against.")
 LLM only fills a method body. Targets are discovered from SOURCE-FILES
 (or injected via :targets)."))
 
-(defun %build-prompt (policy)
-  "The per-form user prompt: class + method head with a hole + contract +
-any feedback from a failed attempt."
-  (let ((tgt (policy-current policy)))
-    (format nil
-            "CLASS (use these slots/accessors only):~%~A~2%~
-METHOD TO IMPLEMENT:~%(~A ~A <YOUR BODY HERE>)~2%~
-CONTRACT: ~A~@[~2%PREVIOUS ATTEMPT FAILED: ~A~]~2%~
-Reply with ONLY the body s-expression(s)."
-            (policy-class-text policy)
-            (target-form-type tgt)
-            (target-head tgt)
-            (or (target-contract tgt) "(none)")
-            (policy-feedback policy))))
+(defun %snapshot-for (policy tgt)
+  "The pre-edit file text captured for TGT's file, or NIL (Task 4 fills
+this in)."
+  (declare (ignore policy tgt))
+  nil)
 
 (defun %make-edit-decision (policy candidate)
+  "Ask the current target's template for the edit decision. On success,
+move to :await-edit; when the template cannot locate its target, feed
+the failure back and re-sample (bounded by the attempts cap) or park."
   (let ((tgt (policy-current policy)))
-    (setf (policy-state policy) :await-edit)
-    (make-decision
-     :kind :act :tool "lisp-edit-form"
-     :arguments (alexandria:plist-hash-table
-                 (list "file_path" (target-file tgt)
-                       "form_type" (target-form-type tgt)
-                       "form_name" (target-form-name tgt)
-                       "operation" "replace"
-                       "content" candidate)
-                 :test #'equal)
-     :reason (format nil "template-fix: ~A" (target-symbol tgt)))))
+    (multiple-value-bind (decision feedback)
+        (template-edit-decision (%target-template tgt) tgt candidate
+                                :file-text (%snapshot-for policy tgt))
+      (cond (decision
+             (setf (policy-state policy) :await-edit)
+             decision)
+            (t
+             (setf (policy-feedback policy) feedback)
+             (incf (policy-attempts policy))
+             (if (< (policy-attempts policy) (policy-k policy))
+                 (%gen policy)
+                 (progn (%park-current policy
+                                       (or feedback "could not locate target"))
+                        (%advance policy))))))))
 
 (defun %clean-consult (policy)
   (setf (policy-state policy) :final)
@@ -296,24 +236,28 @@ Reply with ONLY the body s-expression(s)."
       (%clean-consult policy)))
 
 (defun %gen (policy)
-  "Sample a valid body (≤ K in-decide re-samples, feeding errors back)
-and emit the edit, or park the current form and advance."
+  "Sample a valid candidate (≤ K in-decide re-samples, feeding errors
+back) through the current target's template and emit the edit, or park
+the current form and advance."
   (dotimes (attempt (policy-k policy))
     (declare (ignorable attempt))
-    (let ((raw (handler-case (funcall (policy-snippet-fn policy)
-                                      (%build-prompt policy))
-                 (error (condition)
-                   (setf (policy-feedback policy)
-                         (format nil "snippet call error: ~A" condition))
-                   nil))))
+    (let* ((tgt (policy-current policy))
+           (template (%target-template tgt))
+           (raw (handler-case
+                    (funcall (policy-snippet-fn policy)
+                             (template-prompt template tgt
+                                              :class-text (policy-class-text policy)
+                                              :feedback (policy-feedback policy)
+                                              :goal (policy-goal policy)))
+                  (error (condition)
+                    (setf (policy-feedback policy)
+                          (format nil "snippet call error: ~A" condition))
+                    nil))))
       (when raw
         (multiple-value-bind (candidate reason feedback)
-            (extract-method-body
-             raw
-             :head (target-head (policy-current policy))
-             :form-type (target-form-type (policy-current policy))
-             :package (or (find-package (policy-sut-package policy))
-                          (find-package :cl-user)))
+            (template-extract template raw tgt
+                              :package (or (find-package (policy-sut-package policy))
+                                           (find-package :cl-user)))
           (declare (ignore reason))
           (if candidate
               (return-from %gen (%make-edit-decision policy candidate))
@@ -367,32 +311,12 @@ load proceeds to run-tests."
                      :test #'equal)
          :reason "verify the patched form"))))
 
-(defun %mentions (sym-name text)
-  (and (stringp text) (search sym-name text :test #'char-equal) t))
-
-(defun %entry-mentions-p (entry sym-name)
-  "True when a failed_tests ENTRY names SYM-NAME in its form/description/name."
-  (and (hash-table-p entry)
-       (or (%mentions sym-name (gethash "form" entry))
-           (%mentions sym-name (gethash "description" entry))
-           (%mentions sym-name (gethash "test_name" entry)))))
-
 (defun %form-resolved-p (policy result)
-  "True only on positive evidence that the current target now passes: either
-the whole suite is green, or run-tests reported per-test failures and this
-target's symbol is absent from them. A tool error or a detail-less failure
-\(empty/missing failed_tests) is NOT resolved — without that guard an empty
-sequence makes NOTANY vacuously true and a form that never compiled would be
-treated as fixed."
-  (when (hash-table-p result)
-    (let* ((failed (gethash "failed_tests" result))
-           (failures (coerce (or failed #()) 'list))
-           (sym (target-symbol (policy-current policy))))
-      (cond
-        (failures
-         (notany (lambda (entry) (%entry-mentions-p entry sym)) failures))
-        ((eql (gethash "failed" result) 0) t)
-        (t nil)))))
+  "True only on positive evidence that the current target now passes,
+as judged by its template (TEMPLATE-RESOLVED-P). A tool error or a
+detail-less failure is never resolved."
+  (template-resolved-p (%target-template (policy-current policy))
+                       (policy-current policy) result))
 
 (defun %symbol-shared-p (policy)
   "True when another discovered target shares the current target's symbol — an
@@ -423,7 +347,7 @@ per-test evidence a count comparison needs."
 (defun %symbol-fail-count (result sym-name)
   "Number of failed_tests entries in the run-tests RESULT mentioning SYM-NAME."
   (if (hash-table-p result)
-      (count-if (lambda (entry) (%entry-mentions-p entry sym-name))
+      (count-if (lambda (entry) (entry-mentions-p entry sym-name))
                 (coerce (or (gethash "failed_tests" result) #()) 'list))
       0))
 
@@ -579,7 +503,7 @@ absent/empty failure data, keep all."
             (remove-if-not
              (lambda (tgt)
                (some (lambda (entry)
-                       (%entry-mentions-p entry (target-symbol tgt)))
+                       (entry-mentions-p entry (target-symbol tgt)))
                      (coerce failed 'list)))
              (policy-targets policy)))))
   (%finish-discovery policy))
