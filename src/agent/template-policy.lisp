@@ -21,6 +21,9 @@
                 #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
+  (:import-from #:cl-harness/src/agent/template-body
+                #:extract-method-body
+                #:+template-snippet-system-prompt+)
   (:export #:extract-method-body
            #:template-fix-policy
            #:fix-target
@@ -112,77 +115,6 @@ constant remains."
              (let ((f (first rest)))
                (or (null f) (eq f t) (keywordp f) (numberp f) (stringp f)))))))
 
-(defun extract-method-body (raw &key head (form-type "defmethod")
-                                     (package (find-package :cl-user)))
-  "Extract a method BODY from RAW (the LLM reply) and re-wrap it under the
-FSM-owned HEAD (e.g. \"observe ((h histogram) key)\") and FORM-TYPE,
-using the Lisp reader for all lexical parsing. A whole defmethod/defun
-reply has its model-supplied header discarded; other definition forms
-are rejected. Returns the full form string, or (values NIL reason feedback)."
-  (let ((text (%strip raw)))
-    (when (zerop (length text))
-      (return-from extract-method-body
-        (values nil :empty "your reply was empty; emit the method body")))
-    ;; Read from the start so leading '/#'/` reader prefixes are preserved;
-    ;; only on a read error (genuine leading prose) fall back to scanning to
-    ;; the first open paren.
-    (multiple-value-bind (forms end err) (%read-body-forms text package)
-      ;; Fall back to scanning to the first paren when the start is genuine
-      ;; prose: either it failed to read, or it read as a leading bare atom
-      ;; while a parenthesized form waits later (e.g. "the body is: (...)").
-      (when (or err
-                (and forms (atom (first forms)) (position #\( text)))
-        (let ((paren (position #\( text)))
-          (when paren
-            (setf text (subseq text paren))
-            (multiple-value-setq (forms end err)
-              (%read-body-forms text package)))))
-      (when err
-        (return-from extract-method-body
-          (values nil :malformed (format nil "unbalanced/unreadable reply: ~A" err))))
-      (when (null forms)
-        (return-from extract-method-body
-          (values nil :degenerate "emit a method body")))
-      (let (body-forms body-text)
-        (cond
-          ;; Whole defmethod/defun reply: keep only its body. defgeneric/
-          ;; defclass/defmacro are NOT methods — they fall through and the
-          ;; nested-definition guard below rejects them.
-          ((and (= 1 (length forms)) (%method-form-p (first forms)))
-           (setf body-forms (%extract-definition-body (first forms)))
-           (when (null body-forms)
-             (return-from extract-method-body
-               (values nil :degenerate "the method body is empty")))
-           (let ((*package* package)
-                 (*print-case* :downcase)
-                 (*print-right-margin* nil))
-             (setf body-text (format nil "~{~S~^~%  ~}" body-forms))))
-          (t
-           (setf body-forms forms)
-           (setf body-text (string-right-trim +whitespace+
-                                              (subseq text 0 end)))))
-        ;; Several bare atoms with no parenthesized form is prose, not a body.
-        (when (and (cdr body-forms) (notany #'consp body-forms))
-          (return-from extract-method-body
-            (values nil :malformed "reply is not a method body s-expression")))
-        (when (some #'%definition-form-p body-forms)
-          (return-from extract-method-body
-            (values nil :nested-definition
-                    "reply must be ONLY the method body, not a definition")))
-        (when (%degenerate-body-p body-forms)
-          (return-from extract-method-body
-            (values nil :degenerate
-                    "the body must implement the method, not return a constant")))
-        (let ((candidate (format nil "(~A ~A~%  ~A)" form-type head body-text)))
-          (multiple-value-bind (forms2 e2 err2) (%read-body-forms candidate package)
-            (declare (ignore e2))
-            (when (or err2
-                      (/= 1 (length forms2))
-                      (not (%definition-form-p (first forms2))))
-              (return-from extract-method-body
-                (values nil :malformed "assembled form did not re-read cleanly")))
-            (values candidate nil nil)))))))
-
 ;;; --- The template-fix FSM -------------------------------------------------
 ;;; The harness owns 100% of agency; the LLM only fills a body. The kernel
 ;;; is one-decision-per-step (kernel.lisp), so each read/edit/verify is its
@@ -190,14 +122,6 @@ are rejected. Returns the full form string, or (values NIL reason feedback)."
 ;;; kernel :consult, which needs an oracle returning a verdict). DISCOVER is
 ;;; injected here (the :targets initarg); deriving targets from source is a
 ;;; later increment.
-
-(defparameter +template-snippet-system-prompt+
-  "You are a Common Lisp method-body oracle. You are given one method's
-signature, its contract, and the class it operates on. Reply with ONLY
-the body of the method as Common Lisp s-expressions — no defmethod
-wrapper, no markdown, no prose, no explanation. Use ONLY the accessors
-and slots shown."
-  "System prompt for the snippet oracle; pair with MAKE-JUDGE-FN.")
 
 (defstruct (fix-target (:conc-name target-))
   "One hole to fill: SYMBOL is the upcased operator name (string), FILE
