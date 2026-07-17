@@ -51,6 +51,15 @@
     (ok (null targets))
     (ok (stringp feedback))))
 
+(deftest parse-dispatch-accepts-fenced-json
+  ;; models love markdown fences; the parse path strips one
+  (let ((specs (parse-dispatch-reply
+                (format nil "```json~%~
+[{\"template\":\"body\",\"file\":\"src/main.lisp\",~
+\"form_type\":\"defun\",\"form_name\":\"add\",\"symbol\":\"ADD\"}]~%```"))))
+    (ok (= 1 (length specs)))
+    (ok (equal "body" (gethash "template" (first specs))))))
+
 (deftest validate-rejects-missing-form-and-test-files
   (let ((sources '(("src/main.lisp" . "(defun add (x y) 1)")
                    ("tests/main-test.lisp" . "(deftest t1 (ok t))"))))
@@ -179,6 +188,97 @@
       (ok (null feedback))
       (ok (equal "speak ((animal cat))" (target-head (first valid)))))))
 
+(deftest validate-accepts-defpackage-nicknames-and-normalizes
+  ;; A clause spec may name the package by a :nicknames entry (models
+  ;; copy the nickname from (in-package ...) or test files); it must
+  ;; validate and the built target's form-name must be the PRIMARY name
+  ;; so the clause template's defpackage locator finds it.
+  (let ((sources
+          '(("src/main.lisp"
+             . "(defpackage #:missing-import-src/src/main
+  (:nicknames #:missing-import-src)
+  (:use #:cl)
+  (:export #:bump-twice))
+(in-package #:missing-import-src/src/main)
+(defun bump-twice (n) n)"))))
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "defpackage-clause" "file" "src/main.lisp"
+                      "form_name" "missing-import-src"
+                      "clause_key" "export" "symbol" "BUMP-TWICE"))
+         sources)
+      (ok (null feedback))
+      (ok (equal "missing-import-src/src/main"
+                 (target-form-name (first valid)))))
+    ;; a name that is neither primary nor nickname is rejected, and the
+    ;; feedback names the file's actual defpackages
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "defpackage-clause" "file" "src/main.lisp"
+                      "form_name" "no-such-package"
+                      "clause_key" "export" "symbol" "BUMP-TWICE"))
+         sources)
+      (ok (null valid))
+      (ok (search "missing-import-src/src/main" feedback)))))
+
+(deftest validate-verifies-specializer-form-names-against-heads
+  ;; the classic dispatch mistake: form_name written as the WISHED
+  ;; post-fix header instead of the existing one — bare-name matching
+  ;; alone would accept it and lisp-edit-form would then miss on every
+  ;; attempt, burning K silently
+  (let ((sources
+          '(("src/main.lisp"
+             . "(defclass animal () ()) (defclass dog (animal) ())
+(defmethod bark ((a animal)) :generic)
+(defmethod bark ((a dog)) :woof)"))))
+    ;; (a) no such specializer -> rejected, existing heads listed
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "body" "file" "src/main.lisp"
+                      "form_type" "defmethod"
+                      "form_name" "bark ((d cat))" "symbol" "BARK"))
+         sources)
+      (ok (null valid))
+      (ok (search "bark ((a animal))" feedback))
+      (ok (search "bark ((a dog))" feedback))
+      (ok (search "EXISTING" feedback)))
+    ;; (b) among same-named methods the matching specializer resolves to
+    ;; THAT span — head and matcher agree and are canonically printed
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "body" "file" "src/main.lisp"
+                      "form_type" "defmethod"
+                      "form_name" "bark ((A DOG))" "symbol" "BARK"))
+         sources)
+      (ok (null feedback))
+      (let ((tgt (first valid)))
+        (ok (equal "bark ((a dog))" (target-head tgt)))
+        (ok (equal "bark ((a dog))" (target-form-name tgt)))))
+    ;; the first-listed method resolves to its own head too
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "body" "file" "src/main.lisp"
+                      "form_type" "defmethod"
+                      "form_name" "bark ((a animal))" "symbol" "BARK"))
+         sources)
+      (ok (null feedback))
+      (ok (equal "bark ((a animal))" (target-head (first valid)))))))
+
+(deftest validate-guides-wrong-form-type-vocabulary
+  ;; a form_type outside the lisp vocabulary ("function") must not read
+  ;; as "the name does not exist" — the form is there; the feedback
+  ;; must steer the model to the real operator
+  (let ((sources '(("src/main.lisp" . "(defun add (x y) (+ x y))"))))
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "body" "file" "src/main.lisp"
+                      "form_type" "function" "form_name" "add"
+                      "symbol" "ADD"))
+         sources)
+      (ok (null valid))
+      (ok (search "form_type" feedback))
+      (ok (search "\"defun\"" feedback)))))
+
 (deftest build-edit-target-maps-kinds-and-payload
   ;; "clause" alias -> :defpackage-clause; clause_key stays a raw string
   (let ((tgt (build-edit-target
@@ -233,3 +333,25 @@
                         :k 2)
     (ok (null targets))
     (ok (stringp reason))))
+
+(deftest dispatch-targets-feeds-back-model-call-errors
+  ;; a judge-fn error is converted to corrective feedback and retried,
+  ;; never propagated
+  (let* ((calls 0)
+         (prompts '())
+         (judge (lambda (prompt)
+                  (push prompt prompts)
+                  (incf calls)
+                  (if (= calls 1)
+                      (error "connection reset")
+                      "[{\"template\":\"body\",\"file\":\"src/main.lisp\",\"form_type\":\"defun\",\"form_name\":\"add\",\"symbol\":\"ADD\"}]"))))
+    (multiple-value-bind (targets reason)
+        (dispatch-targets judge "goal" ""
+                          '(("src/main.lisp" . "(defun add (x y) 1)"))
+                          :k 3)
+      (declare (ignore reason))
+      (ok (= 1 (length targets)))
+      (ok (= 2 calls))
+      ;; the retry prompt carried the model-call-error feedback
+      (ok (search "model call error" (first prompts)))
+      (ok (search "connection reset" (first prompts))))))

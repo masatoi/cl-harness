@@ -40,6 +40,7 @@
            #:read-spans
            #:bare-form-name
            #:find-named-span
+           #:find-named-spans
            #:definition-head-text
            #:definition-form-p
            #:method-form-p
@@ -133,33 +134,39 @@ matcher like \"speak ((animal cat))\" yields \"speak\"."
   (let ((space (position #\Space form-name)))
     (if space (subseq form-name 0 space) form-name)))
 
-(defun find-named-span (text name package &optional form-type)
-  "The first (form start end) span in TEXT whose name (SECOND of the
-form) is string-equal to NAME, or NIL. Without FORM-TYPE only true
+(defun find-named-spans (text name package &optional form-type)
+  "All (form start end) spans in TEXT whose name (SECOND of the form)
+is string-equal to NAME, in source order. Without FORM-TYPE only true
 definition forms (DEFINITION-FORM-P) match — (defvar name ...),
-\(in-package :name) — never do, and the first same-named definition
-wins, which picks the defgeneric when it precedes its methods.
-FORM-TYPE (a string designator, e.g. \"defmethod\" or \"defpackage\")
-restricts matches to that operator AND is itself the safety filter:
-any operator that string-equals it matches, including non-definition
-forms such as defpackage — that is what lets the clause template quote
-and patch a defpackage. Overloads sharing NAME and operator are not
-told apart — the first match wins (v1 limitation). Partial spans from
-an unreadable tail are still searched."
-  (multiple-value-bind (spans err msg) (read-spans text package)
+\(in-package :name) — never do. FORM-TYPE (a string designator, e.g.
+\"defmethod\" or \"defpackage\") restricts matches to that operator AND
+is itself the safety filter: any operator that string-equals it
+matches, including non-definition forms such as defpackage — that is
+what lets the clause template quote and patch a defpackage. The plural
+variant exists so callers can disambiguate same-named overloads (the
+dispatcher checks specializer-carrying form_names against each
+candidate's DEFINITION-HEAD-TEXT). Partial spans from an unreadable
+tail are still searched."
+  (multiple-value-bind (spans err msg)
+      (read-spans text package)
     (declare (ignore err msg))
-    (find-if (lambda (span)
-               (let ((form (first span)))
-                 (and (consp form)
-                      (symbolp (first form))
-                      (if form-type
-                          (string-equal (string form-type)
-                                        (symbol-name (first form)))
-                          (definition-form-p form))
-                      (consp (cdr form))
-                      (symbolp (second form))
-                      (string-equal name (symbol-name (second form))))))
-             spans)))
+    (remove-if-not
+     (lambda (span)
+       (let ((form (first span)))
+         (and (consp form) (symbolp (first form))
+              (if form-type
+                  (string-equal (string form-type) (symbol-name (first form)))
+                  (definition-form-p form))
+              (consp (cdr form)) (symbolp (second form))
+              (string-equal name (symbol-name (second form))))))
+     spans)))
+
+(defun find-named-span (text name package &optional form-type)
+  "The first span FIND-NAMED-SPANS returns for these arguments, or NIL.
+Overloads sharing NAME and operator are not told apart — the first
+match wins (v1 limitation), which without FORM-TYPE picks the
+defgeneric when it precedes its methods."
+  (first (find-named-spans text name package form-type)))
 
 (defun definition-head-text (form package)
   "The header text `name [qualifiers...] (lambda-list)` of a whole

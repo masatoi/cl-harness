@@ -17,7 +17,8 @@
                 #:make-edit-target
                 #:strip-reply
                 #:bare-form-name
-                #:find-named-span
+                #:read-spans
+                #:find-named-spans
                 #:definition-head-text)
   (:import-from #:cl-harness/src/agent/template-clause
                 #:+clause-keywords+)
@@ -97,22 +98,105 @@ body, head, defpackage-clause")))
   "True when PATH looks like a test file (tests/ directory or -test name)."
   (and (or (search "tests/" path) (search "-test" path)) t))
 
-(defun %spec-span (spec sources package &optional form-type)
-  "The (form start end) span SPEC's form_name matches in SPEC's file
-text (an entry of the SOURCES alist), or NIL. FORM-TYPE (or the spec's
-form_type) is FIND-NAMED-SPAN's operator filter — \"defpackage\" lets
-clause targets validate; NIL restricts to definition forms."
-  (let* ((file (gethash "file" spec))
-         (text (cdr (assoc file sources :test #'equal)))
-         (name (gethash "form_name" spec)))
-    (when (and (stringp text) (stringp name))
-      (find-named-span text (bare-form-name name) package
-                       (or form-type (gethash "form_type" spec))))))
+(defun %spec-file-text (spec sources)
+  "SPEC's file text from the SOURCES alist, or NIL."
+  (cdr (assoc (gethash "file" spec) sources :test #'equal)))
 
-(defun %form-exists-p (spec sources package &optional form-type)
-  "True when SPEC's form_name names a matching top-level form in SPEC's
-file text (see %SPEC-SPAN)."
-  (and (%spec-span spec sources package form-type) t))
+(defun %locate-spec-span (spec sources package)
+  "The definition span SPEC's form_name designates in SPEC's file, or
+\(values NIL problem). Three fail-closed refinements over bare-name
+matching: a form_name carrying specializers/qualifiers must
+STRING-EQUAL one candidate span's DEFINITION-HEAD-TEXT — so a
+form_name written as the WISHED post-fix header is rejected (with the
+existing heads listed) instead of burning lisp-edit-form's budget, and
+same-named overloads resolve to the matching span, not the first one.
+When nothing matches the spec's form_type, a form-type-less retry
+names the operator to use (\"function\" → use form_type \"defun\")."
+  (let ((text (%spec-file-text spec sources))
+        (name (gethash "form_name" spec))
+        (file (gethash "file" spec))
+        (form-type (gethash "form_type" spec)))
+    (unless (and (stringp text) (stringp name))
+      (return-from %locate-spec-span
+        (values nil (format nil "form ~A not found in ~A" name file))))
+    (let* ((bare (bare-form-name name))
+           (spans (find-named-spans text bare package form-type)))
+      (cond
+        ((null spans)
+         (let* ((loose (and form-type
+                            (find-named-spans text bare package nil)))
+                (operator (and loose
+                               (string-downcase
+                                (symbol-name (first (first (first loose))))))))
+           (values nil
+                   (if operator
+                       (format nil "~A exists as a ~A — use form_type ~
+\"~A\", not \"~A\"" bare operator operator form-type)
+                       (format nil "form ~A not found in ~A" name file)))))
+        ;; bare form_name: the first span wins (v1, as documented on
+        ;; FIND-NAMED-SPAN)
+        ((null (position #\Space name))
+         (values (first spans) nil))
+        ;; specializer/qualifier-carrying form_name: it must name an
+        ;; EXISTING head
+        (t
+         (let ((match (find-if (lambda (span)
+                                 (let ((head (definition-head-text
+                                              (first span) package)))
+                                   (and head (string-equal head name))))
+                               spans)))
+           (if match
+               (values match nil)
+               (values nil
+                       (format nil "form_name ~S does not match an ~
+existing form in ~A; existing: ~{~S~^, ~} — form_name must name the ~
+EXISTING form (put the corrected header in the fix, not here)"
+                               name file
+                               (loop for span in spans
+                                     collect (or (definition-head-text
+                                                  (first span) package)
+                                                 bare)))))))))))
+
+(defun %defpackage-names (form)
+  "For a defpackage FORM, its primary name string consed onto its
+:nicknames strings; NIL for anything else. Name designators (symbols,
+uninterned #:names, strings) are stringified — never interned."
+  (when (and (consp form) (symbolp (first form))
+             (string-equal "DEFPACKAGE" (symbol-name (first form)))
+             (consp (cdr form))
+             (let ((name (second form)))
+               (or (stringp name) (and name (symbolp name)))))
+    (cons (string (second form))
+          (loop for clause in (cddr form)
+                when (and (consp clause) (symbolp (first clause))
+                          (string-equal "NICKNAMES"
+                                        (symbol-name (first clause))))
+                  append (loop for nick in (rest clause)
+                               when (or (stringp nick)
+                                        (and nick (symbolp nick)))
+                                 collect (string nick))))))
+
+(defun %defpackage-primary-name (spec sources package)
+  "The primary package name (downcased) the clause SPEC's form_name
+designates in SPEC's file — matched STRING-EQUAL against each
+defpackage's own name AND its :nicknames entries, normalized to the
+primary so the clause template's defpackage locator (primary names
+only) finds it. Second value: the file's defpackage primary names,
+for the rejection feedback. (values NIL primaries) when none match."
+  (let ((text (%spec-file-text spec sources))
+        (name (gethash "form_name" spec)))
+    (if (and (stringp text) (stringp name))
+        (let* ((spans (read-spans text package))
+               (entries (loop for span in spans
+                              for names = (%defpackage-names (first span))
+                              when names collect names))
+               (hit (find-if (lambda (names)
+                               (find name names :test #'string-equal))
+                             entries)))
+          (values (and hit (string-downcase (first hit)))
+                  (mapcar (lambda (names) (string-downcase (first names)))
+                          entries)))
+        (values nil nil))))
 
 (defun %known-clause-key-p (raw)
   "True when RAW (a string like \"export\" / \":export\") names a member
@@ -122,13 +206,15 @@ of +CLAUSE-KEYWORDS+. String comparison only — never interns."
              :test #'string-equal)
        t))
 
-(defun build-edit-target (spec &optional head)
+(defun build-edit-target (spec &optional head form-name)
   "An edit-target from a validated dispatch SPEC hash-table. HEAD, when
 supplied, is the span-derived `name [qualifiers] (lambda-list)` header
-\(see %DERIVED-HEAD); without it the spec's form_name stands in. The
-clause_key rides along as a RAW STRING payload — the clause template's
-own lookup normalizes it against +CLAUSE-KEYWORDS+, so nothing from
-the model is ever interned."
+\(see %DERIVED-HEAD); FORM-NAME, when supplied, overrides the spec's
+form_name as the edit matcher (nickname → primary-name normalization,
+canonical defmethod heads). Without them the spec's form_name stands
+in. The clause_key rides along as a RAW STRING payload — the clause
+template's own lookup normalizes it against +CLAUSE-KEYWORDS+, so
+nothing from the model is ever interned."
   (let ((kind (%spec-kind spec)))
     (make-edit-target
      :kind kind
@@ -136,7 +222,7 @@ the model is ever interned."
      :file (gethash "file" spec)
      :form-type (or (gethash "form_type" spec)
                     (if (eq kind :defpackage-clause) "defpackage" "defun"))
-     :form-name (gethash "form_name" spec)
+     :form-name (or form-name (gethash "form_name" spec))
      :head (or head (gethash "form_name" spec))
      :contract (gethash "contract" spec)
      :payload (let ((clause (gethash "clause_key" spec)))
@@ -147,11 +233,23 @@ the model is ever interned."
 SPEC validated against, or NIL (defpackage-clause specs and headless
 forms). The body template re-wraps the model's reply under target-head,
 so a defun spec's bare form_name would land a headless — unloadable —
-definition; the located span carries the real lambda-list."
+definition; the located span (specializer-disambiguated for
+overloads, see %LOCATE-SPEC-SPAN) carries the real lambda-list."
   (unless (eq (%spec-kind spec) :defpackage-clause)
-    (let ((span (%spec-span spec sources package)))
+    (let ((span (%locate-spec-span spec sources package)))
       (when span
         (definition-head-text (first span) package)))))
+
+(defun %matcher-form-name (spec head)
+  "The canonical lisp-edit-form form_name matcher for a validated
+body/head SPEC: defmethods use the span-derived HEAD (specializers in
+canonical downcase print — also repairs a model's bare or oddly-cased
+form_name), every other form type the bare definition name."
+  (let ((name (gethash "form_name" spec)))
+    (if (and head
+             (string-equal "defmethod" (or (gethash "form_type" spec) "")))
+        head
+        (bare-form-name name))))
 
 (defun validate-dispatch-targets (specs sources
                                   &key allow-test-targets
@@ -184,22 +282,31 @@ naming the package"))
                ((not (%known-clause-key-p (gethash "clause_key" spec)))
                 (problem "defpackage-clause targets need a \"clause_key\" ~
 naming one of ~{~(~S~)~^, ~}" +clause-keywords+))
-               ((not (%form-exists-p spec sources package "defpackage"))
-                (problem "defpackage ~A not found in ~A"
-                         (gethash "form_name" spec) file))))
+               (t
+                (multiple-value-bind (primary primaries)
+                    (%defpackage-primary-name spec sources package)
+                  (unless primary
+                    (problem "defpackage ~A not found in ~A~@[; ~
+defpackages in this file: ~{~A~^, ~}~]"
+                             (gethash "form_name" spec) file primaries))))))
             (t                          ; :body / :head
-             (cond
-               ((not (stringp (gethash "form_name" spec)))
-                (problem "~(~A~) targets need a \"form_name\" naming the ~
-existing definition" kind))
-               ((not (%form-exists-p spec sources package))
-                (problem "form ~A not found in ~A"
-                         (gethash "form_name" spec) file))))))))
+             (if (not (stringp (gethash "form_name" spec)))
+                 (problem "~(~A~) targets need a \"form_name\" naming the ~
+existing definition" kind)
+                 (multiple-value-bind (span span-problem)
+                     (%locate-spec-span spec sources package)
+                   (declare (ignore span))
+                   (when span-problem (problem "~A" span-problem)))))))))
     (if problems
         (values nil (format nil "~{- ~A~^~%~}" (nreverse problems)))
         (values (mapcar (lambda (spec)
-                          (build-edit-target
-                           spec (%derived-head spec sources package)))
+                          (if (eq (%spec-kind spec) :defpackage-clause)
+                              (build-edit-target
+                               spec nil
+                               (%defpackage-primary-name spec sources package))
+                              (let ((head (%derived-head spec sources package)))
+                                (build-edit-target
+                                 spec head (%matcher-form-name spec head)))))
                         specs)
                 nil))))
 
