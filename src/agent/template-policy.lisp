@@ -198,6 +198,12 @@ read is in flight.")
    (pending-restore :initform nil :accessor policy-pending-restore
                     :documentation "File whose snapshot a park requested
 to be written back, or NIL.")
+   (restore-continuation :initform :advance
+                         :accessor policy-restore-continuation
+                         :documentation "What the :restore state does
+after the snapshot write returns: :advance (park path) or :gen (the
+retry path — the pre-edit text is back on disk, so text-anchored
+old_text edits match again).")
    (injected-p :initform nil :accessor policy-injected-p
                :documentation "True when targets were injected (not discovered)
 — the baseline cross-check filter is skipped for explicit targets.")
@@ -302,16 +308,36 @@ fine, because the clean oracle re-verifies from source with the policy's
   (let ((file (policy-pending-restore policy)))
     (if file
         (progn
-          (setf (policy-pending-restore policy) nil
-                (policy-state policy) :restore)
-          (make-decision
-           :kind :act :tool "fs-write-file"
-           :arguments (alexandria:plist-hash-table
-                       (list "path" file
-                             "content" (gethash file (policy-snapshots policy)))
-                       :test #'equal)
-           :reason "restore parked target's file"))
+         (setf (policy-pending-restore policy) nil
+               (policy-restore-continuation policy) :advance
+               (policy-state policy) :restore)
+         (make-decision :kind :act :tool "fs-write-file" :arguments
+          (alexandria:plist-hash-table
+           (list "path" file "content"
+                 (gethash file (policy-snapshots policy)))
+           :test #'equal)
+          :reason "restore parked target's file"))
         (%advance policy))))
+
+(defun %restore-then-gen (policy)
+  "Re-sample after a landed-but-wrong edit: first write the current
+target's pre-edit snapshot back to its file, so text-anchored old_text
+edits (the clause template's lisp-patch-form) match the on-disk text
+again — without the restore every retry after a landed edit fails to
+patch until K is spent. Targets without a landed edit or without a
+snapshot generate directly."
+  (let ((tgt (policy-current policy)))
+    (if (and tgt (target-edited-p tgt) (%snapshot-for policy tgt))
+        (progn
+         (setf (policy-restore-continuation policy) :gen
+               (policy-state policy) :restore)
+         (make-decision :kind :act :tool "fs-write-file" :arguments
+          (alexandria:plist-hash-table
+           (list "path" (target-file tgt) "content"
+                 (%snapshot-for policy tgt))
+           :test #'equal)
+          :reason "restore pre-edit text before retry"))
+        (%gen policy))))
 
 (defun %advance (policy)
   "Move to the next target and return its first decision."
@@ -458,7 +484,7 @@ load proceeds to run-tests."
                       (kernel-last-action-error kernel)))
         (incf (policy-attempts policy))
         (if (< (policy-attempts policy) (policy-k policy))
-            (%gen policy)
+            (%restore-then-gen policy)
             (progn
               (%park-current policy "the patch kept failing to load")
               (%maybe-restore-then-advance policy))))
@@ -569,7 +595,7 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
           (setf (policy-feedback policy)
                 "the tests still fail for this target; the edit is wrong")
           (if (< (policy-attempts policy) (policy-k policy))
-              (%gen policy)
+              (%restore-then-gen policy)
               (progn
                 (%park-current policy "wrong edit after retries")
                 (%maybe-restore-then-advance policy)))))))
@@ -695,8 +721,14 @@ is skipped for explicit targets (see %disc-filter)."
     (:disc-filter (%disc-filter policy kernel))
     (:snapshot (%snapshot policy kernel))
     ;; The restore write's result is deliberately not inspected: even if the
-    ;; write fails we continue — the final clean gate re-verifies everything.
-    (:restore (%advance policy))
+    ;; write fails we continue — a park proceeds to the final clean gate,
+    ;; which re-verifies everything; a retry's next patch simply fails and
+    ;; feeds back through the K budget.
+    (:restore (if (eq :gen (policy-restore-continuation policy))
+                  (progn
+                   (setf (policy-restore-continuation policy) :advance)
+                   (%gen policy))
+                  (%advance policy)))
     (:await-edit (%await-edit policy kernel))
     (:verify (%verify policy kernel))
     (:check (%check policy kernel))

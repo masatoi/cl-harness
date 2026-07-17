@@ -14,6 +14,7 @@
   (:import-from #:cl-harness/src/agent/template-protocol
                 #:make-edit-target
                 #:find-template
+                #:template-prompt
                 #:template-extract
                 #:template-edit-decision)
   (:import-from #:cl-harness/src/agent/template-clause
@@ -69,6 +70,18 @@ lines' leading whitespace, unlike plain ~<Newline>.)"
   (ok (null (locate-clause "(defpackage #:foo (:use #:cl))" :import-from
                            (find-package :cl-user)))))
 
+(deftest locate-clause-skips-clause-text-inside-strings
+  ;; Clause-shaped text inside a preceding clause's STRING (e.g. a
+  ;; :documentation string) must not be returned as the clause: after
+  ;; reading a non-matching clause the scan resumes AFTER that whole
+  ;; clause (strings included) instead of rescanning inside it.
+  (let ((text (format nil "(defpackage #:foo~%~:
+  (:documentation \"do not read (:export #:fake) in here\")~%~:
+  (:export #:real))")))
+    (multiple-value-bind (clause-text)
+        (locate-clause text :export (find-package :cl-user))
+      (ok (equal "(:export #:real)" clause-text)))))
+
 (deftest clause-extract-accepts-single-clause
   (multiple-value-bind (candidate reason feedback)
       (template-extract (find-template :defpackage-clause)
@@ -103,6 +116,30 @@ lines' leading whitespace, unlike plain ~<Newline>.)"
     (declare (ignore reason))
     (ok (null candidate))
     (ok (stringp feedback))))
+
+(deftest clause-extract-rejects-wrong-clause-kind
+  ;; The target says :import-from; an (:export ...) reply — a valid
+  ;; clause of the WRONG kind — must be rejected with feedback naming
+  ;; the requested kind, never accepted and landed on the wrong clause.
+  (multiple-value-bind (candidate reason feedback)
+      (template-extract (find-template :defpackage-clause)
+                        "(:export #:bump-twice)"
+                        (%clause-target))
+    (declare (ignore reason))
+    (ok (null candidate))
+    (ok (and (stringp feedback)
+             (search "IMPORT-FROM" feedback :test #'char-equal)))))
+
+(deftest clause-extract-rejects-empty-clause
+  ;; A clause with nothing after the keyword — (:export) /
+  ;; (:import-from) — can only delete names; reject it.
+  (dolist (raw '("(:import-from)" "(:export)"))
+    (multiple-value-bind (candidate reason feedback)
+        (template-extract (find-template :defpackage-clause) raw
+                          (%clause-target))
+      (declare (ignore reason))
+      (ok (null candidate))
+      (ok (stringp feedback)))))
 
 (deftest clause-edit-decision-is-a-patch
   (let ((file-text (%014-file-text))
@@ -159,6 +196,49 @@ lines' leading whitespace, unlike plain ~<Newline>.)"
                               :file-text nil)
     (ok (null decision))
     (ok (stringp feedback))))
+
+(deftest clause-target-without-clause-key-fails-fast
+  ;; A target whose payload lacks :clause-key must not build a prompt
+  ;; saying "Fix the NIL clause." — the prompt omits the sentence, and
+  ;; extract / edit-decision fail fast naming the missing payload key.
+  (let ((tgt (make-edit-target :kind :defpackage-clause :symbol "ADD-ONE"
+                               :file "src/main.lisp" :form-type "defpackage"
+                               :form-name "missing-import-src/src/main"
+                               :payload nil)))
+    (let ((prompt (template-prompt (find-template :defpackage-clause) tgt)))
+      (ok (stringp prompt))
+      (ok (not (search "NIL clause" prompt))))
+    (multiple-value-bind (candidate reason feedback)
+        (template-extract (find-template :defpackage-clause)
+                          "(:export #:a)" tgt)
+      (declare (ignore reason))
+      (ok (null candidate))
+      (ok (search "no :clause-key" feedback)))
+    (multiple-value-bind (decision feedback)
+        (template-edit-decision (find-template :defpackage-clause) tgt
+                                "(:export #:a)"
+                                :file-text (%014-file-text))
+      (ok (null decision))
+      (ok (search "no :clause-key" feedback)))))
+
+(deftest clause-edit-decision-matches-string-named-defpackage
+  ;; defpackage also takes string designators: (defpackage "MY-PKG" ...).
+  ;; The clause template's defpackage lookup must match those too
+  ;; (FIND-NAMED-SPAN itself stays symbol-only).
+  (let ((tgt (make-edit-target :kind :defpackage-clause :symbol "SCALE"
+                               :file "src/main.lisp" :form-type "defpackage"
+                               :form-name "my-pkg"
+                               :payload (list :clause-key :export)))
+        (file-text "(defpackage \"MY-PKG\" (:use \"CL\") (:export \"MAIN-ENTRY\"))"))
+    (multiple-value-bind (decision feedback)
+        (template-edit-decision (find-template :defpackage-clause) tgt
+                                "(:export \"MAIN-ENTRY\" \"SCALE\")"
+                                :file-text file-text)
+      (ok (null feedback))
+      (let ((args (decision-arguments decision)))
+        (ok (equal "(:export \"MAIN-ENTRY\")" (gethash "old_text" args)))
+        (ok (equal "(:export \"MAIN-ENTRY\" \"SCALE\")"
+                   (gethash "new_text" args)))))))
 
 (deftest clause-alias-and-string-clause-key
   ;; :clause aliases the same instance, and a payload clause-key that

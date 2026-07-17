@@ -26,8 +26,10 @@
                 #:template-prompt
                 #:template-extract
                 #:template-edit-decision)
-  ;; side-effect dependency: registers the :head template
+  ;; side-effect dependencies: register the :head / :defpackage-clause
+  ;; templates
   (:import-from #:cl-harness/src/agent/template-head)
+  (:import-from #:cl-harness/src/agent/template-clause)
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
                 #:transport-send-request
@@ -604,6 +606,73 @@ user prompt; the system prompt is ignored."
       ;; the restore write precedes the clean gate's kill→load→test
       (ok (< (position "fs-write-file" names :test #'equal)
              (position "pool-kill-worker" names :test #'equal))))))
+
+(deftest clause-retry-restores-snapshot-before-repatching
+  ;; A clause edit lands (its lisp-patch-form old_text is anchored on
+  ;; the pre-edit snapshot), the check fails, and the retry must NOT
+  ;; re-patch directly: the original clause text no longer exists on
+  ;; disk, so every re-patch would fail until K is spent. The FSM must
+  ;; first write the snapshot back (fs-write-file) and only then
+  ;; re-patch — the second lisp-patch-form's old_text again matches
+  ;; the on-disk text.
+  (let ((clause-source (format nil "(defpackage #:clause-demo/main~%~:
+  (:use #:cl)~%~:
+  (:import-from #:util-pkg~%~:
+                #:add-1)~%~:
+  (:export #:bump))~2%~:
+(in-package #:clause-demo/main)~2%~:
+(defun bump (n) (add-one n))"))
+        (calls 0))
+    (flet ((snip (system prompt)
+             (declare (ignore system prompt))
+             (incf calls)
+             (if (= calls 1)
+                 "(:import-from #:util-pkg #:the-BAD-guess)"
+                 "(:import-from #:util-pkg #:add-one)")))
+      (with-template-kernel (kernel
+                             :targets (list (make-edit-target
+                                             :kind :defpackage-clause
+                                             :symbol "ADD-ONE"
+                                             :file "src/main.lisp"
+                                             :form-type "defpackage"
+                                             :form-name "clause-demo/main"
+                                             :payload (list :clause-key
+                                                            :import-from)))
+                             :class-text ""
+                             :symbols '(("clause-demo/main" . "ADD-ONE"))
+                             :source clause-source
+                             :snippet-fn #'snip
+                             :transport-var tr)
+        (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
+          (ok (eq :done status))
+          (ok (and (stringp reason) (search "clean" reason))))
+        (let* ((calls-chrono (reverse (tt-calls tr)))
+               (patches (loop for c in calls-chrono for i from 0
+                              when (equal "lisp-patch-form" (car c))
+                                collect i))
+               (writes (loop for c in calls-chrono for i from 0
+                             when (equal "fs-write-file" (car c))
+                               collect i)))
+          (ok (= 2 (length patches)))
+          ;; a restore write sits between the two patches...
+          (let ((between (remove-if-not (lambda (i)
+                                          (< (first patches) i
+                                             (second patches)))
+                                        writes)))
+            (ok (= 1 (length between))
+                "one fs-write-file between the two lisp-patch-form calls")
+            ;; ...and writes back the exact pre-edit snapshot
+            (when between
+              (let ((args (cdr (nth (first between) calls-chrono))))
+                (ok (equal "src/main.lisp" (gethash "path" args)))
+                (ok (equal clause-source (gethash "content" args))))))
+          ;; the second patch anchors on the ORIGINAL clause text again
+          (let ((args2 (cdr (nth (second patches) calls-chrono))))
+            (ok (equal (format nil "(:import-from #:util-pkg~%~:
+                #:add-1)")
+                       (gethash "old_text" args2)))
+            (ok (equal "(:import-from #:util-pkg #:add-one)"
+                       (gethash "new_text" args2)))))))))
 
 (deftest park-before-edit-skips-restore
   ;; A target that never produces a valid candidate (extract always

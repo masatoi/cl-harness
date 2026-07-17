@@ -16,7 +16,7 @@
                 #:default-symbol-resolved-p
                 #:target-symbol #:target-file #:target-form-name
                 #:target-contract #:target-payload
-                #:read-body-forms #:strip-reply #:find-named-span)
+                #:read-body-forms #:strip-reply #:read-spans)
   (:export #:clause-template
            #:locate-clause
            #:+clause-system-prompt+
@@ -44,9 +44,12 @@ No defpackage wrapper, no markdown, no prose."
   "Find the (:CLAUSE-KEY ...) subform inside DEFPACKAGE-TEXT.
 Returns (values clause-text start end) or NIL when absent. Scans
 open-paren positions and reads at each with the real reader
-\(*read-eval* nil, PRESERVE-WHITESPACE for exact end positions), so
-strings and comments are handled; false opens inside comments read as
-non-keyword forms or error and are skipped."
+\(*read-eval* nil, PRESERVE-WHITESPACE for exact end positions). After
+reading a NON-matching clause the scan resumes after that whole clause,
+so clause-shaped text inside another clause's strings (e.g. a
+:documentation string) is never matched. Clause-shaped text inside
+COMMENTS can still false-match — the full fix is a sequential clause
+read from the defpackage head (see docs/improvement-backlog.md)."
   (let ((*package* package)
         (*read-eval* nil)
         (key-name (symbol-name clause-key)))
@@ -57,12 +60,16 @@ non-keyword forms or error and are skipped."
                  (multiple-value-bind (form next)
                      (read-from-string defpackage-text nil nil
                                        :start open :preserve-whitespace t)
-                   (when (and (consp form) (keywordp (first form))
-                              (string-equal (symbol-name (first form))
-                                            key-name))
-                     (return (values (subseq defpackage-text open next)
-                                     open next)))
-                   (setf pos (1+ open)))
+                   (cond
+                     ((not (and (consp form) (keywordp (first form))))
+                      ;; not clause-shaped (e.g. the outer defpackage) —
+                      ;; step inside it
+                      (setf pos (1+ open)))
+                     ((string-equal (symbol-name (first form)) key-name)
+                      (return (values (subseq defpackage-text open next)
+                                      open next)))
+                     ;; a different clause — skip it whole, strings included
+                     (t (setf pos next))))
                (error () (setf pos (1+ open)))))))
 
 (defun %clause-key (target)
@@ -75,6 +82,26 @@ interns."
     (when (or (stringp raw) (symbolp raw))
       (find (string-left-trim ":" (string raw)) +clause-keywords+
             :test #'string-equal))))
+
+(defun %find-defpackage-span (file-text name package)
+  "The first (form start end) span in FILE-TEXT that is a (defpackage
+NAME ...), with NAME matched by STRING-EQUAL against symbol OR string
+package names — defpackage takes string designators too, e.g.
+\(defpackage \"MY-PKG\" ...), which FIND-NAMED-SPAN (symbol names
+only) would miss. NIL when absent."
+  (multiple-value-bind (spans err msg) (read-spans file-text package)
+    (declare (ignore err msg))
+    (find-if (lambda (span)
+               (let ((form (first span)))
+                 (and (consp form)
+                      (symbolp (first form))
+                      (string-equal "DEFPACKAGE" (symbol-name (first form)))
+                      (consp (cdr form))
+                      (let ((pkg-name (second form)))
+                        (and (or (and (symbolp pkg-name) pkg-name)
+                                 (stringp pkg-name))
+                             (string-equal name (string pkg-name)))))))
+             spans)))
 
 (defclass clause-template () ()
   (:documentation "Clause surgery: the LLM emits only the corrected
@@ -92,8 +119,8 @@ touched."))
   (format nil
           "DEFPACKAGE WITH A WRONG CLAUSE (in ~A):~%~A~2%~
 FAILING EVIDENCE:~%~A~2%~
-GOAL: ~A~2%~
-Fix the ~S clause.~@[~2%PREVIOUS ATTEMPT FAILED: ~A~]~2%~
+GOAL: ~A~@[~2%Fix the ~S clause.~]~
+~@[~2%PREVIOUS ATTEMPT FAILED: ~A~]~2%~
 Reply with ONLY the corrected clause s-expression."
           (target-file target)
           (or (getf (target-payload target) :original-form-text)
@@ -106,28 +133,44 @@ Reply with ONLY the corrected clause s-expression."
 
 (defmethod template-extract ((template clause-template) raw target
                              &key (package (find-package :cl-user)))
-  (declare (ignore target))
-  (let ((text (strip-reply raw)))
-    (when (zerop (length text))
+  (let ((expected (%clause-key target)))
+    (unless (getf (target-payload target) :clause-key)
       (return-from template-extract
-        (values nil :empty
-                "reply was empty; emit one clause like (:import-from #:pkg #:sym)")))
-    (multiple-value-bind (forms end err) (read-body-forms text package)
-      (declare (ignore end))
-      (if (and (not err)
-               (= 1 (length forms))
-               (let ((form (first forms)))
-                 (and (consp form)
-                      (alexandria:proper-list-p form)
-                      (keywordp (first form))
-                      (find (first form) +clause-keywords+
-                            :test #'string-equal))))
-          ;; The candidate is the STRIPPED RAW TEXT — reprinting would
-          ;; lose the #: notation and the reply's own line breaks.
-          (values text nil nil)
-          (values nil :malformed
-                  (format nil "emit ONLY one defpackage clause s-expression ~
-whose head is one of ~{~S~^ ~}" +clause-keywords+))))))
+        (values nil :no-clause-key "target payload has no :clause-key")))
+    (let ((text (strip-reply raw)))
+      (when (zerop (length text))
+        (return-from template-extract
+          (values nil :empty
+                  "reply was empty; emit one clause like (:import-from #:pkg #:sym)")))
+      (multiple-value-bind (forms end err) (read-body-forms text package)
+        (declare (ignore end))
+        (let ((form (first forms)))
+          (cond
+            ((not (and (not err)
+                       (= 1 (length forms))
+                       (consp form)
+                       (alexandria:proper-list-p form)
+                       (keywordp (first form))
+                       (find (first form) +clause-keywords+
+                             :test #'string-equal)))
+             (values nil :malformed
+                     (format nil "emit ONLY one defpackage clause ~
+s-expression whose head is one of ~{~S~^ ~}" +clause-keywords+)))
+            ;; empty clause — (:export) / (:import-from) — can only
+            ;; delete names
+            ((null (rest form))
+             (values nil :malformed
+                     (format nil "the ~S clause is empty; emit the ~
+corrected clause WITH its names" (first form))))
+            ;; a valid clause of the WRONG kind must not land on the
+            ;; target's clause
+            ((and expected (not (string-equal expected (first form))))
+             (values nil :wrong-kind
+                     (format nil "the target's clause kind is ~S — ~
+emit a ~S clause, not ~S" expected expected (first form))))
+            ;; The candidate is the STRIPPED RAW TEXT — reprinting
+            ;; would lose the #: notation and the reply's line breaks.
+            (t (values text nil nil))))))))
 
 (defmethod template-edit-decision ((template clause-template) target candidate
                                    &key file-text)
@@ -135,14 +178,16 @@ whose head is one of ~{~S~^ ~}" +clause-keywords+))))))
     (return-from template-edit-decision
       (values nil "no file snapshot available to locate the defpackage")))
   (let* ((package (find-package :cl-user))
+         (raw-key (getf (target-payload target) :clause-key))
          (clause-key (%clause-key target))
-         (span (find-named-span file-text (target-form-name target)
-                                package "defpackage")))
+         (span (%find-defpackage-span file-text (target-form-name target)
+                                      package)))
     (cond
+      ((null raw-key)
+       (values nil "target payload has no :clause-key"))
       ((null clause-key)
        (values nil (format nil "unknown clause key ~S (known: ~{~S~^ ~})"
-                           (getf (target-payload target) :clause-key)
-                           +clause-keywords+)))
+                           raw-key +clause-keywords+)))
       ((null span)
        (values nil (format nil "defpackage ~A not found in ~A"
                            (target-form-name target) (target-file target))))

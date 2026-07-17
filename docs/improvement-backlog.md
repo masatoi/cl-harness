@@ -2130,3 +2130,19 @@ discovery モード(`CLH_DISCOVER`)でも 5/5 `:done`(再現)。
   を意図的に選択。完全な解は group 単位 retry + body snapshot/revert(overload 群をまとめて
   patch→symbol green まで再試行し各 attempt の最良 body を保持)— 規模中、overload が稀なため
   低優先。docstring/spec(§5 Known limitation)に記載。
+
+## 2026-07-18 clause template code review 由来
+
+### locate-clause のコメント内 clause 形テキスト誤マッチ
+
+`locate-clause`(src/agent/template-clause.lisp)は defpackage テキスト内の
+open-paren を positional にスキャンして reader で読む。非マッチ clause を読めた
+場合はその clause 全体の直後まで飛ぶため、**文字列内**の clause 形テキスト
+(例: `(:documentation "... (:export #:x) ...")`)は誤マッチしない(テスト
+`locate-clause-skips-clause-text-inside-strings` で固定)。しかし **コメント内**
+の clause 形テキスト(例: defpackage 内の `;; see (:export #:x) below`)は
+open-paren スキャンが素通しで読んでしまい誤マッチしうる。完全な対策は
+positional スキャンをやめ、defpackage の先頭から `read-preserving-whitespace`
+で clause を順に読む sequential read(コメントは reader が飛ばす)。fixture
+014/015 とも defpackage 内コメントに clause 形テキストは無く、実害未観測のため
+低優先。docstring に制約を明記済み。
