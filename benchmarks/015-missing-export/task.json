@@ -1,0 +1,8 @@
+{
+  "id": "015-missing-export",
+  "description": "missing-export: scale works but is not exported from the package.",
+  "system": "missing-export",
+  "test-system": "missing-export/tests",
+  "issue": "The missing-export/tests::scale-is-exported-and-works test fails: scale is defined but the defpackage's :export clause does not export it. Fix the :export clause.",
+  "fixture-dir": "fixture"
+}

@@ -1,0 +1,8 @@
+{
+  "id": "014-missing-import-src",
+  "description": "missing-import-src: loading fails because src/main.lisp imports a misspelled symbol from the util package.",
+  "system": "missing-import-src",
+  "test-system": "missing-import-src/tests",
+  "issue": "Loading the system fails: src/main.lisp's defpackage imports a symbol that does not exist in missing-import-src/src/util (the name is misspelled). Fix the :import-from clause so the system loads and the tests pass.",
+  "fixture-dir": "fixture"
+}
