@@ -10,6 +10,7 @@
                 #:target-kind
                 #:register-template
                 #:find-template
+                #:*templates*
                 #:default-symbol-resolved-p
                 #:read-spans
                 #:degenerate-body-p))
@@ -33,9 +34,15 @@
   (ok (eq :body (target-kind (make-edit-target :symbol "ADD")))))
 
 (deftest registry-round-trips-and-errors-on-unknown
-  (register-template :test-dummy :dummy-instance)
-  (ok (eq :dummy-instance (find-template :test-dummy)))
-  (ok (signals (find-template :no-such-kind))))
+  (unwind-protect
+      (progn
+        (register-template :test-dummy :dummy-instance)
+        (ok (eq :dummy-instance (find-template :test-dummy)))
+        ;; re-registering the same kind replaces the instance (last wins)
+        (register-template :test-dummy :second-instance)
+        (ok (eq :second-instance (find-template :test-dummy)))
+        (ok (signals (find-template :no-such-kind))))
+    (remhash :test-dummy *templates*)))
 
 (deftest resolved-p-needs-positive-evidence
   (let ((tgt (make-edit-target :symbol "ADD")))
@@ -56,3 +63,11 @@
   (ok (= 2 (length (read-spans "(defun a ()) (defun b ())"
                                (find-package :cl-user)))))
   (ok (degenerate-body-p '(nil))))
+
+(deftest read-spans-flags-unbalanced-text
+  (multiple-value-bind (spans error-p msg)
+      (read-spans "(defun a () (" (find-package :cl-user))
+    (declare (ignore spans))
+    ;; error path: (values partial-spans t message)
+    (ok error-p)
+    (ok (stringp msg))))
