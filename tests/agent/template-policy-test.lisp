@@ -243,6 +243,7 @@ failing while the initial snapshot read succeeded.")
   (mapcar #'car (reverse (tt-calls transport))))
 
 (defmacro with-template-kernel ((kernel &key targets class-text snippet-fn
+                                        dispatch-fn
                                         (sut-package "CL-USER") symbols source
                                         transport-var (k 3))
                                 &body body)
@@ -263,6 +264,7 @@ failing while the initial snapshot read succeeded.")
                                                :system "s" :test-system "s/tests"
                                                :sut-package ,sut-package
                                                :snippet-fn ,snippet-fn
+                                               :dispatch-fn ,dispatch-fn
                                                :class-text ,class-text
                                                :k ,k
                                                :targets ,targets))))
@@ -410,6 +412,63 @@ user prompt; the system prompt is ignored."
         (ok (eq :done status))
         (ok (and (stringp reason) (search "clean" reason))))
       (ok (not (gethash "unused ((h histogram))" (tt-resolved tr)))))))
+
+(deftest dispatch-runs-when-discovery-finds-nothing
+  ;; No stubs in the source (the body is wrong, not degenerate) — the
+  ;; dispatcher names the fix as a :body target from the very file the
+  ;; FSM read during discovery, and the FSM queues it and drives it to
+  ;; an edit and :done.
+  (let* ((source (format nil "~{~A~%~}"
+                         (list "(in-package #:cl-user)"
+                               "(defun add (x y) (- x y))")))
+         (dispatch-prompts '())
+         (dispatch-fn
+           (lambda (prompt)
+             (push prompt dispatch-prompts)
+             "[{\"template\":\"body\",\"file\":\"src/main.lisp\",\"form_type\":\"defun\",\"form_name\":\"add\",\"symbol\":\"ADD\",\"contract\":\"add X and Y\"}]")))
+    (with-template-kernel (kernel :class-text ""
+                                  :source source
+                                  :symbols '(("add" . "ADD"))
+                                  :snippet-fn (%snippet '(("ADD" . "(+ x y)")))
+                                  :dispatch-fn dispatch-fn
+                                  :transport-var tr)
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 120)
+        (ok (eq :done status))
+        (ok (and (stringp reason) (search "clean" reason))))
+      (ok (= 1 (length dispatch-prompts)))
+      ;; the dispatch prompt quoted the discovered source text
+      (ok (search "src/main.lisp" (first dispatch-prompts)))
+      (ok (search "(defun add (x y) (- x y))" (first dispatch-prompts)))
+      ;; the dispatched target landed as a lisp-edit-form edit
+      (ok (member "lisp-edit-form" (%tt-call-names tr) :test #'equal))
+      (ok (gethash "add" (tt-resolved tr))))))
+
+(deftest dispatch-exhaustion-parks-and-consults
+  ;; Dispatch replies that never validate: the run parks
+  ;; ("dispatch" . reason), still runs the final clean verification,
+  ;; and gives up honestly (fail-closed — no guessed targets).
+  (let ((dispatch-calls 0))
+    (with-template-kernel (kernel :class-text ""
+                                  :source "(defun add (x y) (- x y))"
+                                  :symbols '(("add" . "ADD"))
+                                  :snippet-fn (%snippet '(("ADD" . "(+ x y)")))
+                                  :dispatch-fn (lambda (prompt)
+                                                 (declare (ignore prompt))
+                                                 (incf dispatch-calls)
+                                                 "I would rewrite everything")
+                                  :transport-var tr
+                                  :k 2)
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 120)
+        (ok (eq :given-up status))
+        (ok (and (stringp reason) (search "dispatch" reason))))
+      (ok (= 2 dispatch-calls))
+      (let ((parked (policy-parked (kernel-policy kernel))))
+        (ok (= 1 (length parked)))
+        (ok (equal "dispatch" (car (first parked))))
+        (ok (stringp (cdr (first parked)))))
+      ;; no edit was ever guessed, and the clean gate still ran
+      (ok (not (member "lisp-edit-form" (%tt-call-names tr) :test #'equal)))
+      (ok (= 1 (tt-kill-count tr))))))
 
 (deftest template-tool-error-is-not-treated-as-resolved
   ;; A first body that breaks the build (load-system AND run-tests return a

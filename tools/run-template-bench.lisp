@@ -1,22 +1,32 @@
 ;;;; run-template-bench.lisp — drive the template dial against a benchmarks/
-;;;; fixture sandbox. Targets are injected via CLH_TARGETS_JSON (a JSON array
-;;;; of target specs) until the dispatcher lands (P4 adds CLH_DISPATCH=1).
+;;;; fixture sandbox. Three explicit modes (highest precedence first, no
+;;;; silent fallback):
+;;;;   CLH_TARGETS_JSON  injected targets (a JSON array of target specs)
+;;;;   CLH_DISPATCH=1    diagnosis dispatcher picks kind + target (Task 11)
+;;;;   CLH_DISCOVER=1    stub discovery over CLH_SOURCE_FILES
 ;;;;   env: CL_HARNESS_LLM_* MCP_PROJECT_ROOT CLH_SYSTEM CLH_TEST_SYSTEM
-;;;;        CLH_GOAL CLH_TARGETS_JSON [CLH_SOURCE_FILES=src/main.lisp,...]
+;;;;        CLH_GOAL [CLH_SOURCE_FILES=src/main.lisp,...]
 ;;;;   ros run --load tools/run-template-bench.lisp
 
 (require :asdf)
+;; :cl-harness depends on template-policy/head/clause/dispatch directly
+;; (cl-harness.asd), so all template kinds are registered by this load.
 (asdf:load-system :cl-harness)
-;; :cl-harness now depends on template-policy/template-head directly
-;; (cl-harness.asd), so all template kinds are already registered by the
-;; load above; this explicit load is redundant but harmless.
-(asdf:load-system "cl-harness/src/agent/template-policy")
 
 (defpackage #:run-template-bench (:use #:cl #:cl-harness-agent))
 (in-package #:run-template-bench)
 
 (defun env (n &optional default)
-  (or (uiop:getenv n) default (error "missing ~A" n)))
+  (or (uiop:getenvp n) default (uiop:die 2 "missing ~A" n)))
+
+(defparameter *mode*
+  ;; explicit precedence: injected > dispatch > discover; anything else
+  ;; is a usage error at startup, never a silent fallback.
+  (cond ((uiop:getenvp "CLH_TARGETS_JSON") :injected)
+        ((equal (uiop:getenv "CLH_DISPATCH") "1") :dispatch)
+        ((equal (uiop:getenv "CLH_DISCOVER") "1") :discover)
+        (t (uiop:die 2 "set CLH_TARGETS_JSON (injected targets), ~
+CLH_DISPATCH=1 (dispatcher), or CLH_DISCOVER=1 (stub discovery)"))))
 
 (defun thinking-off ()
   (let ((ctk (make-hash-table :test 'equal))
@@ -33,28 +43,33 @@
                         :extra-body (thinking-off)))
 
 (defun parse-target (h)
-  (cl-harness/src/agent/template-protocol:make-edit-target
-   :kind (intern (string-upcase (gethash "kind" h "body")) :keyword)
-   :symbol (gethash "symbol" h)
-   :file (gethash "file" h)
-   :form-type (gethash "form_type" h "defun")
-   :form-name (gethash "form_name" h)
-   :head (gethash "head" h)
-   :contract (gethash "contract" h)
-   :payload (let ((p (gethash "payload" h)))
-              (when (hash-table-p p)
-                (loop for k being the hash-keys of p using (hash-value v)
-                      append (list (intern (string-upcase k) :keyword) v))))))
+  (let ((kind (intern (string-upcase (gethash "kind" h "body")) :keyword)))
+    ;; eager kind validation: a typo'd kind dies with a clear error at
+    ;; startup instead of mid-run
+    (cl-harness/src/agent/template-protocol:find-template kind)
+    (cl-harness/src/agent/template-protocol:make-edit-target
+     :kind kind
+     :symbol (gethash "symbol" h)
+     :file (gethash "file" h)
+     :form-type (gethash "form_type" h "defun")
+     :form-name (gethash "form_name" h)
+     :head (gethash "head" h)
+     :contract (gethash "contract" h)
+     :payload (let ((p (gethash "payload" h)))
+                (when (hash-table-p p)
+                  (loop for k being the hash-keys of p using (hash-value v)
+                        append (list (intern (string-upcase k) :keyword) v)))))))
 
 (defun targets-from-env ()
   ;; parse-json pins arrays to lists, so the decoded array maps directly.
-  (let ((json (uiop:getenv "CLH_TARGETS_JSON")))
-    (when (and json (plusp (length json)))
+  (let ((json (uiop:getenvp "CLH_TARGETS_JSON")))
+    (when json
       (mapcar #'parse-target (cl-harness/src/agent/json:parse-json json)))))
 
 (defun source-files ()
-  (uiop:split-string (env "CLH_SOURCE_FILES" "src/main.lisp")
-                     :separator ","))
+  (remove "" (uiop:split-string (env "CLH_SOURCE_FILES" "src/main.lisp")
+                                :separator ",")
+          :test #'equal))
 
 (defun policy-factory (mission)
   (declare (ignore mission))
@@ -65,7 +80,15 @@
    ;; 2-arg snippet contract: the FSM hands each call the current
    ;; template's own system prompt (body / head / ... differ).
    :snippet-fn (cl-harness/src/agent/judge:make-snippet-fn *provider*)
-   :targets (targets-from-env)
+   :targets (when (eq *mode* :injected) (targets-from-env))
+   ;; 1-arg dispatch contract (prompt → raw reply); the dispatch system
+   ;; prompt is pinned to the template vocabulary.
+   :dispatch-fn
+   (when (eq *mode* :dispatch)
+     (cl-harness/src/agent/judge:make-judge-fn
+      *provider*
+      :system-prompt
+      cl-harness/src/agent/template-dispatch:+dispatch-system-prompt+))
    :source-files (source-files)
    :clear-fasls t :k 3))
 
@@ -90,7 +113,8 @@
                                  :log-path log-path))
          (queue (make-instance 'mission-queue)))
     (enqueue-mission queue mission)
-    (format t "~&;;; template-bench log: ~A~%" log-path)
+    (format t "~&;;; mode : ~(~A~)~%;;; template-bench log: ~A~%"
+            *mode* log-path)
     (finish-output)
     (multiple-value-bind (status reason)
         (run-mission mission queue

@@ -18,7 +18,8 @@
                "cl-harness/src/agent/main"
                "cl-harness/src/agent/template-policy"
                "cl-harness/src/agent/template-head"
-               "cl-harness/src/agent/template-clause")
+               "cl-harness/src/agent/template-clause"
+               "cl-harness/src/agent/template-dispatch")
   :in-order-to ((test-op (test-op "cl-harness/tests"))))
 
 (asdf:defsystem "cl-harness/tests"
@@ -83,6 +84,7 @@
                "cl-harness/tests/agent/scripted-policy-test"
                "cl-harness/tests/agent/template-body-test"
                "cl-harness/tests/agent/template-clause-test"
+               "cl-harness/tests/agent/template-dispatch-test"
                "cl-harness/tests/agent/template-head-test"
                "cl-harness/tests/agent/template-policy-test"
                "cl-harness/tests/agent/template-protocol-test"

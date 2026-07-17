@@ -50,6 +50,8 @@
   (:import-from #:cl-harness/src/agent/template-body
                 #:extract-method-body
                 #:+template-snippet-system-prompt+)
+  (:import-from #:cl-harness/src/agent/template-dispatch
+                #:dispatch-targets)
   (:export #:extract-method-body
            #:template-fix-policy
            #:fix-target
@@ -175,6 +177,16 @@ explicit). When NIL, DISCOVER reads SOURCE-FILES and fills this.")
 TEMPLATE-PROMPT.")
    (source-files :initarg :source-files :initform (list "src/main.lisp")
                  :reader policy-source-files)
+   (dispatch-fn :initarg :dispatch-fn :initform nil :reader policy-dispatch-fn
+                :documentation "Optional 1-arg diagnosis judge
+(user-prompt → raw reply). When discovery finds no stub targets and
+this is set, the FSM asks the dispatcher (DISPATCH-TARGETS) to pick
+template kinds + targets as validated JSON; NIL keeps the previous
+behavior (straight to the final clean gate).")
+   (source-texts :initform nil :accessor policy-source-texts
+                 :documentation "Alist of (path . text) accumulated by
+:disc as it reads SOURCE-FILES — the exact texts the dispatcher quotes
+and validates against.")
    (disc-files :initform nil :accessor policy-disc-files)
    (pending-file :initform nil :accessor policy-pending-file)
    (state :initform :init :accessor policy-state)
@@ -682,6 +694,10 @@ next file or finish discovery."
   (let ((source (%result-text (kernel-last-result kernel)))
         (file (policy-pending-file policy)))
     (when (stringp source)
+      ;; keep the read text — the dispatcher quotes and validates
+      ;; against the same texts discovery saw
+      (setf (policy-source-texts policy)
+            (append (policy-source-texts policy) (list (cons file source))))
       (multiple-value-bind (targets class-text pkg)
           (discover-targets source file :package (find-package :cl-user))
         (setf (policy-targets policy) (append (policy-targets policy) targets))
@@ -714,6 +730,26 @@ next file or finish discovery."
                (list "system" (policy-test-system policy)) :test #'equal)
    :reason "baseline tests for the failing-test cross-check"))
 
+(defun %dispatch (policy)
+  "Run the diagnosis dispatcher and queue its targets. A synchronous
+LLM round inside DECIDE (same flavor as %GEN); on success the validated
+targets become the work queue, on exhaustion the round is parked under
+\"dispatch\" and the run proceeds honestly to the final clean gate —
+fail-closed, never guessed targets."
+  (multiple-value-bind (targets reason)
+      (dispatch-targets (policy-dispatch-fn policy)
+                        (policy-goal policy)
+                        (%policy-failed-summary policy)
+                        (policy-source-texts policy)
+                        :k (policy-k policy))
+    (cond (targets
+           (setf (policy-targets policy) targets)
+           (%finish-discovery policy))
+          (t
+           (push (cons "dispatch" (or reason "dispatch failed"))
+                 (policy-parked policy))
+           (%clean-consult policy)))))
+
 (defun %disc-filter (policy kernel)
   "Record the baseline test result (for pre-count snapshots), then — for
 discovered targets only — run the conservative failing-test cross-check: keep
@@ -731,7 +767,13 @@ absent/empty failure data, keep all."
                        (entry-mentions-p entry (target-symbol tgt)))
                      (coerce failed 'list)))
              (policy-targets policy)))))
-  (%finish-discovery policy))
+  ;; Discovery found nothing (or the cross-check emptied it): hand the
+  ;; diagnosis to the dispatcher when one is wired. Injected-targets
+  ;; runs never reach this empty (they are never filtered), and stub
+  ;; auto-discovered targets take precedence over dispatch.
+  (if (and (null (policy-targets policy)) (policy-dispatch-fn policy))
+      (%dispatch policy)
+      (%finish-discovery policy)))
 
 (defun %init (policy)
   "Injected-targets start: mark injected and run a baseline load+test so the
