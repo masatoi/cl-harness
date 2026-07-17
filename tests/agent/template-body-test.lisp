@@ -13,6 +13,8 @@
                 #:make-edit-target
                 #:find-template
                 #:template-system-prompt
+                #:template-prompt
+                #:template-extract
                 #:template-edit-decision
                 #:template-resolved-p)
   (:import-from #:cl-harness/src/agent/kernel
@@ -126,20 +128,57 @@
   (ok (eq +template-snippet-system-prompt+
           (template-system-prompt (find-template :body)))))
 
+(deftest body-prompt-carries-head-contract-and-feedback
+  (let ((tgt (make-edit-target :symbol "OBSERVE"
+                               :form-type "defmethod"
+                               :head "observe ((h histogram) key)"
+                               :contract "Increment KEY count and return it.")))
+    ;; class-text NIL must not error; the prompt names the hole precisely.
+    (let ((prompt (template-prompt (find-template :body) tgt
+                                   :class-text nil :feedback "wrong")))
+      (ok (search "(defmethod observe ((h histogram) key) <YOUR BODY HERE>)" prompt))
+      (ok (search "Increment KEY count and return it." prompt))
+      (ok (search "PREVIOUS ATTEMPT FAILED: wrong" prompt)))
+    ;; no feedback -> no FAILED clause
+    (let ((prompt (template-prompt (find-template :body) tgt
+                                   :class-text nil :feedback nil)))
+      (ok (not (search "PREVIOUS ATTEMPT FAILED" prompt))))))
+
+(deftest body-extract-rewraps-under-target-head
+  ;; template-extract delegates to extract-method-body with the target's
+  ;; head/form-type: a whole-defmethod reply is re-wrapped under them.
+  (let ((tgt (make-edit-target :symbol "OBSERVE"
+                               :form-type "defmethod"
+                               :head "observe ((h histogram) key)")))
+    (multiple-value-bind (candidate reason)
+        (template-extract
+         (find-template :body)
+         "(defmethod observe ((h histogram) key) (incf (gethash key (histogram-table h) 0)))"
+         tgt)
+      (ok (null reason))
+      (ok (and candidate
+               (uiop:string-prefix-p "(defmethod observe ((h histogram) key)"
+                                     candidate)))
+      (ok (and candidate
+               (search "(incf (gethash key (histogram-table h) 0))" candidate))))))
+
 (deftest body-edit-decision-builds-full-replace
-  (multiple-value-bind (decision feedback)
-      (template-edit-decision (find-template :body)
-                              (make-edit-target
-                               :symbol "ADD" :file "src/main.lisp"
-                               :form-type "defun" :form-name "add"
-                               :head "add (x y)")
-                              "(defun add (x y)
-  (+ x y))")
-    (ok (null feedback))
-    (let ((args (decision-arguments decision)))
-      (ok (equal "lisp-edit-form" (decision-tool decision)))
-      (ok (equal "replace" (gethash "operation" args)))
-      (ok (equal "add" (gethash "form_name" args))))))
+  (let ((candidate "(defun add (x y)
+  (+ x y))"))
+    (multiple-value-bind (decision feedback)
+        (template-edit-decision (find-template :body)
+                                (make-edit-target
+                                 :symbol "ADD" :file "src/main.lisp"
+                                 :form-type "defun" :form-name "add"
+                                 :head "add (x y)")
+                                candidate)
+      (ok (null feedback))
+      (let ((args (decision-arguments decision)))
+        (ok (equal "lisp-edit-form" (decision-tool decision)))
+        (ok (equal "replace" (gethash "operation" args)))
+        (ok (equal "add" (gethash "form_name" args)))
+        (ok (equal "src/main.lisp" (gethash "file_path" args)))
+        (ok (equal candidate (gethash "content" args)))))))
 
 (deftest body-resolved-p-delegates
   (let ((tgt (make-edit-target :symbol "ADD")))
