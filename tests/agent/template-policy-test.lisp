@@ -107,6 +107,11 @@ refresh/restore tests.")
    (resolved :initform (make-hash-table :test 'equal) :reader tt-resolved)
    (bad-p :initform nil :accessor tt-bad-p)
    (load-fail-p :initform nil :accessor tt-load-fail-p)
+   (silent-load-fail-p :initform nil :accessor tt-silent-load-fail-p
+    :documentation "Set when the edited content carries SILENTFAIL: models
+the real cl-mcp server's load-system failure shape — the tool call
+succeeds at the protocol layer (no isError) but its own \"status\" field
+reports \"error\".")
    (aggregate-only-p :initform nil :accessor tt-aggregate-only-p)
    (kill-count :initform 0 :accessor tt-kill-count)
    (read-fail-p :initform nil :accessor tt-read-fail-p)
@@ -157,6 +162,18 @@ failing while the initial snapshot read succeeded.")
                 (list "type" "text" "text" text) :test 'equal)))
    :test 'equal))
 
+(defun %tt-status-error (message)
+  "A load-system failure shaped like the REAL cl-mcp server's response: the
+tool call succeeds at the protocol layer (no isError) and instead reports
+the compile failure through its own \"status\"/\"message\" fields."
+  (alexandria:plist-hash-table
+   (list "status" "error" "message" message "content"
+         (list (alexandria:plist-hash-table
+                (list "type" "text" "text"
+                      (format nil "Error loading: ~A" message))
+                :test 'equal)))
+   :test 'equal))
+
 (defmethod transport-send-request ((transport template-transport) body)
   (let* ((parsed (yason:parse body))
          (id (gethash "id" parsed))
@@ -186,6 +203,7 @@ failing while the initial snapshot read succeeded.")
                   (content (or (gethash "content" args) (gethash "new_text" args) "")))
               (setf (tt-bad-p transport) (and (search "NOCOMPILE" content) t)
                     (tt-load-fail-p transport) (and (search "STALEGREEN" content) t)
+                    (tt-silent-load-fail-p transport) (and (search "SILENTFAIL" content) t)
                     (tt-aggregate-only-p transport) (and (search "NODETAIL" content) t))
               (when fn
                 (setf (gethash fn (tt-resolved transport))
@@ -209,9 +227,15 @@ failing while the initial snapshot read succeeded.")
            ((equal tool "load-system")
             ;; NOCOMPILE breaks load AND tests; STALEGREEN breaks only the
             ;; load (run-tests still reports the form passing — sub-case b).
-            (if (or (tt-bad-p transport) (tt-load-fail-p transport))
-                (%tt-encode id (%tt-error "compile error in source"))
-                (%tt-encode id (%tt-ok))))
+            ;; SILENTFAIL also breaks only the load, but in the REAL cl-mcp
+            ;; server's shape: no protocol-level isError, just a
+            ;; "status":"error" field on an otherwise-normal response.
+            (cond
+              ((or (tt-bad-p transport) (tt-load-fail-p transport))
+               (%tt-encode id (%tt-error "compile error in source")))
+              ((tt-silent-load-fail-p transport)
+               (%tt-encode id (%tt-status-error "compile error in source")))
+              (t (%tt-encode id (%tt-ok)))))
            ((equal tool "run-tests")
             (if (tt-bad-p transport)
                 (%tt-encode id (%tt-error "test system failed to load"))
@@ -596,6 +620,37 @@ user prompt; the system prompt is ignored."
           (ok (and (stringp reason) (search "clean" reason))))
         ;; the load failure was retried (≥2 OBSERVE calls), not advanced on
         ;; the first attempt despite run-tests reporting it green
+        (ok (>= observe-calls 2))
+        (ok (= 5 (loop for (fn . sym) in *hist-symbols*
+                       count (gethash fn (tt-resolved tr)))))))))
+
+(deftest template-status-error-load-not-treated-as-resolved
+  ;; The real cl-mcp server does not always signal a compile failure via
+  ;; protocol-level isError — load-system can return a normal response
+  ;; whose own "status" field says "error" instead. %VERIFY must catch
+  ;; that shape too, not just KERNEL-LAST-ACTION-ERROR, or a broken edit
+  ;; silently reaches run-tests on a stale (never-reloaded) image and its
+  ;; symbol-absent-from-failures fallback marks it resolved.
+  (let ((observe-calls 0))
+    (flet ((snip (system prompt)
+             (declare (ignore system))
+             (if (search "OBSERVE" prompt :test #'char-equal)
+                 (progn
+                   (incf observe-calls)
+                   (if (= observe-calls 1)
+                       "(SILENTFAIL 0)"
+                       (funcall (%snippet *hist-bodies*) nil prompt)))
+                 (funcall (%snippet *hist-bodies*) nil prompt))))
+      (with-template-kernel (kernel :targets (%hist-targets)
+                                    :class-text *hist-class*
+                                    :symbols *hist-symbols*
+                                    :snippet-fn #'snip
+                                    :transport-var tr)
+        (multiple-value-bind (status reason) (run-kernel kernel :max-steps 120)
+          (ok (eq :done status))
+          (ok (and (stringp reason) (search "clean" reason))))
+        ;; the silent load failure was retried (≥2 OBSERVE calls), not
+        ;; advanced on the first attempt despite no protocol-level isError
         (ok (>= observe-calls 2))
         (ok (= 5 (loop for (fn . sym) in *hist-symbols*
                        count (gethash fn (tt-resolved tr)))))))))

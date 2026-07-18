@@ -509,31 +509,43 @@ cost up to K² snippet calls before parking."
                      :test #'equal)
          :reason "reload patched source"))))
 
+(defun %load-status-error-message (result)
+  "The load-system failure detail from RESULT when its own \"status\" field
+says \"error\", or NIL when RESULT looks like a clean load. A load-system
+call can fail WITHOUT tripping KERNEL-LAST-ACTION-ERROR: the tool call
+succeeds at the MCP layer and reports the compile failure via this
+status/message shape instead of a protocol-level isError."
+  (when (and (hash-table-p result) (equal (gethash "status" result) "error"))
+    (or (gethash "message" result) (%result-text result) "load failed")))
+
 (defun %verify (policy kernel)
   "After the reload: if load-system errored, the patched body did not build —
 feed that back and retry/park. Running tests here would clear the load error
 (`kernel-last-action-error`) before `%check` sees it and could mark a form
 that never loaded as resolved (run-tests on the stale image). Only a clean
-load proceeds to run-tests."
-  (if (kernel-last-action-error kernel)
-      (progn
-        (setf (policy-feedback policy)
-              (format nil "the patched form did not load: ~A"
-                      (kernel-last-action-error kernel)))
-        (incf (policy-attempts policy))
-        (if (< (policy-attempts policy) (policy-k policy))
-            (%restore-then-gen policy)
-            (progn
-              (%park-current policy "the patch kept failing to load")
-              (%maybe-restore-then-advance policy))))
-      (progn
-        (setf (policy-state policy) :check)
-        (make-decision
-         :kind :act :tool "run-tests"
-         :arguments (alexandria:plist-hash-table
-                     (list "system" (policy-test-system policy))
-                     :test #'equal)
-         :reason "verify the patched form"))))
+load proceeds to run-tests. A load-system call can also fail without
+tripping KERNEL-LAST-ACTION-ERROR (see %LOAD-STATUS-ERROR-MESSAGE), so
+that shape is checked too."
+  (let ((load-error (or (kernel-last-action-error kernel)
+                        (%load-status-error-message (kernel-last-result kernel)))))
+    (if load-error
+        (progn
+          (setf (policy-feedback policy)
+                (format nil "the patched form did not load: ~A" load-error))
+          (incf (policy-attempts policy))
+          (if (< (policy-attempts policy) (policy-k policy))
+              (%restore-then-gen policy)
+              (progn
+                (%park-current policy "the patch kept failing to load")
+                (%maybe-restore-then-advance policy))))
+        (progn
+          (setf (policy-state policy) :check)
+          (make-decision
+           :kind :act :tool "run-tests"
+           :arguments (alexandria:plist-hash-table
+                       (list "system" (policy-test-system policy))
+                       :test #'equal)
+           :reason "verify the patched form")))))
 
 (defun %form-resolved-p (policy result)
   "True only on positive evidence that the current target now passes,
