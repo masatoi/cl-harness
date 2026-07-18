@@ -373,18 +373,29 @@ appearing in failed_tests, which is robust to other tests in the suite."
             "test" (%fq-authored-name policy))
       (list "system" (policy-test-system policy))))
 
+(defun %load-status-error-message (result)
+  "The load-system failure detail from RESULT when its own \"status\" field
+says \"error,\" or NIL when RESULT looks like a clean load. A load-system
+call can fail WITHOUT tripping KERNEL-LAST-ACTION-ERROR: the tool call
+succeeds at the MCP layer and reports the compile failure via this
+status/message shape instead of a protocol-level isError (same shape as
+template-policy's %LOAD-STATUS-ERROR-MESSAGE)."
+  (when (and (hash-table-p result) (equal (gethash "status" result) "error"))
+    (or (gethash "message" result) (%result-text result) "load failed")))
+
 (defun %author-loaded (policy kernel)
   "After loading the authored tests: on a load error regenerate; else run
 them to check their status by mode. :coverage runs the authored test BY
 NAME (see %VERIFY-RUN-ARGS) so the counts are authored-scoped; red-first
 modes run the whole system and gate on the authored names in failed_tests."
-  (if (kernel-last-action-error kernel)
-      (%regenerate policy (format nil "authored tests did not load: ~A"
-                                  (kernel-last-action-error kernel)))
-      (progn
-        (setf (policy-state policy) :author-verify)
-        (%act "run-tests" (%verify-run-args policy)
-              "verify the authored tests (mode-gated)"))))
+  (let ((load-error (or (kernel-last-action-error kernel)
+                        (%load-status-error-message (kernel-last-result kernel)))))
+    (if load-error
+        (%regenerate policy (format nil "authored tests did not load: ~A" load-error))
+        (progn
+          (setf (policy-state policy) :author-verify)
+          (%act "run-tests" (%verify-run-args policy)
+                "verify the authored tests (mode-gated)")))))
 
 (defun %mentions (needle text)
   "True when TEXT is a string containing NEEDLE (case-insensitive)."

@@ -84,6 +84,10 @@
    (test-content :initform "" :accessor tt-test-content)
    (impl-done-p :initform nil :accessor tt-impl-done-p)
    (load-bad-p :initform nil :accessor tt-load-bad-p)
+   (silent-load-bad-p :initform nil :accessor tt-silent-load-bad-p
+    :documentation "Set to model the real cl-mcp server's load-system
+failure shape: the tool call succeeds at the protocol layer (no
+isError) but its own \"status\" field says \"error.\"")
    (test-edits :initform 0 :accessor tt-test-edits)
    (edit-forms :initform nil :accessor tt-edit-forms)
    (red-name :initform "CL-HARNESS-AUTHORED-TESTS" :accessor tt-red-name)
@@ -104,6 +108,13 @@
 
 (defun %err (text)
   (%h "isError" t "content" (list (%h "type" "text" "text" text))))
+
+(defun %status-err (text)
+  "A load-system failure shaped like the REAL cl-mcp server's response:
+the tool call succeeds at the protocol layer (no isError) and instead
+reports the compile failure through its own \"status\"/\"message\" fields."
+  (%h "status" "error" "message" text
+      "content" (list (%h "type" "text" "text" text))))
 
 (defun %deftest-name-in (content)
   "Upcased name of the first (deftest NAME …) in CONTENT, or NIL."
@@ -179,13 +190,22 @@
            ((equal tool "pool-kill-worker")
             (incf (tt-kill-count tr)) (%enc id (%ok)))
            ((equal tool "load-system")
-            (if (tt-load-bad-p tr)
-                (%enc id (%err "compile error")) (%enc id (%ok))))
+            (cond
+              ((tt-load-bad-p tr) (%enc id (%err "compile error")))
+              ((tt-silent-load-bad-p tr) (%enc id (%status-err "compile error")))
+              (t (%enc id (%ok)))))
            ((equal tool "run-tests")
             (setf (tt-run-test-arg tr) (gethash "test" args))
-            (if (tt-load-bad-p tr)
-                (%enc id (%err "test system failed to load"))
-                (%enc id (%tdd-tests-result tr))))
+            (cond
+              ((tt-load-bad-p tr) (%enc id (%err "test system failed to load")))
+              ;; a genuine compile failure also breaks the SUBSEQUENT
+              ;; run-tests call: the real cl-mcp server reports a
+              ;; SYSTEM-LOAD sentinel that never names the authored test.
+              ((tt-silent-load-bad-p tr)
+               (%enc id (%h "passed" 0 "failed" 1 "failed_tests"
+                            (list (%h "test_name" "SYSTEM-LOAD"
+                                     "reason" "Could not load test system")))))
+              (t (%enc id (%tdd-tests-result tr)))))
            (t (%enc id (%ok))))))
       (t (error "unexpected method ~S" method)))))
 
@@ -283,6 +303,31 @@
         (ok (equal '("CL-HARNESS-AUTHORED-TESTS") (policy-authored-names policy)))
         (ok (search "cl-harness-authored-tests" (tt-test-content tr)))
         (ok (search "(in-package" (tt-test-content tr)))))))
+
+(deftest author-loaded-catches-silent-status-error-load-failure
+  ;; The real cl-mcp server can fail a compile WITHOUT tripping
+  ;; protocol-level isError — a normal response whose own "status" field
+  ;; says "error" instead (see template-policy's %LOAD-STATUS-ERROR-MESSAGE,
+  ;; the same shape). %AUTHOR-LOADED must catch it too: a compile-broken
+  ;; authored test file must regenerate with an honest "did not load"
+  ;; diagnosis, not the misleading "your tests passed on the unfixed code"
+  ;; that KERNEL-LAST-ACTION-ERROR alone produces (it never trips for this
+  ;; shape, so the run silently proceeds to run-tests on a load that never
+  ;; happened).
+  (let ((prompts '()))
+    (with-tdd-kernel (kernel :transport-var tr
+                      :author-fn (lambda (p)
+                                   (push p prompts)
+                                   (when (= 1 (length prompts))
+                                     (setf (tt-silent-load-bad-p tr) t))
+                                   (when (= 2 (length prompts))
+                                     (setf (tt-silent-load-bad-p tr) nil))
+                                   *good-deftest*))
+      (run-kernel kernel :max-steps 60)
+      (ok (>= (length prompts) 2))
+      (let ((retry-prompt (second (reverse prompts))))
+        (ok (search "load" (string-downcase retry-prompt)))
+        (ok (not (search "passed on the unfixed" retry-prompt)))))))
 
 (deftest red-first-vacuous-test-is-regenerated
   ;; The authored tests pass on the unfixed code (vacuous): RED-first must
