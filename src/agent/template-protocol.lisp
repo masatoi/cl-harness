@@ -260,15 +260,24 @@ RESULT hash. Never true on tool errors or detail-less data."))
       (error "unknown template kind ~S (known: ~{~S~^ ~})"
              kind (loop for k being the hash-keys of *templates* collect k))))
 
+(defun %system-load-failure-p (entry)
+  "True when a failed_tests ENTRY is the SYSTEM-LOAD sentinel — the whole
+test system failed to load, so no entry carries real per-symbol evidence
+for or against any target (a SYSTEM-LOAD failure text has no reason to
+mention any particular symbol, resolved or not)."
+  (and (hash-table-p entry) (equal (gethash "test_name" entry) "SYSTEM-LOAD")))
+
 (defun default-symbol-resolved-p (target result)
   "The shared positive-evidence predicate: suite green, or failed_tests
-present and TARGET's symbol absent from them. Tool errors and
-detail-less failures are NOT resolved."
+present and TARGET's symbol absent from them. Tool errors, detail-less
+failures, and a SYSTEM-LOAD sentinel (the whole test system failed to
+load) are NOT resolved."
   (when (hash-table-p result)
     (let* ((failed (gethash "failed_tests" result))
            (failures (coerce (or failed #()) 'list))
            (sym (target-symbol target)))
       (cond
+        ((some #'%system-load-failure-p failures) nil)
         (failures
          (notany (lambda (entry) (entry-mentions-p entry sym)) failures))
         ((eql (gethash "failed" result) 0) t)

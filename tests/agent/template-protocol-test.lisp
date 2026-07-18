@@ -61,6 +61,20 @@
     ;; non-hash (tool error) is NOT resolved
     (ng (default-symbol-resolved-p tgt nil))))
 
+(deftest resolved-p-treats-system-load-sentinel-as-never-resolved
+  ;; A SYSTEM-LOAD failed_tests entry means the whole test system failed
+  ;; to load — no entry can carry per-symbol evidence, so this must never
+  ;; read as resolved even though "SYSTEM-LOAD" never mentions the
+  ;; target's symbol name (unlike a genuine test failure, which usually
+  ;; does mention it somewhere in test_name/description/form/reason).
+  (let ((tgt (make-edit-target :symbol "ADD")))
+    (ng (default-symbol-resolved-p
+         tgt (%result :failed 1 :failed-tests '("SYSTEM-LOAD"))))
+    ;; still not resolved even alongside an entry that would otherwise
+    ;; clear the symbol — the system-wide failure taints the whole result
+    (ng (default-symbol-resolved-p
+         tgt (%result :failed 1 :failed-tests '("SYSTEM-LOAD" "other-test"))))))
+
 (deftest reader-helpers-are-reachable
   (ok (= 2 (length (read-spans "(defun a ()) (defun b ())"
                                (find-package :cl-user)))))
