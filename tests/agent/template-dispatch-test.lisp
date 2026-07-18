@@ -87,14 +87,6 @@
          sources)
       (ok (null valid))
       (ok (search "src/other.lisp" feedback)))
-    ;; insert-definition -> rejected until Task 14 registers the template
-    (multiple-value-bind (valid feedback)
-        (validate-dispatch-targets
-         (list (%spec "template" "insert-definition" "file" "src/main.lisp"
-                      "symbol" "MISSING"))
-         sources)
-      (ok (null valid))
-      (ok (search "not available" feedback)))
     ;; a correct body target passes
     (multiple-value-bind (valid feedback)
         (validate-dispatch-targets
@@ -158,6 +150,76 @@
       (let ((tgt (first valid)))
         (ok (eq :defpackage-clause (target-kind tgt)))
         (ok (equal "export" (getf (target-payload tgt) :clause-key)))))))
+
+(deftest validate-enforces-insert-definition-requires-undefined-symbol
+  ;; insert-definition's whole point is a symbol that exists NOWHERE in
+  ;; source yet — the harness anchors the new definition itself, so the
+  ;; only fail-closed check is "does this name already have a
+  ;; definition anywhere in the mission's sources."
+  (let ((sources '(("src/main.lisp" . "(defun total (numbers) (reduce #'+ numbers)) ~
+")
+                   ("src/other.lisp" . "(defclass widget () ())"))))
+    ;; a genuinely undefined symbol validates
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "insert-definition" "file" "src/main.lisp"
+                      "form_type" "defun" "symbol" "AVERAGE"))
+         sources)
+      (ok (null feedback))
+      (ok (= 1 (length valid)))
+      (ok (eq :insert-definition (target-kind (first valid))))
+      (ok (equal "AVERAGE" (target-symbol (first valid)))))
+    ;; a symbol already defined in the SAME file is rejected
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "insert-definition" "file" "src/main.lisp"
+                      "form_type" "defun" "symbol" "TOTAL"))
+         sources)
+      (ok (null valid))
+      (ok (search "already" feedback))
+      (ok (search "total" (string-downcase feedback))))
+    ;; a symbol already defined in a DIFFERENT mission source file is
+    ;; rejected too — insert-definition checks ALL sources, not just
+    ;; the target's own file
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "insert-definition" "file" "src/main.lisp"
+                      "form_type" "defclass" "symbol" "WIDGET"))
+         sources)
+      (ok (null valid))
+      (ok (search "already" feedback)))))
+
+(deftest validate-insert-definition-allows-a-new-method-on-an-existing-generic
+  ;; the 017 shape: AREA already has a DEFGENERIC and a sibling DEFMETHOD
+  ;; (circle) — inserting a NEW method (rect) for the SAME generic name
+  ;; is exactly what insert-definition is for and must NOT be rejected
+  ;; as "already defined." Methods legitimately share a generic's name;
+  ;; only non-method kinds (defun/defclass/defmacro) are true duplicates.
+  (let ((sources
+          '(("src/main.lisp"
+             . "(defclass circle () ())
+(defclass rect () ())
+(defgeneric area (shape))
+(defmethod area ((shape circle)) 1)"))))
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "insert-definition" "file" "src/main.lisp"
+                      "form_type" "defmethod" "symbol" "area"))
+         sources)
+      (ok (null feedback))
+      (ok (= 1 (length valid)))
+      (ok (eq :insert-definition (target-kind (first valid))))
+      (ok (equal "AREA" (target-symbol (first valid)))))
+    ;; a non-method kind sharing the name is still a true duplicate and
+    ;; is rejected — inserting a SECOND defun named area, say, makes no
+    ;; sense even if some other AREA exists
+    (multiple-value-bind (valid feedback)
+        (validate-dispatch-targets
+         (list (%spec "template" "insert-definition" "file" "src/main.lisp"
+                      "form_type" "defun" "symbol" "area"))
+         sources)
+      (ok (null valid))
+      (ok (search "already" feedback)))))
 
 (deftest validate-derives-body-heads-from-the-located-span
   ;; A dispatched body spec names only the defun (form_name "add"), but

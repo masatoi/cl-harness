@@ -18,6 +18,7 @@
                 #:strip-reply
                 #:bare-form-name
                 #:read-spans
+                #:find-named-span
                 #:find-named-spans
                 #:definition-head-text)
   (:import-from #:cl-harness/src/agent/template-clause
@@ -30,19 +31,18 @@
 
 (in-package #:cl-harness/src/agent/template-dispatch)
 
-;; TODO(Task 14): once the :insert-definition template registers, add
-;; insert-definition back to the kind list and its rule ("the tests
-;; need a definition that does not exist at all").
 (defparameter +dispatch-system-prompt+
   "You are a Common Lisp fix planner. You are given a goal, failing
 test evidence, and source files. Decide the SMALLEST edit that fixes
 the failure and reply with ONLY a JSON array of edit targets:
-[{\"template\": one of \"body\" | \"head\" | \"defpackage-clause\",
+[{\"template\": one of \"body\" | \"head\" | \"defpackage-clause\" | \"insert-definition\",
   \"file\": source file path,
   \"form_type\": \"defun\"|\"defmethod\"|\"defclass\"|\"defmacro\"|\"defpackage\",
   \"form_name\": name of the EXISTING form to edit (for defmethod include
-                 specializers, e.g. \"speak ((animal cat))\"),
-  \"symbol\": the operator name the failing tests reference,
+                 specializers, e.g. \"speak ((animal cat))\"); not used
+                 for insert-definition,
+  \"symbol\": the operator name the failing tests reference (for
+              insert-definition, the name of the new definition),
   \"clause_key\": for defpackage-clause only — \"import-from\"|\"export\"|...,
   \"contract\": one sentence: what the edit must achieve}]
 Rules: body = the definition exists and its body is wrong. head = the
@@ -50,7 +50,10 @@ definition's NAME or lambda-list/specializers are wrong — form_name is
 the EXISTING (possibly misspelled) definition name and symbol is the
 test-visible operator name the failing tests call. defpackage-clause =
 an :import-from/:export clause is wrong or incomplete — form_name is
-the package name and clause_key the clause kind. No markdown, no prose."
+the package name and clause_key the clause kind. insert-definition =
+the tests need a definition that does not exist ANYWHERE in source
+yet — symbol is the new definition's name; form_name is not used, the
+harness picks where to insert it. No markdown, no prose."
   "System prompt for the dispatch judge; pair with a 1-arg judge-fn.")
 
 (defparameter +kind-aliases+
@@ -83,9 +86,8 @@ or (values NIL feedback). Accepts a JSON array or a single object."
           ((notevery #'hash-table-p specs)
            (values nil "every array element must be a JSON object"))
           ((notevery #'%spec-kind specs)
-           ;; TODO(Task 14): mention insert-definition here once available.
            (values nil (format nil "unknown template kind; use one of ~
-body, head, defpackage-clause")))
+body, head, defpackage-clause, insert-definition")))
           ((notevery (lambda (s) (stringp (gethash "file" s))) specs)
            (values nil "every target needs a \"file\""))
           ((notevery (lambda (s) (stringp (gethash "symbol" s))) specs)
@@ -269,11 +271,21 @@ SOURCES is an alist of (path . text)."
              (problem "~A is not among the mission's source files" file))
             ((and (%test-file-p file) (not allow-test-targets))
              (problem "~A is a test file; fix the source instead" file))
-            ;; TODO(Task 14): lift this once the :insert-definition
-            ;; template registers (and re-add the already-defined check).
             ((eq kind :insert-definition)
-             (problem "insert-definition is not available yet; choose ~
-body, head, or defpackage-clause"))
+             ;; Methods legitimately share a generic's name (that IS
+             ;; the point of adding a new one), so an existing
+             ;; DEFGENERIC/sibling DEFMETHOD is not a duplicate. Only
+             ;; non-method kinds (defun/defclass/defmacro, or an
+             ;; unspecified form_type) are true name collisions.
+             (let ((sym (gethash "symbol" spec))
+                   (form-type (gethash "form_type" spec)))
+               (when (and (not (and form-type
+                                   (string-equal form-type "defmethod")))
+                         (some (lambda (src) (find-named-span (cdr src) sym package))
+                               sources))
+                 (problem "~A already has a definition somewhere in the ~
+mission's sources; use body or head instead of insert-definition"
+                          (string-downcase sym)))))
             ((eq kind :defpackage-clause)
              (cond
                ((not (stringp (gethash "form_name" spec)))
