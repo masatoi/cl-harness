@@ -609,3 +609,11 @@ scripted）が give-up した時に自動でここへ落ちます（§1 の demo
 - 実機記録（TDD ブートストラップ完走）: [`../docs/notes/2026-06-14-tdd-authoring-experiment.md`](../docs/notes/2026-06-14-tdd-authoring-experiment.md)
   — Qwen3.6 が author→fix→green を完走。途中で見つけた cl-mcp 制約（`fs-write-file` の `.lisp` 上書き禁止）と再設計も記録。
 - 安定版 CLI と conditions / トランスクリプト: [`../README.md`](../README.md)。
+- **template-fix 語彙拡張 + 診断ディスパッチ（2026-07-18、`src/agent/` 側の後継実装）**:
+  本セクションの `template-fix`（`cl-harness-next/src/template-policy`、body 穴埋め専用）は
+  グラデュエート後の `cl-harness/src/agent/template-policy` に置き換わり、body / head /
+  defpackage-clause / insert-definition の 4 語彙 + 診断ディスパッチ（スタブ発見が空のとき
+  LLM が種別 + ターゲットを選ぶ、fail-closed 検証）に拡張されました。`tools/run-tdd-template.lisp`
+  は本チュートリアルの `tools/run-tdd.lisp` の dispatch 対応版（author→dispatch→
+  insert-definition→green を実機確認済み）。測定値・fixture 表・見つかったバグ2件:
+  [`../docs/benchmarks/results-2026-07-17-template-vocabulary.md`](../docs/benchmarks/results-2026-07-17-template-vocabulary.md)。

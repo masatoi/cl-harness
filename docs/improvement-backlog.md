@@ -2146,3 +2146,50 @@ positional スキャンをやめ、defpackage の先頭から `read-preserving-w
 で clause を順に読む sequential read(コメントは reader が飛ばす)。fixture
 014/015 とも defpackage 内コメントに clause 形テキストは無く、実害未観測のため
 低優先。docstring に制約を明記済み。
+
+## 2026-07-18 template dial blind campaign (Task 12/14/15) 由来
+
+### resolved-p のシンボル部分文字列一致ヒューリスティックが構造的に脆い(B2/B3、未修正)
+
+`default-symbol-resolved-p`(src/agent/template-protocol.lisp)は「対象シンボル名が
+failed_tests のテキストに出てこなければ resolved」という設計。18 fixture ×
+n=4 の blind sweep(results-2026-07-17-template-vocabulary.md の P4/P5)で、この
+前提が崩れる2パターンを確認:
+
+- **B2 — 失敗メッセージがそもそも演算子名を含まない**: rove の失敗表示は
+  アサーション「フォーム」を引用するため、ローカル変数越しの呼び出し
+  (`(search "Bob" s)`、`s` は `(describe-pair ...)` の戻り値)では演算子名
+  `DESCRIBE-PAIR` が失敗テキストのどこにも現れない。編集が明確に間違って
+  いても resolved と誤読される(006-format-arity で確認)。
+- **B3 — dispatcher 自身が返す `symbol` フィールドが実際のテスト対象と違う**:
+  dispatch システムプロンプトは「failing tests が参照する演算子名」を要求するが、
+  issue 文中の CL キーワードや未束縛変数名をそのまま拾うことがある(011:
+  `LET`(issue 文の "the second LET binding" から)を `COMPUTE-RESULT` の代わりに
+  返す。010: `SIZE`(未束縛変数名)を `SUM-COUNTS` の代わりに返す)。symbol が
+  一度誤っていると、正しい修正・誤った修正を問わずどんな失敗テキストにも
+  マッチしないため resolved-p が原理的に機能しなくなる。
+
+両方とも同じ症状(パークされずに前進 → 最終 clean gate で赤 → give-up 理由が
+無情報な "suite still red")で現れる。この sweep 中に見つかった **2件の実装
+バグ**(load-system が isError を立てずに `"status":"error"` だけで失敗を
+返す実際の cl-mcp 形状を `%verify`/`%check` が見逃す)は修正・regression test
+込みで着地したが(commits `6fceaf8`/`e2c8949`/`aee5b6f`)、B2/B3 はナロー
+パッチでは直せない設計判断(dispatcher の `symbol` を baseline failure text に
+実在検証するバリデーションゲートを足す、または symbol 部分一致ではなく
+baseline 時点の failing *test 名* を対象ごとに追跡する方式へ resolved-p を
+再設計する、等)が必要。旧12平均が 5.00/12(spec §7.3 の閾値 10/12 未達)に
+留まる主因。中〜高優先 — 対応するまで blind template dial は guided dial の
+blind baseline(7.75/12)を下回り続ける。
+
+### insert-definition は「定義ゼロのファイル」で意図的に fail-closed(既知の制約)
+
+`template-insert.lisp` の `%last-definition-span` は `definition-form-p`
+(defun/defmethod/defgeneric/defclass/defmacro)なフォームのみをアンカー候補に
+する。`defpackage`/`in-package` しかないファイル(何もかもが未定義のまっさらな
+scratch プロジェクト)では候補ゼロとなり fail-closed で feedback を返す
+(`insert-decision-fails-closed-with-no-definitions-to-anchor` で固定)。
+authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プロジェクトに
+プレースホルダ定義を1つ置くことで回避した。意図した安全側の設計であり
+バグではないが、まっさらな新規プロジェクトへの `insert-definition` 単体
+ブートストラップは現状サポート外という制約として明記しておく。低優先
+(通常は既存コードベースに何らかの定義があるため)。

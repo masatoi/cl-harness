@@ -121,6 +121,37 @@ the `cl-harness-agent` facade for the adopted API; loading
 `cl-harness-next` is only needed for the experimental dials and the
 L5 loop.
 
+#### template-fix vocabulary + diagnosis dispatch (2026-07-18)
+
+`template-fix` was originally body-only (fill one stub method). It now
+has four edit-template kinds behind a shared protocol
+(`src/agent/template-protocol.lisp`): **body** (replace a definition's
+body), **head** (fix a name/lambda-list/specializer while the body is
+preserved verbatim), **defpackage-clause** (fix an `:import-from` /
+`:export` clause), and **insert-definition** (write a brand-new
+definition for a symbol that exists nowhere in source yet, anchored by
+the harness after the last existing definition). When stub discovery
+finds nothing to fix, an optional **diagnosis dispatcher** (one
+structured-JSON LLM round, fail-closed validation, no guessed targets)
+picks the template kind + target instead of falling straight to the
+final clean gate — wired into `template-fix-policy` via `:dispatch-fn`,
+and into the authoring dial's inner fix policy the same way
+(`tools/run-tdd-template.lisp`).
+
+Blind (`CLH_DISPATCH=1`, no injected targets) measurement on the
+18-fixture template suite (`benchmarks/000-017`, nvidia/Qwen3.6-35B-A3B-NVFP4,
+n=4, sequential): the four **injected** phase runs (P1-P3, one LLM call
+each) all landed DONE with byte-verified surgical diffs; the **blind**
+integrated measurement came in at **5.00/12** on the original 12-fixture
+subset — below the guided dial's blind baseline (7.75/12, above) — with
+the gap dominated by two structural, unfixed `resolved-p`/dispatcher
+limitations, not the template machinery itself: the new
+insert-definition-only fixtures (016/017) are stable at 4/4 each, and an
+authoring+dispatch end-to-end run (write a failing test → dispatch picks
+insert-definition → clean green) completed successfully. Full detail,
+per-fixture tables, and the two real harness bugs found and fixed along
+the way: `docs/benchmarks/results-2026-07-17-template-vocabulary.md`.
+
 ## Quick start
 
 ### Prerequisites

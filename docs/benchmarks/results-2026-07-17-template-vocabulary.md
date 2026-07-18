@@ -281,3 +281,168 @@ unwired); 013's degenerate `cat`-method body is always claimed by stub
 discovery as a :body target ahead of the dispatcher, so the dispatcher
 is never consulted for it. Neither is attributable to the two bugs
 fixed this session or to B2/B3.
+
+## P5 — insert-definition template + final 18-fixture measurement (n=4)
+
+The fourth and final template kind (`feat(agent): insert-definition
+template`, commit `c23edca`): the LLM emits a complete new definition
+for a symbol that exists nowhere in source, and the harness anchors it
+after the last existing definition via `lisp-edit-form insert_after`.
+Fixtures `016-new-function` (a plain `defun`) and `017-new-method` (a
+new `defmethod` on an already-partially-implemented generic) were
+added and verified both injected and blind (`CLH_DISPATCH=1`) before
+the sweep below.
+
+### Two more bugs found and fixed during real blind runs
+
+Both surfaced from the *first* live blind run of 017, not from unit
+tests — the given test suite (faithful to the plan's Task 14 blueprint)
+did not anticipate either shape:
+
+1. **`validate-dispatch-targets`'s initial "already defined" check was
+   too broad.** It rejected inserting a new *method* on a generic that
+   already has a `defgeneric`/sibling `defmethod` — but that IS
+   insert-definition's job for the method case (017 itself: `area`
+   already exists as a generic + a `circle` method; the fix adds a
+   `rect` method under the same name). Fixed by exempting `form_type
+   "defmethod"` targets from the collision check — only non-method
+   kinds (defun/defclass/defmacro) are true name collisions.
+2. **`template-insert`'s `template-extract` never cross-checked the
+   model's reply against the target's declared `form_type`.** A
+   dispatch spec correctly declared `form_type: "defmethod"` for
+   `AREA`, but the model's reply on one attempt was a plain `(defun
+   area (rect) ...)` — which would have silently *replaced* the
+   existing generic function (dropping the `circle` method) instead of
+   adding a method to it. The edit still made the target test pass, so
+   nothing downstream would have caught the corruption. Fixed by
+   rejecting a reply whose operator does not `string-equal` the
+   target's `form_type`.
+
+Both are covered by new Rove regression tests
+(`validate-insert-definition-allows-a-new-method-on-an-existing-generic`,
+`insert-extract-rejects-operator-form-type-mismatch`) and re-verified
+against a real blind 017 run before landing.
+
+### Final results (DONE / 4), 000-017, n=4
+
+| Fixture | run1 | run2 | run3 | run4 | DONE/4 | Note |
+|---|---|---|---|---|---|---|
+| 000-smoke | DONE | DONE | DONE | DONE | 4/4 | stable |
+| 001-wrong-operator | DONE | DONE | DONE | DONE | 4/4 | stable |
+| 002-typo-defun | FAILED | FAILED | FAILED | DONE | 1/4 | B3: dispatcher sometimes calls this :body instead of :head |
+| 003-missing-import | FAILED | FAILED | FAILED | FAILED | 0/4 | **expected** — test-scaffold fixture (spec §7.3) |
+| 004-defmethod-specializer | FAILED | FAILED | FAILED | FAILED | 0/4 | dispatcher consistently diagnoses :body for a wrong-specializer bug; excluded from the body-zero-regression axis by design |
+| 005-defclass-slot | FAILED | FAILED | FAILED | DONE | 1/4 | genuine retry-exhaustion misses (MAKE-INSTANCE/USER) |
+| 006-format-arity | DONE | FAILED | FAILED | FAILED | 1/4 | B2: `(SEARCH "Bob" S)` never says DESCRIBE-PAIR |
+| 007-error-signal | DONE | DONE | DONE | DONE | 4/4 | stable |
+| 008-macro-expansion | FAILED | DONE | FAILED | FAILED | 1/4 | genuine retry-exhaustion miss (WITH-COUNTER) |
+| 009-handler-case-typo | FAILED | FAILED | FAILED | FAILED | 0/4 | genuine model-capability miss — consistently parks SAFE-OP after K=3 real retries |
+| 010-unbound-symbol | DONE | DONE | DONE | DONE | 4/4 | stable this campaign |
+| 011-let-vs-let-star | FAILED | FAILED | FAILED | FAILED | 0/4 | B3: dispatcher's `symbol` is "LET" instead of the operator (COMPUTE-RESULT) |
+| 012-rename-function | DONE | FAILED | DONE | FAILED | 2/4 | genuine retry-exhaustion misses (FAREWEL / the primary source package name) |
+| 013-method-specializer | FAILED | FAILED | FAILED | FAILED | 0/4 | **expected** — dial-order: stub discovery claims the degenerate `cat` method before the dispatcher runs (spec §7.3) |
+| 014-missing-import-src | FAILED | FAILED | FAILED | DONE | 1/4 | genuine retry-exhaustion misses |
+| 015-missing-export | DONE | DONE | DONE | DONE | 4/4 | stable |
+| **016-new-function** | DONE | DONE | DONE | DONE | **4/4** | new (P5) — stable |
+| **017-new-method** | DONE | DONE | DONE | DONE | **4/4** | new (P5) — stable after the two bugfixes above |
+
+Per-run totals (18 fixtures): run1 9/18, run2 8/18, run3 8/18, run4 10/18.
+
+Aggregates against spec §7.3's judgment axes:
+
+- **old12 (000-011), 003 included in the denominator**: 20/48 → **5.00/12** average.
+- **body domain (000/001/002/005-011), the zero-regression axis**: 20/40 → **5.00/10** average.
+- **new fixtures (012-017)**: 15/24 → **3.75/6** average.
+
+### Judgment against spec §7.3
+
+| Axis | Threshold | Result | Met? |
+|---|---|---|---|
+| (a) new fixtures 012-017 average | ≥5/6 | 3.75/6 | **No** |
+| (b) old12 average (003 in denominator) | ≥10/12 | 5.00/12 | **No** |
+| (c) body-domain regression | zero | 5.00/10, well below every prior dial | **No** — regression present |
+| (d) comparison table | — | below | see below |
+
+| Dial | old12 score |
+|---|---|
+| legacy | 11-12/12 |
+| scripted + hint | 11/12 |
+| guided (blind, post exploration-layer fix) | 7.75/12 (n=4, stdev 0.96) |
+| template, blind dispatch (P4, 16 fixtures, Task 12) | 5.50/12 (n=4) |
+| **template, blind dispatch (P5, 18 fixtures, this run)** | **5.00/12 (n=4)** |
+
+**The blind template dial does not meet spec §7.3's acceptance criteria.**
+016/017 (the insert-definition kind itself) are rock-solid at 4/4 each
+— the new template kind's own machinery is not the problem. The gap is
+concentrated in the pre-existing 012 (old-12-equivalent) fixtures and is
+dominated by the **same two structural, unfixed causes documented under
+P4** (B2: failure text doesn't repeat the operator name; B3: the
+dispatcher's own `symbol` field sometimes names the wrong thing) — this
+sweep's per-fixture give-up reasons match that pattern exactly (e.g.
+002/GREET, 004/BARK, 011/COMPUTE-RESULT, 006's "suite still red" recur
+identically). Two further real, narrowly-scoped bugs were found and
+fixed this session (see above), consistent with spec §9's "cheap fix,
+one pass" allowance — but B2/B3 remain a design decision, not a patch,
+and are carried forward as the dial's dominant open limitation rather
+than chased further here.
+
+## Authoring + dispatch e2e (Task 15 Step 2)
+
+`tools/run-tdd-template.lisp` (new; copies `tools/run-tdd.lisp`, adding
+a `:dispatch-fn` — the dispatch system prompt paired with
+`make-judge-fn` — to the inner `template-fix-policy`, and loading the
+full `:cl-harness` system instead of just `template-policy` so all four
+template kinds register). Goal: `"Add and test a clamp function (clamp
+x lo hi) that returns x restricted to the inclusive range [lo, hi]."`
+against a fresh scratch project (`clh-demo`: a `defpackage` exporting
+`#:clamp` — undefined, matching the 016/017 pattern — plus one
+placeholder `defun` so `:insert-definition` has an anchor; an
+empty-of-definitions file fails closed by design, see Task 14).
+
+### A third instance of the same bug class, found and fixed
+
+The first live run gave up with the authoring dial's own misdiagnosis,
+`"your tests passed on the unfixed code (vacuous or already met)"` —
+false: the authored test file had actually failed to *compile* (an
+unrelated LLM formatting slip double-wrapped one assertion in an extra
+pair of parens). `authoring-policy.lisp`'s `%author-loaded` turned out
+to have its own independent implementation of the exact same gap fixed
+twice already in `template-policy.lisp`: it only checked
+`kernel-last-action-error`, never the real cl-mcp server's non-isError
+`"status":"error"` load-system response shape, so a genuine compile
+failure sailed through to `run-tests`, whose `SYSTEM-LOAD` sentinel
+doesn't name the authored test, and `%authored-tests-red-p` read
+"authored name absent from failures" as a false "tests already pass."
+Fixed in `aee5b6f` (mirrors `%load-status-error-message`), with a new
+regression test reproducing the exact non-isError shape.
+
+### Result
+
+After the fix, an end-to-end run (`MCP_PROJECT_ROOT=<clh-demo
+sandbox>`) reached **DONE / "clean verification green"**:
+
+1. Authoring read the SUT, wrote a RED-first `deftest` calling
+   `clamp` (correct `rove` `ok` syntax), verified it failed for the
+   right reason (`CLH-DEMO/SRC/MAIN:CLAMP is undefined`), and the
+   review oracle approved it.
+2. Control passed to the inner `template-fix-policy`; stub discovery
+   found nothing (no degenerate body — `clamp` doesn't exist at all),
+   so the diagnosis dispatcher ran and correctly chose
+   `{"template": "insert-definition", "symbol": "clamp", "form_type":
+   "defun", ...}`.
+3. `insert-template` anchored the new `(defun clamp (value min-val
+   max-val) (max min-val (min max-val value)))` after the placeholder
+   definition via `lisp-edit-form insert_after`, reloaded, and the
+   clean-image gate passed.
+
+One earlier attempt (with the fix already landed) gave up honestly
+with `"unresolved: suite still red"` for an unrelated reason: the
+author's assertion used `is` instead of `rove`'s `ok` (undefined
+function), so — after the *correct* clamp insertion — the residual
+failure's text named `IS`, not `CLAMP`, and B2 (the symbol-substring
+`resolved-p` heuristic documented above) misread the target as
+resolved. This is the SAME already-documented structural limitation,
+not a new defect: the mechanical integration (authoring → dispatch →
+insert-definition → clean gate) worked correctly both times; only the
+model's own test-authoring accuracy varied, exactly as it does for
+the dispatcher's diagnosis accuracy elsewhere in this document.

@@ -212,3 +212,13 @@ blind template dial（診断ディスパッチ有効・target 注入なし・sou
 - **full-replacement gates との関係**: 本設計は blind guided パリティの
   代替経路（blind template dial）を作る。ゲート判定の比較表に blind
   template を並記する。
+
+## 10. 実装完了（2026-07-18）
+
+P1〜P5 実装完了。18 fixture（000-017）× n=4 の blind 統合測定・
+authoring+dispatch e2e・見つかった実バグ2件の詳細は
+`docs/benchmarks/results-2026-07-17-template-vocabulary.md` を参照。
+§7.3 の受け入れ基準は未達（旧12平均 5.00/12 < 10/12）；insert-definition
+自体は 016/017 で 4/4 と安定しており、残差は resolved-p のシンボル部分
+一致ヒューリスティックと dispatcher の symbol 選択精度という構造的
+未解決課題（B2/B3、同 results doc に記録）に起因する。
