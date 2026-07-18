@@ -1,0 +1,8 @@
+{
+  "id": "016-new-function",
+  "description": "new-function: average is exported but never defined.",
+  "system": "new-function",
+  "test-system": "new-function/tests",
+  "issue": "The new-function/tests::average-of-list rove test fails because new-function:average is undefined-function. Add the missing definition.",
+  "fixture-dir": "fixture"
+}

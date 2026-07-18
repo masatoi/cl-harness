@@ -1,0 +1,8 @@
+{
+  "id": "017-new-method",
+  "description": "new-method: area has no method for rect.",
+  "system": "new-method",
+  "test-system": "new-method/tests",
+  "issue": "The new-method/tests::rect-area rove test fails with no-applicable-method: area has no method for rect. Add the missing defmethod using rect-w and rect-h.",
+  "fixture-dir": "fixture"
+}
