@@ -114,44 +114,89 @@ not found\"), stalling the patch loop. Dropping them removes the bait without
 hiding any required or routinely-used argument. The environment also strips
 the harness-owned ones from every call (+HARNESS-OWNED-ARGUMENTS+).")
 
+(defparameter +schema-type-abbreviations+
+  '(("string" . "str") ("integer" . "int") ("boolean" . "bool") ("number" . "num")
+    ("array" . "array") ("object" . "object"))
+  "How RENDER-TOOL-SCHEMAS writes a JSON-schema type.")
+
+(defun %word-start (word text)
+  "Index of the first occurrence of WORD in TEXT that begins a word, or NIL."
+  (loop for start = (search word text) then (search word text :start2 (1+ start))
+        while start
+        when (or (zerop start) (not (alpha-char-p (char text (1- start)))))
+          return start))
+
+(defun %property-unit (property)
+  "\"chars\" or \"lines\" when integer PROPERTY's description says it counts
+characters or lines (whichever it names first), else NIL. fs-read-file counts
+characters and lisp-read-file lines under the same offset/limit keys."
+  (let ((description (gethash "description" property)))
+    (when (and (equal "integer" (gethash "type" property)) (stringp description))
+      (let* ((text (string-downcase description))
+             (chars (%word-start "character" text))
+             (lines (%word-start "line" text)))
+        (cond ((and chars (or (null lines) (< chars lines))) "chars")
+              (lines "lines"))))))
+
+(defun %render-property (key property required-p)
+  "KEY as RENDER-TOOL-SCHEMAS lists it: * when REQUIRED-P, then its choices
+(a|b) or its type, an integer's unit, an array's item type ([str])."
+  (let* ((name (if required-p (concatenate 'string key "*") key))
+         (property (if (hash-table-p property) property (make-hash-table :test #'equal)))
+         (choices (coerce (or (gethash "enum" property) '()) 'list))
+         (type (gethash "type" property))
+         (items (gethash "items" property))
+         (item-type (and (hash-table-p items) (gethash "type" items))))
+    (flet ((abbreviation (type)
+             (or (cdr (assoc type +schema-type-abbreviations+ :test #'equal)) type)))
+      (cond ((and choices (every #'stringp choices))
+             (format nil "~A: ~{~A~^|~}" name choices))
+            ((and (equal type "array") (stringp item-type))
+             (format nil "~A: [~A]" name (abbreviation item-type)))
+            ((stringp type)
+             (format nil "~A: ~A~@[ ~A~]" name (abbreviation type) (%property-unit property)))
+            (t name)))))
+
 (defun render-tool-schemas (descriptors)
   "Render allowed tool DESCRIPTORS (tools/list hash-tables carrying
 'name' and an optional 'inputSchema') as a compact block listing each
-tool with its parameter keys — required ones marked with '*'. Injected
-into the decision view so the model uses the right argument names
+tool with its parameter keys — required ones marked with '*' — and each
+key's JSON type, its choices, and the unit an offset or limit counts in.
+Injected into the decision view so the model uses the right argument names
 (different cl-mcp tools use different keys, e.g. lisp-edit-form's
-file_path vs lisp-read-file's path) instead of guessing. Keys in
-+SCHEMA-NOISE-KEYS+ are omitted so a weak model is not tempted to fill
-them. Returns NIL when DESCRIPTORS is empty."
+file_path vs lisp-read-file's path), the right JSON types (true/false, not
+\"false\"; 40, not \"40\") and the right unit (fs-read-file counts characters,
+lisp-read-file lines) instead of guessing. Keys in +SCHEMA-NOISE-KEYS+ are
+omitted so a weak model is not tempted to fill them. Returns NIL when
+DESCRIPTORS is empty."
   (when descriptors
     (with-output-to-string (stream)
       (write-string
-       "TOOLS (allowed actions — use these exact argument keys; * = required):"
+       "TOOLS (allowed actions — use these exact argument keys and JSON types; * = required, a|b = one of):"
        stream)
       (dolist (descriptor descriptors)
         (let* ((name (gethash "name" descriptor))
                (schema (gethash "inputSchema" descriptor))
                (properties
-                (and (hash-table-p schema) (gethash "properties" schema)))
+                 (and (hash-table-p schema) (gethash "properties" schema)))
                (required
-                (and (hash-table-p schema)
-                     (coerce (gethash "required" schema) 'list)))
+                 (and (hash-table-p schema)
+                      (coerce (gethash "required" schema) 'list)))
                (keys
-                (when (hash-table-p properties)
-                  (let ((acc 'nil))
-                    (maphash
-                     (lambda (key value)
-                       (declare (ignore value))
-                       (unless (member key +schema-noise-keys+ :test #'equal)
-                         (push key acc)))
-                     properties)
-                    (sort acc #'string<)))))
+                 (when (hash-table-p properties)
+                   (let ((acc 'nil))
+                     (maphash
+                      (lambda (key value)
+                        (declare (ignore value))
+                        (unless (member key +schema-noise-keys+ :test #'equal)
+                          (push key acc)))
+                      properties)
+                     (sort acc #'string<)))))
           (format stream "~%- ~A(~{~A~^, ~})" name
                   (mapcar
                    (lambda (key)
-                     (if (member key required :test #'equal)
-                         (concatenate 'string key "*")
-                         key))
+                     (%render-property key (gethash key properties)
+                                       (member key required :test #'equal)))
                    keys)))))))
 
 (defun %take (n list)

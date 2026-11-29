@@ -286,6 +286,51 @@
     (ok (not (search "readtable" out)))
     (ok (not (search "dry_run" out)))))
 
+(deftest render-tool-schemas-shows-types-units-and-choices
+  ;; Phase 2 pilot (2026-11-29): the view listed fs-read-file(limit, offset,
+  ;; path*) and lisp-read-file(..., limit, ..., offset, ...) alike, though
+  ;; cl-mcp's schema says fs-read-file counts characters and lisp-read-file
+  ;; lines. Guided read .lisp files 60-200 characters at a time, counting in
+  ;; lines (233 of its 342 fs-read-file calls asked for under 2000
+  ;; characters), and wrote integers as strings ("offset": "440").
+  (let* ((fs (%hash "name" "fs-read-file" "inputSchema"
+                    (%hash "properties"
+                           (%hash "path" (%hash "type" "string")
+                                  "offset" (%hash "type" "integer"
+                                                  "description" "0-based character offset to start reading")
+                                  "limit" (%hash "type" "integer"
+                                                 "description" "Maximum characters to return"))
+                           "required" (vector "path"))))
+         (lisp (%hash "name" "lisp-read-file" "inputSchema"
+                      (%hash "properties"
+                             (%hash "collapsed" (%hash "type" "boolean")
+                                    "offset" (%hash "type" "integer"
+                                                    "description" "0-based line offset; used when collapsed=false")
+                                    "limit" (%hash "type" "integer"
+                                                   "description" "Maximum lines to return; defaults to 500"))
+                             "required" (vector))))
+         (edit (%hash "name" "lisp-edit-form" "inputSchema"
+                      (%hash "properties"
+                             (%hash "operation" (%hash "type" "string"
+                                                       "enum" (list "replace" "insert_before"
+                                                                    "insert_after" "delete")))
+                             "required" (vector "operation"))))
+         (grep (%hash "name" "clgrep-search" "inputSchema"
+                      (%hash "properties"
+                             (%hash "form_types" (%hash "type" "array"
+                                                        "items" (%hash "type" "string"))
+                                    "timeout_seconds" (%hash "type" "number"
+                                                             "description" "Stop after this many seconds")
+                                    "pattern" (%hash "type" "string"
+                                                     "description" "matched per line")))))
+         (out (render-tool-schemas (list fs lisp edit grep))))
+    (ok (search "fs-read-file(limit: int chars, offset: int chars, path*: str)" out))
+    (ok (search "lisp-read-file(collapsed: bool, limit: int lines, offset: int lines)" out))
+    (ok (search "operation*: replace|insert_before|insert_after|delete" out))
+    (ok (search "form_types: [str]" out))
+    (ok (search "pattern: str, timeout_seconds: num)" out)
+        "only an integer that counts characters or lines carries a unit")))
+
 (deftest failure-view-shows-current-patch-content
   ;; The agent must see the source it just wrote (the latest successful
   ;; patch's content), not only that a form was patched — otherwise it
