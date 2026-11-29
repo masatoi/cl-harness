@@ -54,3 +54,23 @@
 
 (deftest consult-without-log-records-nothing
   (ok (verdict-pass-p (consult (make-instance 'yes-oracle) 1))))
+
+(defclass evidence-oracle (oracle) ())
+
+(defmethod oracle-name ((oracle evidence-oracle)) :evidence)
+
+(defmethod evaluate ((oracle evidence-oracle) subject)
+  (declare (ignore subject))
+  (make-verdict :oracle :evidence :pass-p nil :reason "seed 42 failed"
+                :evidence (alexandria:plist-hash-table (list "seed" "42") :test #'equal)))
+
+(deftest consult-records-verdict-evidence
+  ;; Evidence (seeds, digests, counterexamples) must survive into the log,
+  ;; the mission's only persisted truth.
+  (with-log-path (path)
+    (let ((log (open-event-log path)))
+      (consult (make-instance 'evidence-oracle) nil :event-log log)
+      (consult (make-instance 'yes-oracle) nil :event-log log)
+      (destructuring-bind (with without) (read-events path)
+        (ok (equal "42" (gethash "seed" (gethash "evidence" (event-payload with)))))
+        (ng (nth-value 1 (gethash "evidence" (event-payload without))))))))

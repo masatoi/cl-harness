@@ -60,6 +60,7 @@
                "cl-harness/tests/review-test"
                "cl-harness/tests/scaffold-test"
                "cl-harness/tests/agent/action-test"
+               "cl-harness/tests/agent/all-of-oracle-test"
                "cl-harness/tests/agent/action-space-test"
                "cl-harness/tests/agent/authoring-policy-test"
                "cl-harness/tests/agent/change-ledger-test"
