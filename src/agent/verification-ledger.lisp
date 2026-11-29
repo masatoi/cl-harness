@@ -143,27 +143,51 @@ keys off the record's seq."
 crashed: No test found for ...\")."
   (and (stringp reason) (search "No test found for" reason) t))
 
+(defparameter +no-signal-verdicts+
+  '("unresolved" "result-unknown" "no-tests-ran" "all-skipped" "pass-incomplete")
+  "run-tests verdicts (cl-mcp ≥ 3.3) under which the run says nothing about
+the code: a resolution failure, an uncounted fallback run, nothing run, only
+skips, or a pass with tests left unrun. None may resolve a failure or count
+as green.")
+
+(defun %first-failure-reason (result)
+  "The first failed_tests entry's reason in RESULT, or NIL."
+  (let ((entries (and (hash-table-p result) (gethash "failed_tests" result))))
+    (when (and (consp entries) (hash-table-p (first entries)))
+      (%failure-reason (first entries)))))
+
 (defun %invocation-error-text (result passed failed)
-  "Reason string when a run-tests RESULT carries no verification
-signal — the CALL was wrong, not the code — else NIL. Two shapes
-(blind-guided trace, 2026-07-12): naming the MAIN system instead of
-the test system runs 0 tests, and folding failed=0 as green RESOLVED
-every active failure; a mis-scoped test name makes every failed_tests
-entry a \"No test found for ...\" crash, and folding it as red sent a
-model that had already landed the correct fix chasing a phantom."
-  (cond
-    ((and (eql passed 0) (eql failed 0))
-     "run-tests ran 0 tests (wrong system? name the TEST system)")
-    ((and failed (plusp failed))
-     (let ((entries (when (hash-table-p result)
-                      (gethash "failed_tests" result))))
-       (when (and (consp entries)
-                  (every (lambda (entry)
-                           (and (hash-table-p entry)
-                                (%not-found-reason-p
-                                 (%failure-reason entry))))
-                         entries))
-         (%failure-reason (first entries)))))))
+  "Reason string when a run-tests RESULT carries no verification signal —
+the CALL was wrong, not the code — else NIL.
+
+cl-mcp ≥ 3.3 says so itself through \"verdict\": unresolved (a test name
+that does not resolve; reported as a TEST-RESOLUTION entry with failed=1),
+result-unknown (the ASDF fallback, e.g. the MAIN system named instead of
+the test system), no-tests-ran, all-skipped and pass-incomplete. Older
+cl-mcp has no verdict, so two shapes are recognised from the counts
+(blind-guided trace, 2026-07-12): 0/0 — folding failed=0 as green RESOLVED
+every active failure — and every failed_tests entry a \"No test found for\"
+crash — folding it as red sent a model that had already landed the correct
+fix chasing a phantom. The verdict check comes first: on cl-mcp 3.3 the
+July text no longer appears and a mis-scoped call read as a real red
+(2026-11-29 compat golden E2)."
+  (let ((verdict (and (hash-table-p result) (gethash "verdict" result))))
+    (cond
+      ((member verdict +no-signal-verdicts+ :test #'equal)
+       (format nil "run-tests verdict ~A — the call carried no verification signal~@[: ~A~]"
+               verdict (%first-failure-reason result)))
+      ((and (eql passed 0) (eql failed 0))
+       "run-tests ran 0 tests (wrong system? name the TEST system)")
+      ((and failed (plusp failed))
+       (let ((entries (when (hash-table-p result)
+                        (gethash "failed_tests" result))))
+         (when (and (consp entries)
+                    (every (lambda (entry)
+                             (and (hash-table-p entry)
+                                  (%not-found-reason-p
+                                   (%failure-reason entry))))
+                           entries))
+           (%failure-reason (first entries))))))))
 
 (defun %record-test-run (ledger interaction)
   (let* ((result (interaction-result interaction))
