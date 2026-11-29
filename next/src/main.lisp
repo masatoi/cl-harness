@@ -232,6 +232,8 @@
                 #:default-fix-agenda
                 #:+guided-system-prompt+
                 #:+self-directed-system-prompt+)
+  (:import-from #:cl-harness-next/src/mission-run
+                #:run-mission-spec)
   (:import-from #:cl-harness-next/src/adaptive-policy
                 #:adaptive-policy
                 #:policy-levels
@@ -408,6 +410,7 @@
    #:make-openai-provider
    #:make-profiled-provider
    #:find-model-profile
+   #:run-mission-spec
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-subgoal

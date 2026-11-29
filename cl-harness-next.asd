@@ -36,6 +36,7 @@ The adopted agent core graduated to the mainline cl-harness system
                "cl-harness-next/tests/main-test"
                "cl-harness-next/tests/policy-pack-test"
                "cl-harness-next/tests/llm-policies-test"
+               "cl-harness-next/tests/mission-run-test"
                "cl-harness-next/tests/adaptive-policy-test"
                "cl-harness-next/tests/bench-test"
                "cl-harness-next/tests/miner-test"

@@ -56,7 +56,7 @@ JSON ファイル。例:
 | `project` | ○ | プロジェクトのディレクトリ(絶対パス) | — |
 | `system` / `test_system` | ○ | ASDF のシステム名 | — |
 | `acceptance.tests` | | 緑になるべきテスト(`pkg::name`)。clean image での全テストに加えて、このテストを名指しで確認する | なし(全テストの緑だけ) |
-| `acceptance.contracts` | | cl-spec の契約受入。bench の `task.json` の `contracts` と同じ形(Phase 1.5) | なし |
+| `acceptance.contracts` | | cl-spec の契約受入(Phase 1.5): `spec_system`(必須)、`functions` / `properties`(どちらかは必須)、`seed`、`trials` | なし |
 | `scope` | | 編集してよいパス(project からの相対 glob、`*` は 1 段、`**` は何段でも)。これ以外への patch ツールは action-space で拒否する | 全体(`protected` を除く) |
 | `protected` | | 編集してはいけないディレクトリ(既存の protected-paths) | `["tests/"]` |
 | `keep_api` | | 公開 API を保つパッケージ。最終ゲートで、export された記号とその lambda list を mission 開始時と比べる | なし |

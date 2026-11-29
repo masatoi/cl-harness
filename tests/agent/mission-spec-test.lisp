@@ -28,7 +28,8 @@
     \"project\": \"/home/me/src/my-app\",
     \"system\": \"my-app\", \"test_system\": \"my-app/tests\",
     \"acceptance\": {\"tests\": [\"my-app/tests/cache-test::evicts-the-oldest-entry\"],
-                     \"contracts\": {\"spec_system\": \"my-app/specs\"}},
+                     \"contracts\": {\"spec_system\": \"my-app/specs\",
+                                     \"functions\": [\"my-app:evict\"], \"seed\": \"7\"}},
     \"scope\": [\"src/cache.lisp\", \"src/lru/**\"],
     \"protected\": [\"tests/\", \"specs/\"],
     \"keep_api\": [\"my-app\"],
@@ -85,6 +86,10 @@
   (ok (search "acceptance.tests"
               (%error-message (%minimal "\"acceptance\": {\"tests\": [\"no-package\"]}"))))
   (ok (search "scope" (%error-message (%minimal "\"scope\": [\"../outside\"]"))))
+  (ok (search "spec_system"
+              (%error-message (%minimal "\"acceptance\": {\"contracts\": {\"functions\": [\"a:b\"]}}"))))
+  (ok (search "no functions or properties"
+              (%error-message (%minimal "\"acceptance\": {\"contracts\": {\"spec_system\": \"s\"}}"))))
   (ok (search "budget.actions" (%error-message (%minimal "\"budget\": {\"actions\": 0}"))))
   (ok (search "budget" (%error-message (%minimal "\"budget\": {\"turns\": 3}")))))
 

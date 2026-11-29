@@ -64,6 +64,13 @@ contracts object as written (the bench task.json shape), or NIL."
 (alexandria:define-constant +budget-keys+ '("actions" "minutes")
   :test #'equal)
 
+(alexandria:define-constant +contracts-keys+
+    '("spec_system" "functions" "properties" "seed" "trials")
+  :test #'equal
+  :documentation "acceptance.contracts: the cl-spec system that registers the
+contracts, the function specs and properties that must verify, and the seed and
+trial budget (Phase 1.5's contract acceptance).")
+
 (defun %spec-error (control &rest arguments)
   (error 'mission-spec-error :message (apply #'format nil control arguments)))
 
@@ -150,7 +157,15 @@ starting with a letter or digit" id))
                            (unless (search "::" name)
                              (%spec-error "acceptance.tests: ~S is not package::test-name"
                                           name))))
-     :contracts (and acceptance (gethash "contracts" acceptance))
+     :contracts (let ((contracts (and acceptance (%object acceptance "contracts"))))
+                  (when contracts
+                    (%check-keys contracts +contracts-keys+ "acceptance.contracts")
+                    (%required-string contracts "spec_system")
+                    (%string-list contracts "functions" "acceptance.contracts.functions")
+                    (%string-list contracts "properties" "acceptance.contracts.properties")
+                    (unless (or (gethash "functions" contracts) (gethash "properties" contracts))
+                      (%spec-error "acceptance.contracts names no functions or properties")))
+                  contracts)
      :scope (let ((globs (%string-list table "scope" "scope")))
               (dolist (glob globs globs)
                 (%check-relative glob "scope")))

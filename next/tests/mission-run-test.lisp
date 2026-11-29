@@ -1,0 +1,132 @@
+(defpackage #:cl-harness-next/tests/mission-run-test
+  (:use #:cl #:rove)
+  (:import-from #:cl-harness/src/agent/json
+                #:parse-json)
+  (:import-from #:cl-harness/src/agent/mission-spec
+                #:parse-mission-spec)
+  (:import-from #:cl-harness/src/agent/mcp-client
+                #:mcp-transport
+                #:transport-send-request
+                #:make-mcp-client)
+  (:import-from #:cl-harness/src/agent/environment
+                #:make-cl-mcp-environment)
+  (:import-from #:cl-harness-next/src/mission-run
+                #:run-mission-spec
+                #:prepare-mission-worktree
+                #:commit-mission-worktree
+                #:mission-acceptance-fn))
+
+(in-package #:cl-harness-next/tests/mission-run-test)
+
+(defun %git (directory &rest arguments)
+  (uiop:run-program (list* "git" "-C" (uiop:native-namestring directory) arguments)
+                    :output '(:string :stripped t) :error-output :string))
+
+(defmacro with-project ((project state) &body body)
+  "A fresh git repository PROJECT with one committed file, and a fresh STATE
+directory for missions; both removed afterwards."
+  `(let* ((base (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "clh-mission-~D/" (random 1000000))
+                                  (uiop:temporary-directory))))
+          (,project (merge-pathnames "project/" base))
+          (,state (merge-pathnames "state/" base)))
+     (declare (ignorable ,state))
+     (unwind-protect
+          (progn
+            (ensure-directories-exist (merge-pathnames "src/" ,project))
+            (with-open-file (out (merge-pathnames "src/a.lisp" ,project) :direction :output)
+              (write-line "(defun a () 1)" out))
+            (%git ,project "init" "-q")
+            (%git ,project "config" "user.email" "test@example.com")
+            (%git ,project "config" "user.name" "Test")
+            (%git ,project "add" "-A")
+            (%git ,project "commit" "-q" "-m" "start")
+            ,@body)
+       (ignore-errors (%git ,project "worktree" "prune"))
+       (uiop:delete-directory-tree base :validate t :if-does-not-exist :ignore))))
+
+(defun %spec (project &rest more)
+  (parse-mission-spec
+   (parse-json (format nil "{\"id\": \"fix-a\", \"goal\": \"Make A return 2.\\nMore.\", ~
+                            \"project\": \"~A\", \"system\": \"s\", \"test_system\": \"s/tests\"~{, ~A~}}"
+                       (uiop:native-namestring project) more))))
+
+(deftest a-mission-gets-its-own-worktree-and-branch
+  (with-project (project state)
+    (multiple-value-bind (worktree mission-dir branch)
+        (prepare-mission-worktree (%spec project) :state-root state :stamp "20261130-000000")
+      (ok (equal "cl-harness/fix-a-20261130-000000" branch))
+      (ok (uiop:subpathp worktree mission-dir))
+      (ok (probe-file (merge-pathnames "src/a.lisp" worktree)))
+      (ok (search branch (%git project "branch" "--list" "cl-harness/*")))
+      ;; a change in the worktree is committed on the branch only
+      (with-open-file (out (merge-pathnames "src/a.lisp" worktree) :direction :output
+                                                                   :if-exists :supersede)
+        (write-line "(defun a () 2)" out))
+      (let ((commit (commit-mission-worktree worktree "cl-harness: fix-a [done]")))
+        (ok (stringp commit))
+        (ok (equal "cl-harness: fix-a [done]" (%git project "log" "-1" "--format=%s" branch)))
+        (ok (equal "start" (%git project "log" "-1" "--format=%s")) "the project's HEAD is untouched")
+        (ok (equal "(defun a () 1)" (string-trim '(#\Newline) (uiop:read-file-string
+                                                             (merge-pathnames "src/a.lisp" project))))))
+      ;; nothing changed, nothing committed
+      (ok (null (commit-mission-worktree worktree "again"))))))
+
+(deftest a-project-that-is-not-a-git-repository-is-refused
+  (let ((directory (uiop:ensure-directory-pathname
+                    (merge-pathnames (format nil "clh-not-git-~D/" (random 1000000))
+                                     (uiop:temporary-directory)))))
+    (ensure-directories-exist directory)
+    (unwind-protect
+         (ok (handler-case (progn (prepare-mission-worktree (%spec directory)) nil)
+               (error (condition) (search "not a git repository" (princ-to-string condition)))))
+      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+(deftest acceptance-joins-contracts-and-the-public-api
+  (with-project (project state)
+    (ok (null (mission-acceptance-fn (%spec project))))
+    (multiple-value-bind (fn api-oracle) (mission-acceptance-fn (%spec project "\"keep_api\": [\"S\"]"))
+      (ok api-oracle)
+      (ok (null (funcall fn :incremental)))
+      (ok (equal (list api-oracle) (funcall fn :clean))))))
+
+(defclass red-transport (mcp-transport)
+  ()
+  (:documentation "A cl-mcp whose tests always fail one test."))
+
+(defmethod transport-send-request ((transport red-transport) body)
+  (let* ((parsed (yason:parse body))
+         (id (gethash "id" parsed))
+         (method (gethash "method" parsed)))
+    (cond ((null id) "")
+          ((equal method "initialize")
+           (format nil "{\"jsonrpc\":\"2.0\",\"id\":~A,\"result\":{}}" id))
+          ((equal method "tools/list")
+           (format nil "{\"jsonrpc\":\"2.0\",\"id\":~A,\"result\":{\"tools\":[~
+{\"name\":\"run-tests\"},{\"name\":\"load-system\"},{\"name\":\"pool-kill-worker\"}]}}" id))
+          (t
+           (format nil "{\"jsonrpc\":\"2.0\",\"id\":~A,\"result\":{\"passed\":2,\"failed\":1,~
+\"failed_tests\":[{\"test_name\":\"A-IS-TWO\",\"reason\":\"got 1\"}]}}" id)))))
+
+(deftest a-mission-that-gives-up-still-reports-and-hands-off
+  (with-project (project state)
+    (let ((replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                         "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"stuck\"}"))
+          (output (make-string-output-stream)))
+      (multiple-value-bind (status report-path branch)
+          (run-mission-spec (%spec project) :state-root state :stream output
+                            :step-fn (lambda (prompt) (declare (ignore prompt)) (pop replies))
+                            :environment-factory
+                            (lambda (root log)
+                              (make-cl-mcp-environment
+                               :client (make-mcp-client (make-instance 'red-transport))
+                               :condition :runtime-native :event-log log :project-root root)))
+        (ok (eq :failed status))
+        (ok (search "cl-harness/fix-a-" branch))
+        (let ((report (uiop:read-file-string report-path)))
+          (ok (eql 0 (search "# Mission fix-a: failed" report)))
+          (ok (search "the clean gate (kill the worker" report))
+          (ok (search "- A-IS-TWO: got 1" report))
+          (ok (search (format nil "- branch: ~A" branch) report)))
+        (ok (probe-file (merge-pathnames "report.json" (uiop:pathname-directory-pathname report-path))))
+        (ok (search "# Mission fix-a: failed" (get-output-stream-string output)))))))
