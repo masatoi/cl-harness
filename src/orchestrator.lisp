@@ -64,7 +64,6 @@
                 #:develop-state-develop-spec
                 #:develop-state-set-develop-spec
                 #:develop-state-review-policy
-                #:+supported-review-policies+
                 #:develop-state-test-revision-policy
                 #:develop-state-review-replan-count
                 #:develop-state-test-revision-count
@@ -293,18 +292,20 @@ index context. Returns NIL form when SOURCE is whitespace-only."
   (let ((*read-eval* nil)
         (*read-suppress* nil))
     (with-input-from-string (in source)
-      (let* ((first
-              (handler-case (read in nil :eof)
-                (error (c)
-                  (error 'planner-error
-                         :message (format nil "test_source parse error: ~A" c)
-                         :raw source))))
-             (second
-              (handler-case (read in nil :eof)
-                (error (c)
-                  (error 'planner-error
-                         :message (format nil "test_source parse error: ~A" c)
-                         :raw source)))))
+      ;; LET evaluates its init forms left to right, so FIRST is still
+      ;; read before SECOND.
+      (let ((first
+             (handler-case (read in nil :eof)
+               (error (c)
+                 (error 'planner-error
+                        :message (format nil "test_source parse error: ~A" c)
+                        :raw source))))
+            (second
+             (handler-case (read in nil :eof)
+               (error (c)
+                 (error 'planner-error
+                        :message (format nil "test_source parse error: ~A" c)
+                        :raw source)))))
         (values (and (not (eq first :eof)) first)
                 (not (eq second :eof)))))))
 
@@ -888,9 +889,9 @@ with code as fresh) would re-introduce the wasted explore phase,
 not break correctness; false positives (treating fresh as not
 fresh) keep the planner's choice and burn explore budget — also
 not a correctness issue. The heuristic only changes performance."
-  (let* ((src-dir (merge-pathnames
-                   "src/"
-                   (uiop:ensure-directory-pathname project-root))))
+  (let ((src-dir (merge-pathnames
+                  "src/"
+                  (uiop:ensure-directory-pathname project-root))))
     (when (uiop:directory-exists-p src-dir)
       (let ((files (directory (merge-pathnames "*.lisp" src-dir))))
         (if (null files)
