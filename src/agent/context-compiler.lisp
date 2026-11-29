@@ -99,12 +99,19 @@ current-source echo within the view's token budget for large forms.")
   (ceiling (length string) 4))
 
 (defparameter +schema-noise-keys+
-  '("readtable" "dry_run" "normalize_blank_lines")
+  '("readtable" "dry_run" "normalize_blank_lines"
+    ;; cl-mcp 3.3 (2026-11): agent_id routes a call to another REPL worker
+    ;; and was on every schema — a weak model invented one on 39% of its
+    ;; guided calls; the rest are expert or safety knobs (edit guards,
+    ;; multi-patch mode, unparseable overwrites, relaxed dependency warnings).
+    "agent_id" "guard" "guard_token" "patches" "allow_unparseable_overwrite"
+    "dependency_warnings")
   "Optional tool-schema keys omitted from RENDER-TOOL-SCHEMAS: niche knobs a
 weak model fills with a hallucinated value — notably readtable, which it sets
 to :common-lisp / :cl / :standard etc. and cl-mcp then rejects (\"Readtable :X
 not found\"), stalling the patch loop. Dropping them removes the bait without
-hiding any required or routinely-used argument.")
+hiding any required or routinely-used argument. The environment also strips
+the harness-owned ones from every call (+HARNESS-OWNED-ARGUMENTS+).")
 
 (defun render-tool-schemas (descriptors)
   "Render allowed tool DESCRIPTORS (tools/list hash-tables carrying

@@ -239,7 +239,22 @@ after checking the tool name — the oracle must call tools in this order."))
            (unreviewed (set-difference allowed +reviewed-runtime-native-tools+ :test #'equal)))
       (ok (null unreviewed) (format nil "unreviewed tools admitted: ~{~A~^, ~}" unreviewed))))
   (testing (format nil "[~A] E13 a disabled cl-spec group is refused with a readable error" label)
-    (ok (stringp (%error-message provider "spec-tools-disabled")))))
+    (ok (stringp (%error-message provider "spec-tools-disabled"))))
+  (testing (format nil "[~A] E14 the agent's view advertises no harness-owned or noise key"
+                   label)
+    ;; cl-mcp 3.3 added agent_id (routes a call to another REPL worker) to
+    ;; every schema, plus guard/guard_token, patches, allow_unparseable_overwrite
+    ;; and dependency_warnings; a weak model fills what it is shown (July:
+    ;; readtable; November: agent_id on 39% of guided calls).
+    (let* ((tools (coerce (gethash "tools" (%result provider "tools-list")) 'list))
+           (names (mapcar (lambda (d) (gethash "name" d)) tools))
+           (allowed (allowed-tools (make-action-space :runtime-native :available-tools names)))
+           (view (render-tool-schemas
+                  (remove-if-not (lambda (d) (member (gethash "name" d) allowed :test #'equal))
+                                 tools))))
+      (dolist (key '("agent_id" "guard_token" "allow_unparseable_overwrite"
+                     "dependency_warnings" "readtable"))
+        (ng (search key view) (format nil "~A is not rendered" key))))))
 
 ;;; --- spec suite ---------------------------------------------------------------------
 

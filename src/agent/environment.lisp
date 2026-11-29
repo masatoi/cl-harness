@@ -94,6 +94,30 @@ mission, e.g. its contract (spec) files."))
 (defun %tool-descriptor-name (descriptor)
   (gethash "name" descriptor))
 
+(alexandria:define-constant +harness-owned-arguments+
+    '("agent_id" "allow_unparseable_overwrite" "dependency_warnings")
+  :test #'equal
+  :documentation
+  "Tool arguments only the harness may set; PERFORM-ACTION drops them from
+every call. agent_id routes a call to another REPL worker (cl-mcp 3.3 put it
+on every tool and a weak model invented one on 39% of its guided calls),
+allow_unparseable_overwrite bypasses the guard on broken Lisp files, and
+dependency_warnings relaxes load strictness.")
+
+(defun %strip-harness-owned (arguments)
+  "(values ARGUMENTS-WITHOUT-HARNESS-OWNED-KEYS DROPPED-KEY-NAMES). ARGUMENTS
+is returned unchanged (EQ) when nothing is dropped."
+  (let ((dropped (remove-if-not (lambda (key) (nth-value 1 (gethash key arguments)))
+                                +harness-owned-arguments+)))
+    (if dropped
+        (let ((copy (make-hash-table :test #'equal)))
+          (maphash (lambda (key value)
+                     (unless (member key dropped :test #'equal)
+                       (setf (gethash key copy) value)))
+                   arguments)
+          (values copy dropped))
+        (values arguments nil))))
+
 (defun %spawn-command (command tool-groups)
   "COMMAND with cl-mcp's opt-in TOOL-GROUPS enabled through the environment
 the server (and its pool workers) inherit."
@@ -182,11 +206,16 @@ dispatch."
         (error 'action-not-allowed
                :tool tool-name
                :mode (action-space-mode space)
-               :reason (format nil "~A is under a protected path (~A): the files \
+               :reason (format nil "~A is under a protected path (~A): the files ~
 this mission is judged by are frozen" (car protected) (cdr protected))))))
-  (%emit env :action (alexandria:plist-hash-table
-                      (list "tool" tool-name "arguments" arguments)
-                      :test #'equal))
+  (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
+    (setf arguments stripped)
+    (%emit env :action (let ((payload (alexandria:plist-hash-table
+                                       (list "tool" tool-name "arguments" arguments)
+                                       :test #'equal)))
+                         (when dropped
+                           (setf (gethash "dropped_arguments" payload) dropped))
+                         payload)))
   (handler-case
       (let ((result (call-tool (environment-client env)
                                tool-name arguments)))

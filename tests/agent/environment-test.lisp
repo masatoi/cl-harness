@@ -143,6 +143,29 @@ splices the scripted fragment for the request's method."))
     (ok (equal '("env" "MCP_ENABLE_TOOL_GROUPS=cl-spec" "ros" "run") with))
     (ok (equal '("ros" "run") without))))
 
+(deftest harness-owned-arguments-are-stripped-before-dispatch
+  ;; cl-mcp 3.3 put agent_id (route the call to another REPL worker) on every
+  ;; tool; a weak model invented one on 39% of its calls (2026-11-29 S2
+  ;; sweep). Routing, unparseable overwrites and relaxed dependency warnings
+  ;; belong to the harness, never to the agent.
+  (with-log-path (path)
+    (let* ((log (open-event-log path))
+           (transport (make-instance 'scripted-transport :script *base-script*))
+           (env (make-cl-mcp-environment :client (make-mcp-client transport)
+                                         :event-log log)))
+      (perform-action env "lisp-edit-form"
+                      (alexandria:plist-hash-table
+                       (list "file_path" "src/a.lisp" "agent_id" "main"
+                             "allow_unparseable_overwrite" t)
+                       :test #'equal))
+      (let* ((events (read-events path))
+             (action (event-payload (first events)))
+             (arguments (gethash "arguments" action)))
+        (ok (equal "src/a.lisp" (gethash "file_path" arguments)))
+        (ng (nth-value 1 (gethash "agent_id" arguments)))
+        (ng (nth-value 1 (gethash "allow_unparseable_overwrite" arguments)))
+        (ok (member "agent_id" (gethash "dropped_arguments" action) :test #'equal))))))
+
 (deftest mcp-error-is-recorded-then-resignaled
   (with-log-path (path)
     (let* ((log (open-event-log path))
