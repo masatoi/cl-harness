@@ -72,7 +72,6 @@
                 #:last-spec-call-error
                 #:contract-result-name
                 #:contract-result-kind
-                #:contract-result-status
                 #:contract-result-seed
                 #:contract-result-verified
                 #:contract-result-counterexample
