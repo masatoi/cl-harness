@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":29,"result":{"content":[{"type":"text","text":"3 entries in $ROOT/\n[dir]  src\n[dir]  tests\n[file] smoke.asd\n"}],"entries":[{"name":"src","type":"directory"},{"name":"tests","type":"directory"},{"name":"smoke.asd","type":"file"}],"path":"$ROOT/","show_hidden":null}}

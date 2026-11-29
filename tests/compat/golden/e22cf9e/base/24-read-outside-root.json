@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":24,"error":{"code":-32603,"message":"Internal error during fs-read-file: Read not permitted for path /etc/hostname"}}

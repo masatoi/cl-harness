@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":17,"result":{"system":"smoke","status":"loaded","duration_ms":51,"forced":true,"clear_fasls":true,"warnings":0,"fasls_deleted":1,"fasls_cleared_from":"smoke","content":[{"type":"text","text":"System smoke loaded successfully in 51ms\nclear_fasls: deleted 1 cached FASL; every file this load reached without a FASL was compiled from source"}]}}

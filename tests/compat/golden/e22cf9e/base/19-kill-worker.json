@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":19,"result":{"content":[{"type":"text","text":"Worker killed and replaced. Worker 2 was stopped by pool-kill-worker. This session's Lisp state (loaded systems, defined functions, package state) was lost with it. The session is now using another worker. Run load-system again to restore your environment."}],"killed":true,"reset":true}}

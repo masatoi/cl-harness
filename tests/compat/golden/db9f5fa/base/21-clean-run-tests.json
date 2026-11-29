@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":21,"result":{"content":[{"type":"text","text":"✓ PASS\nPassed: 1, Failed: 0\nDuration: 29ms\n"}],"passed":1,"failed":0,"pending":0,"framework":"rove","duration_ms":29,"failed_tests":[]}}

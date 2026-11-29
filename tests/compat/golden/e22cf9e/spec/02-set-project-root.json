@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Project root set to $ROOT/"}],"info":{"project_root":"$ROOT/","cwd":"$CL_HARNESS/","previous_root":"$ROOT/","status":"Project root set to $ROOT/"}}}

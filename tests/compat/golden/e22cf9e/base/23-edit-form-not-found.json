@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":23,"error":{"code":-32603,"message":"Form defun no-such-fn not found in src/add.lisp. Its defun forms are: (defun add)."}}
