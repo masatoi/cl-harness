@@ -19,6 +19,7 @@
                 #:make-stdio-mcp-client
                 #:stdio-mcp-error
                 #:stdio-request-stream
+                #:pinned-stdio-command
                 #:%route-response-line))
 
 (in-package #:cl-harness/tests/agent/mcp-stdio-test)
@@ -102,6 +103,23 @@ subprocess."
 
 (deftest stdio-error-prints-without-initargs
   (ok (stringp (princ-to-string (make-condition 'stdio-mcp-error)))))
+
+(deftest pinned-stdio-command-pins-every-directory-through-the-environment
+  ;; The pin must travel in the environment: cl-mcp's pool workers inherit
+  ;; the server's environment but not its ASDF state (measured 2026-11-29).
+  (let ((one (pinned-stdio-command "/opt/cl-mcp"))
+        (two (pinned-stdio-command '("/opt/cl-mcp/" "/opt/cl-spec"))))
+    (ok (equal "env" (first one)))
+    (ok (equal "CL_SOURCE_REGISTRY=(:source-registry (:directory \"/opt/cl-mcp/\") :inherit-configuration)"
+               (second one)))
+    (ok (equal cl-harness/src/agent/mcp-stdio:*default-stdio-command* (cddr one)))
+    (ok (equal (concatenate 'string
+                            "CL_SOURCE_REGISTRY=(:source-registry"
+                            " (:directory \"/opt/cl-mcp/\") (:directory \"/opt/cl-spec/\")"
+                            " :inherit-configuration)")
+               (second two)))
+    (ok (equal '("echo" "x")
+               (cddr (pinned-stdio-command "/opt/cl-mcp" :base '("echo" "x")))))))
 
 (deftest stdio-integration-against-real-cl-mcp
   (if (equal "1" (uiop:getenv "CL_HARNESS_INTEGRATION"))

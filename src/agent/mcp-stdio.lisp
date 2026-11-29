@@ -31,6 +31,7 @@
            #:stdio-mcp-error
            #:stdio-mcp-error-message
            #:*default-stdio-command*
+           #:pinned-stdio-command
            ;; Internal but public for tests:
            #:stdio-request-stream
            #:%route-response-line))
@@ -43,6 +44,29 @@
   "Default argv list for spawning cl-mcp in stdio mode via Roswell.
 Override with :COMMAND on MAKE-STDIO-MCP-TRANSPORT when cl-mcp is
 installed differently or a prebuilt binary is on $PATH.")
+
+(defun pinned-stdio-command (directories &key (base *default-stdio-command*))
+  "Argv that runs BASE with the source trees in DIRECTORIES (one pathname
+designator or a list of them, e.g. a cl-mcp and a cl-spec checkout) placed
+first on ASDF's source registry.
+
+The pin goes through the CL_SOURCE_REGISTRY environment variable, not through
+an ASDF call in the server: the cl-mcp worker pool's processes inherit the
+server's environment but not its ASDF state, so only an environment pin
+reaches them (measured 2026-11-29: a central-registry push left every worker
+on the local-projects cl-mcp). The source registry is searched before
+Roswell's and Quicklisp's local-projects, so another installed copy cannot
+win. :inherit-configuration keeps the user's own registry entries behind the
+pinned ones."
+  (let ((directories (if (listp directories) directories (list directories))))
+    (list* "env"
+           (format nil "CL_SOURCE_REGISTRY=(:source-registry~{ (:directory ~S)~} ~
+:inherit-configuration)"
+                   (mapcar (lambda (directory)
+                             (uiop:native-namestring
+                              (uiop:ensure-directory-pathname directory)))
+                           directories))
+           base)))
 
 (define-condition stdio-mcp-error (error)
   ((message :initarg :message :initform "(no message)"

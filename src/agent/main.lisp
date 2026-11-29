@@ -56,7 +56,8 @@
                 #:make-stdio-mcp-client
                 #:stdio-mcp-error
                 #:stdio-mcp-error-message
-                #:*default-stdio-command*)
+                #:*default-stdio-command*
+                #:pinned-stdio-command)
   (:import-from #:cl-harness/src/agent/action-space
                 #:action-space
                 #:make-action-space
@@ -222,6 +223,7 @@
                 #:run-mission)
   (:export
    #:*default-stdio-command*
+   #:pinned-stdio-command
    #:+event-types+
    #:+scripted-fix-system-prompt+
    #:+test-author-system-prompt+
