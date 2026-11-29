@@ -22,7 +22,8 @@
 |---|---|
 | cl-harness | 最終コミット 2026-07-18 `e4ab6ff`。CI なし。 |
 | ユニットテスト | 現行 cl-mcp 上で `cl-harness/tests` 850/0(+pending 3)、`cl-harness-next/tests` 84/0。ただし develop-bench 系 6 件がテスト側の `*default-pathname-defaults*` 依存で偽失敗していた(現行 cl-mcp の worker は dpd をプロジェクトルートにしない)→ 修正済み。 |
-| cl-mcp | 3.3.0。origin/main `e22cf9e`(11/29)。7/18 時点は `db9f5fa`。 |
+| cl-mcp | 3.3.0。origin/main `e22cf9e`(11/29)。7/18 時点は `db9f5fa`。手元のチェックアウトを 11/29 に `e22cf9e` へ fast-forward(稼働中のサーバーは再起動まで旧コード)。 |
+| cl-spec | 1.0.0。手元を 11/29 に `358141c` へ fast-forward。cl-mcp `e22cf9e` × cl-spec `358141c` で cl-mcp の実 cl-spec 統合スイート 4 本(spec-integration 14、check-routing 6、spec-inspection 6、spec-responses 2)が緑。cl-mcp CI の cl-spec 固定は `2538477`(9/27、320 コミット前)のまま。 |
 | 応答形式の差分(実測) | 7/18 版と現行版に同一シナリオ 30 本を流して比較(§1.1)。 |
 | LLM | ローカル endpoint のモデルが `nvidia/Qwen3.6-35B-A3B-NVFP4` → **`/models/Qwen3.8-27B-NVFP4`** に変わった(dense 27B、1 生成あたり約 4 倍遅い)。7 月の数値とは直接比較できない。 |
 | 計測基盤 | 7 月の sweep スクリプト(`/tmp/clh-bench/*.sh`、scratchpad の `sweep-next.sh` / `legacy-bench.lisp`)と全 event log が消失。リポジトリに残るのは `tools/run-next-experiment.lisp` 等の単発ランナーのみ。**再現手順がリポジトリにない**。 |
@@ -48,6 +49,7 @@
 
 ```
 Phase 1  現行 cl-mcp での再現・互換テスト・CI            ← 着手
+Phase 1.5 cl-spec の契約をオラクルにする(spec-oracle / spec-ledger / 最終ゲート / 凍結と digest)
 Phase 2  実課題ベンチ(リポジトリ履歴由来、10/23 の隔離と採点)
   ── チェックポイント: 実課題で律速を再測定 → Phase 3-6 の順位確定 ──
 Phase 3  legacy / next の一本化(blind parity → develop 相当 → next CLI)
@@ -93,6 +95,15 @@ Phase 6  モデルと運用(複数 provider、モデル別 dial 既定値、費�
 - cl-harness の CI 定義がローカルで同じコマンドとして通る(push は承認後)。
 - 再測定の結果文書に、manifest(両 sha、モデル ID、設定)と fixture 別の表がある。
 - 偽の DONE がゼロ(すべての DONE が clean gate の緑を event log に持つ)。
+
+### Phase 1.5 — cl-spec の契約をオラクルにする
+
+ユーザー指示(2026-11-29)で追加。詳細は `2026-11-29-cl-spec-oracle-design.md`。要点:
+契約(`defspec-function` / `defproperty`)をテストと並ぶ**凍結されたオラクル**として最終ゲートに入れ
+(テスト AND 契約を同じ fresh image で)、縮小済み反例と seed を world model と view に載せ、
+`definition_digest` の照合で契約の弱体化を検出する。Phase 4 の受入条件と証拠つき報告は
+この語彙(契約名、seed、verification_gaps)を使う。cl-harness は cl-mcp の spec ツールの JSON だけを
+読むので、互換テストの対象は cl-mcp の応答(Phase 1 の互換シナリオに spec 系を追加する)。
 
 ### Phase 2 — 実課題ベンチ(リポジトリ履歴由来)
 
