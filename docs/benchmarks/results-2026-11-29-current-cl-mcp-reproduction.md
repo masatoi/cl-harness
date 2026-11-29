@@ -135,8 +135,9 @@ Per fixture: 4 improved, 1 worsened, 13 unchanged (p = 0.375). The gains are on
 014–017 (missing import/export in src, new function, new method), where a
 retry has to start again from the original text. Every one of the 27 restores
 in S6 succeeded, against 0 of 28 in S3. On the July 12 the template stays at
-7.5. It still misses the same five fixtures there (004, 008, 009, 011, 013),
-which is the template vocabulary's locate layer, not the restore.
+7.5. It misses 004, 008, 009 and 011 in both repetitions, and of the newer
+fixtures it misses 013. That is the template vocabulary's locate layer, not the
+restore.
 
 ## Reproduce
 
