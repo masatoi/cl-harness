@@ -63,8 +63,10 @@ def report(exp_dir, base_dir=None):
     out.append(f"## {title}\n")
     if manifest:
         out.append(
-            "- dial `{}`{}; acceptance `{}`; harness `{}`; cl-mcp `{}`; cl-spec `{}`; model `{}`".format(
+            "- dial `{}`{}{}; acceptance `{}`; harness `{}`; cl-mcp `{}`; cl-spec `{}`; model `{}`".format(
                 manifest.get("dial"), " + hint" if manifest.get("hint") else "",
+                " (budget `{}`)".format(manifest.get("legacy_budget", "july"))
+                if manifest.get("dial") == "legacy" else "",
                 manifest.get("acceptance", "tests"),
                 manifest.get("harness", {}).get("sha", "?")[:9],
                 manifest.get("cl_mcp", {}).get("sha", "?")[:9],

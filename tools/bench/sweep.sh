@@ -13,10 +13,11 @@
 #   tools/bench/sweep.sh --exp ID --dial legacy|scripted|guided|template \
 #       --harness REV --cl-mcp REV --cl-spec REV [--n N] [--hint] \
 #       [--fixtures "000 001 ..."] [--timeout SECS] [--acceptance tests|contracts] \
-#       [--task-root DIR]
+#       [--task-root DIR] [--legacy-budget july|matched]
 # A fixture id names DIR/<id> or DIR/<id>-*; DIR defaults to the repository's
 # benchmarks/ (mined PR tasks: --task-root ~/.local/share/cl-harness/tasks
-# --fixtures "cl-spec-pr214 ...").
+# --fixtures "cl-spec-pr214 ..."). --legacy-budget matched gives the legacy dial
+# as many tool calls as the next governor's 80 actions (july: its 20 turns).
 # Env: CL_HARNESS_LLM_BASE_URL / _API_KEY / _MODEL (required),
 #      CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench),
 #      CLH_CL_MCP_REPO, CLH_CL_SPEC_REPO (default the local-projects checkouts).
@@ -30,7 +31,7 @@ sweep_main() {
 die() { echo "sweep.sh: $*" >&2; exit 2; }
 
 exp="" dial="" n=1 hint=0 harness="" clmcp="" clspec="" timeout_s=1800 acceptance=tests
-fixtures="000 001 002 003 004 005 006 007 008 009 010 011" task_root=""
+fixtures="000 001 002 003 004 005 006 007 008 009 010 011" task_root="" legacy_budget=july
 while [ $# -gt 0 ]; do
   case "$1" in
     --exp) exp=$2; shift 2 ;;
@@ -44,11 +45,13 @@ while [ $# -gt 0 ]; do
     --timeout) timeout_s=$2; shift 2 ;;
     --acceptance) acceptance=$2; shift 2 ;;
     --task-root) task_root=$2; shift 2 ;;
+    --legacy-budget) legacy_budget=$2; shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
 done
 [ -n "$exp" ] && [ -n "$dial" ] && [ -n "$harness" ] && [ -n "$clmcp" ] && [ -n "$clspec" ] \
   || die "--exp, --dial, --harness, --cl-mcp and --cl-spec are required"
+case "$legacy_budget" in july|matched) ;; *) die "--legacy-budget must be july or matched" ;; esac
 : "${CL_HARNESS_LLM_BASE_URL:?}" "${CL_HARNESS_LLM_API_KEY:?}" "${CL_HARNESS_LLM_MODEL:?}"
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -91,18 +94,19 @@ want = {
   "experiment": "$exp", "dial": "$dial", "hint": bool($hint), "acceptance": "$acceptance",
   "repetitions": int("$n"),
   "fixtures": "$fixtures".split(), "task_root": "$task_root", "timeout_s": int("$timeout_s"),
+  "legacy_budget": "$legacy_budget",
   "harness": {"rev": "$harness", "sha": "$clh_sha", "dir": "$clh_dir"},
   "cl_mcp": {"rev": "$clmcp", "sha": "$mcp_sha", "dir": "$mcp_dir"},
   "cl_spec": {"rev": "$clspec", "sha": "$spec_sha", "dir": "$spec_dir"},
   "model": "$CL_HARNESS_LLM_MODEL", "endpoint": "$CL_HARNESS_LLM_BASE_URL",
   "runner_blob": "$runner_sha",
 }
-pinned = ["dial", "hint", "acceptance", "fixtures", "task_root", "harness", "cl_mcp", "cl_spec",
-          "model", "runner_blob"]
+pinned = ["dial", "hint", "acceptance", "fixtures", "task_root", "legacy_budget", "harness",
+          "cl_mcp", "cl_spec", "model", "runner_blob"]
 if os.path.exists(path):
     have = json.load(open(path))
     # manifests written before the field existed
-    defaults = {"acceptance": "tests", "task_root": "$repo/benchmarks"}
+    defaults = {"acceptance": "tests", "task_root": "$repo/benchmarks", "legacy_budget": "july"}
     bad = [k for k in pinned if have.get(k, defaults.get(k)) != want[k]]
     if bad:
         sys.exit("manifest mismatch on %s: refusing to resume a different experiment" % bad)
@@ -129,6 +133,7 @@ for r in $(seq 1 "$n"); do
     env CL_SOURCE_REGISTRY="(:source-registry (:directory \"$clh_dir/\") :inherit-configuration)" \
         CLH_BENCH_FIXTURE="$fixture" CLH_BENCH_DIAL="$dial" CLH_BENCH_RUN_DIR="$run_dir/" \
         CLH_BENCH_HINT="$hint" CLH_BENCH_REPETITION="$r" CLH_BENCH_ACCEPTANCE="$acceptance" \
+        CLH_BENCH_LEGACY_BUDGET="$legacy_budget" \
         CLH_CL_MCP_DIR="$mcp_dir" CLH_CL_SPEC_DIR="$spec_dir" \
         CLH_BENCH_HARNESS_SHA="$clh_sha" CLH_BENCH_CL_MCP_SHA="$mcp_sha" CLH_BENCH_CL_SPEC_SHA="$spec_sha" \
         timeout --kill-after=60 "$timeout_s" ros run --load "$exp_dir/run-fixture.lisp" \

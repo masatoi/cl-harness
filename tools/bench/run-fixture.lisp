@@ -75,6 +75,16 @@
   "tests: the gates judge the test suite (the July protocol). contracts: the
 gates judge tests AND the task's cl-spec contracts (cl-spec oracle design).")
 
+(defparameter *legacy-budget* (string-downcase (env "CLH_BENCH_LEGACY_BUDGET" "july"))
+  "july: legacy runs under the run-config defaults of the July fixture benchmark
+(20 turns, history compacted past 4000 tokens). matched: legacy's limits sized
+to the next dials' governor (80 actions), for multi-file real tasks, where 20
+turns ran out before the first edit in every 2026-11-29 pilot run.")
+
+(unless (member *legacy-budget* '("july" "matched") :test #'string=)
+  (uiop:die 2 "run-fixture: CLH_BENCH_LEGACY_BUDGET must be july or matched, not ~S"
+            *legacy-budget*))
+
 (unless (member *acceptance* '("tests" "contracts") :test #'string=)
   (uiop:die 2 "run-fixture: CLH_BENCH_ACCEPTANCE must be tests or contracts, not ~S"
             *acceptance*))
@@ -326,6 +336,20 @@ hint for scripted, whose loop has no read step)."
 
 (defvar *legacy-state* nil)
 
+(defun legacy-limits ()
+  "The legacy run's limits under *LEGACY-BUDGET*. matched gives as many tool
+calls as the next governor's 80 actions, a patch budget a multi-site fix can
+use, 25 minutes of wall clock (it stops itself, graded, before the sweep's
+30-minute kill), the next governor's 4 consecutive failed patches, and a
+history kept to 16000 tokens before compaction (the served model takes 262144)."
+  (if (string= *legacy-budget* "matched")
+      (make-instance 'cl-harness/src/config:run-limits
+                     :max-turns 80 :max-tool-calls 80 :max-patches 20 :max-read-files 80
+                     :max-repl-evals 40 :max-wall-clock-seconds 1500
+                     :max-action-parse-errors 3 :max-consecutive-failed-patches 4
+                     :max-stalled-verify-cycles 3 :max-context-tokens 16000)
+      (cl-harness/src/config:make-default-limits)))
+
 (defun run-legacy ()
   "Run the legacy fix loop (generic-mcp, the May/July protocol). Returns
 (values status reason)."
@@ -340,7 +364,7 @@ hint for scripted, whose loop has no read step)."
         (config (cl-harness:make-run-config
                   :project-root *sandbox* :system (task "system")
                   :test-system (task "test-system") :issue (task "issue")
-                  :condition :generic-mcp))
+                  :condition :generic-mcp :limits (legacy-limits)))
         (logger (cl-harness:open-run-logger (merge-pathnames "transcript.jsonl" *run-dir*))))
     (unwind-protect
          (let ((state (cl-harness:run-agent config provider client
@@ -534,6 +558,7 @@ seed AND +HIDDEN-GRADE-SEED+."
                  "integrity_violation" (if (and done (not legacy) (not clean-green))
                                            t 'yason:false)
                  "acceptance" *acceptance*
+                 "legacy_budget" (if legacy *legacy-budget* :null)
                  "task_kind" (cond (*acceptance-tests* "pr") (*contracts* "contracts")
                                    (t "fixture"))
                  "grade_tests_green" (if graded (or (getf graded :tests) 'yason:false) :null)

@@ -55,7 +55,7 @@ extends an experiment. Alternate two experiments one repetition at a time
 
 | dial | prompt / view | governor | other |
 |---|---|---|---|
-| `legacy` | blind, `generic-mcp` | legacy run limits | temperature 0, max_tokens 4096, thinking off |
+| `legacy` | blind, `generic-mcp` | legacy run limits (`--legacy-budget`) | temperature 0, max_tokens 4096, thinking off |
 | `scripted` | `+scripted-fix-system-prompt+`; `--hint` appends every `src/*.lisp` in full (scripted has no read step) | 80 actions, 4 failed patches, 5 identical actions | max_tokens 8192, thinking off |
 | `guided` | blind, `+guided-system-prompt+`, green-stop on (shipped default) | as scripted | as scripted |
 | `template` | blind: stub discovery over `src/*.lisp`, then the diagnosis dispatcher | 300 actions, no stall limits (the FSM's K=3 + park bounds futility) | max_tokens 2048 |
@@ -122,6 +122,13 @@ a task `--hint` shows its scope (the files the PR touched) instead of every
 (scoped) on a copy with `tests/` restored (`task_kind` `pr`,
 `grade_acceptance_*`; `silent_wrong_completion` = DONE with that grade red).
 The cl-spec tool group stays off: the project under repair is cl-spec itself.
+
+`--legacy-budget matched` (pinned in the manifest; `legacy_budget` in each
+legacy run's metadata) gives the legacy dial as many tool calls as the next
+governor's 80 actions, 20 patches, a 25-minute wall clock, 4 consecutive failed
+patches and a history compacted past 16000 tokens. The default `july` keeps the
+run-config defaults the fixture benchmark used (20 turns, 4000 tokens); on mined
+tasks they ended every 2026-11-29 pilot run before its first edit.
 
 ## Outcome codes
 
