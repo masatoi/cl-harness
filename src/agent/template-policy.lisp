@@ -14,6 +14,8 @@
                 #:control-policy
                 #:decide
                 #:make-decision
+                #:decision-tool
+                #:decision-arguments
                 #:kernel-last-result
                 #:kernel-last-action-error
                 #:kernel-last-verdict)
@@ -56,6 +58,7 @@
                 #:extract-definition-body
                 #:degenerate-body-p
                 #:entry-mentions-p
+                #:undo-edit-arguments
                 #:+whitespace+)
   (:import-from #:cl-harness/src/agent/template-body
                 #:extract-method-body
@@ -217,8 +220,15 @@ text as pre-edit when the original snapshot read failed.")
                       :documentation "Candidate held while the :snapshot
 read is in flight.")
    (pending-restore :initform nil :accessor policy-pending-restore
-                    :documentation "File whose snapshot a park requested
-to be written back, or NIL.")
+                    :documentation "The undo decision (a lisp-edit-form)
+a park requested before advancing, or NIL.")
+   (pending-edit :initform nil :accessor policy-pending-edit
+                 :documentation "(tool . arguments) of the edit decision in
+flight, until it lands.")
+   (last-edit :initform nil :accessor policy-last-edit
+              :documentation "(tool . arguments) of the current target's
+last landed edit: what a restore undoes (UNDO-EDIT-ARGUMENTS). Cleared by a
+restore and when the next target starts.")
    (restore-continuation :initform :advance
                          :accessor policy-restore-continuation
                          :documentation "What the :restore state does
@@ -299,7 +309,9 @@ the failure back and re-sample (bounded by the attempts cap) or park."
         (template-edit-decision (%target-template tgt) tgt candidate
                                 :file-text (%snapshot-for policy tgt))
       (cond (decision
-             (setf (policy-state policy) :await-edit)
+             (setf (policy-state policy) :await-edit
+                   (policy-pending-edit policy) (cons (decision-tool decision)
+                                                      (decision-arguments decision)))
              decision)
             (t
              (setf (policy-feedback policy) feedback)
@@ -315,54 +327,64 @@ the failure back and re-sample (bounded by the attempts cap) or park."
   (make-decision :kind :consult :oracle (%clean-oracle policy)
                  :reason "final clean verification"))
 
+(defun %undo-decision (policy tgt reason)
+  "The lisp-edit-form decision that undoes TGT's last landed edit from its
+file's pre-edit snapshot (UNDO-EDIT-ARGUMENTS), or NIL when no edit landed,
+no snapshot exists or the edited form cannot be located. A whole-file
+fs-write-file restore is refused by cl-mcp for an existing .lisp file, which
+silently left every wrong edit on disk (all 28 restores in S3, 2026-11-29)."
+  (let ((edit (policy-last-edit policy))
+        (snapshot (%snapshot-for policy tgt)))
+    (when (and edit snapshot)
+      (let ((arguments (undo-edit-arguments (car edit) (cdr edit) snapshot)))
+        (when arguments
+          (make-decision :kind :act :tool "lisp-edit-form" :arguments arguments
+                         :reason reason))))))
+
 (defun %park-current (policy reason)
   "Park the current target under REASON. When an edit already landed on
-its file and a pre-edit snapshot exists, request a restore write
-\(picked up by %MAYBE-RESTORE-THEN-ADVANCE)."
+its file and a pre-edit snapshot exists, request the undo of that edit
+\(picked up by %MAYBE-RESTORE-THEN-ADVANCE), so a parked target never
+leaves its wrong edit on disk."
   (let ((tgt (policy-current policy)))
     (when tgt
       (push (cons (target-symbol tgt) reason) (policy-parked policy))
-      (when (and (target-edited-p tgt) (%snapshot-for policy tgt))
-        (setf (policy-pending-restore policy) (target-file tgt))))))
+      (when (target-edited-p tgt)
+        (setf (policy-pending-restore policy)
+              (%undo-decision policy tgt "restore parked target's form"))))))
 
 (defun %maybe-restore-then-advance (policy)
-  "If a park requested a restore, emit the fs-write-file first; else advance.
-After the restore write the in-image code still carries the parked (bad)
-patch until the next target's reload or the final clean gate — that is
-fine, because the clean oracle re-verifies from source with the policy's
+  "If a park requested a restore, emit its undo edit first; else advance.
+After the restore the in-image code still carries the parked (bad) patch
+until the next target's reload or the final clean gate — that is fine,
+because the clean oracle re-verifies from source with the policy's
 :clear-fasls setting (default T) before judging."
-  (let ((file (policy-pending-restore policy)))
-    (if file
+  (let ((undo (policy-pending-restore policy)))
+    (if undo
         (progn
          (setf (policy-pending-restore policy) nil
+               (policy-last-edit policy) nil
                (policy-restore-continuation policy) :advance
                (policy-state policy) :restore)
-         (make-decision :kind :act :tool "fs-write-file" :arguments
-          (alexandria:plist-hash-table
-           (list "path" file "content"
-                 (gethash file (policy-snapshots policy)))
-           :test #'equal)
-          :reason "restore parked target's file"))
+         undo)
         (%advance policy))))
 
 (defun %restore-then-gen (policy)
-  "Re-sample after a landed-but-wrong edit: first write the current
-target's pre-edit snapshot back to its file, so text-anchored old_text
-edits (the clause template's lisp-patch-form) match the on-disk text
-again — without the restore every retry after a landed edit fails to
-patch until K is spent. Targets without a landed edit or without a
-snapshot generate directly."
-  (let ((tgt (policy-current policy)))
-    (if (and tgt (target-edited-p tgt) (%snapshot-for policy tgt))
+  "Re-sample after a landed-but-wrong edit: first undo that edit from the
+current target's pre-edit snapshot, so text-anchored old_text edits (the
+clause template's lisp-patch-form) match the on-disk text again — without
+the restore every retry after a landed edit fails to patch until K is spent.
+Targets without a landed edit, a snapshot or a locatable form generate
+directly."
+  (let* ((tgt (policy-current policy))
+         (undo (and tgt (target-edited-p tgt)
+                    (%undo-decision policy tgt "restore pre-edit form before retry"))))
+    (if undo
         (progn
          (setf (policy-restore-continuation policy) :gen
+               (policy-last-edit policy) nil
                (policy-state policy) :restore)
-         (make-decision :kind :act :tool "fs-write-file" :arguments
-          (alexandria:plist-hash-table
-           (list "path" (target-file tgt) "content"
-                 (%snapshot-for policy tgt))
-           :test #'equal)
-          :reason "restore pre-edit text before retry"))
+         undo)
         (%gen policy))))
 
 (defun %refresh-snapshot-then-advance (policy)
@@ -404,7 +426,9 @@ semantics) instead of rolling back the resolved fix with stale text."
   "Move to the next target and return its first decision."
   (setf (policy-current policy) (pop (policy-queue policy))
         (policy-attempts policy) 0
-        (policy-feedback policy) nil)
+        (policy-feedback policy) nil
+        (policy-last-edit policy) nil
+        (policy-pending-edit policy) nil)
   (%snapshot-pre-count policy)
   (%start-target policy))
 
@@ -521,7 +545,9 @@ cost up to K² snippet calls before parking."
             (progn (%park-current policy "edit kept failing")
                    (%maybe-restore-then-advance policy))))
       (let ((tgt (policy-current policy)))
-        (setf (target-edited-p tgt) t
+        (setf (policy-last-edit policy) (policy-pending-edit policy)
+              (policy-pending-edit policy) nil
+              (target-edited-p tgt) t
               (gethash (target-file tgt) (policy-edited-files policy)) t
               (policy-state policy) :verify)
         (make-decision

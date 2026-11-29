@@ -24,6 +24,10 @@
   (:import-from #:cl-harness/src/agent/template-protocol
                 #:make-edit-target
                 #:target-payload
+                #:find-named-spans
+                #:bare-form-name
+                #:definition-head-text
+                #:+whitespace+
                 #:register-template
                 #:*templates*
                 #:template-system-prompt
@@ -129,6 +133,9 @@
 returns it, lisp-patch-form applies old_text→new_text to it, and
 fs-write-file replaces it — enough disk fidelity for the snapshot
 refresh/restore tests.")
+   (original-source :initform nil :accessor tt-original-source
+                    :documentation "SOURCE as given: an edit whose content is
+one of its forms is a restore, which leaves its target unresolved.")
    (resolved :initform (make-hash-table :test 'equal) :reader tt-resolved)
    (bad-p :initform nil :accessor tt-bad-p)
    (load-fail-p :initform nil :accessor tt-load-fail-p)
@@ -147,6 +154,42 @@ calls after the Nth return isError — models a snapshot refresh read
 failing while the initial snapshot read succeeded.")
    (calls :initform nil :accessor tt-calls
           :documentation "tools/call log, most recent first: (tool . args).")))
+
+(defmethod initialize-instance :after ((transport template-transport) &key source)
+  (setf (tt-original-source transport) source))
+
+(defun %tt-apply-edit-form (source arguments)
+  "SOURCE with the lisp-edit-form ARGUMENTS applied to the named form —
+replace, delete or insert_after, on the form's own text so the whitespace
+around it is kept — or SOURCE unchanged when the form is not there (the
+model cl-mcp's structural editor stands in for)."
+  (let* ((package (find-package :cl-user))
+         (form-type (gethash "form_type" arguments))
+         (form-name (or (gethash "form_name" arguments) ""))
+         (content (or (gethash "content" arguments) ""))
+         (spans (and (stringp source)
+                     (find-named-spans source (bare-form-name form-name) package form-type)))
+         (span (or (and (cdr spans)
+                        (find-if (lambda (span)
+                                   (string-equal form-name
+                                                 (or (definition-head-text (first span) package)
+                                                     "")))
+                                 spans))
+                   (first spans))))
+    (flet ((blank-p (char) (member char +whitespace+)))
+      (if (null span)
+          source
+          (let* ((text (subseq source (second span) (third span)))
+                 (start (+ (second span) (or (position-if-not #'blank-p text) 0)))
+                 (end (+ (second span) 1
+                         (or (position-if-not #'blank-p text :from-end t) -1))))
+            (alexandria:switch ((gethash "operation" arguments) :test #'equal)
+              ("replace" (concatenate 'string (subseq source 0 start) content
+                                      (subseq source end)))
+              ("delete" (concatenate 'string (subseq source 0 start) (subseq source end)))
+              ("insert_after" (concatenate 'string (subseq source 0 end) (string #\Newline)
+                                           content (subseq source end)))
+              (t source)))))))
 
 (defun %tt-run-tests-result (transport)
   (let ((unresolved (loop for (fn . sym) in (tt-symbols transport)
@@ -232,10 +275,19 @@ the compile failure through its own \"status\"/\"message\" fields."
                     (tt-aggregate-only-p transport) (and (search "NODETAIL" content) t))
               (when fn
                 (setf (gethash fn (tt-resolved transport))
-                      (not (or (search "BAD" content) (search "NOCOMPILE" content)
-                               (search "NODETAIL" content)))))
-              ;; model the disk: apply a patch's old_text→new_text to
-              ;; the source once (lisp-edit-form edits stay unmodeled)
+                      ;; writing back a form of the original source (or
+                      ;; deleting an inserted one) is a restore: unresolved
+                      (and (not (and (equal tool "lisp-edit-form")
+                                     (or (equal (gethash "operation" args) "delete")
+                                         (and (plusp (length content))
+                                              (stringp (tt-original-source transport))
+                                              (search content (tt-original-source transport))))))
+                           (not (or (search "BAD" content) (search "NOCOMPILE" content)
+                                    (search "NODETAIL" content))))))
+              ;; model the disk: a lisp-edit-form edits the named form, a
+              ;; patch applies its old_text→new_text once
+              (when (equal tool "lisp-edit-form")
+                (setf (tt-source transport) (%tt-apply-edit-form (tt-source transport) args)))
               (when (equal tool "lisp-patch-form")
                 (let ((old (gethash "old_text" args))
                       (src (tt-source transport)))
@@ -266,11 +318,16 @@ the compile failure through its own \"status\"/\"message\" fields."
                 (%tt-encode id (%tt-error "test system failed to load"))
                 (%tt-encode id (%tt-run-tests-result transport))))
            ((equal tool "fs-write-file")
-            ;; model the disk: a write replaces the whole source
-            (let ((content (gethash "content" args)))
-              (when (stringp content)
-                (setf (tt-source transport) content)))
-            (%tt-encode id (%tt-ok)))
+            ;; like cl-mcp (since 2026-02): an existing Lisp file is never
+            ;; overwritten whole; other writes replace the modeled source
+            (let ((content (gethash "content" args))
+                  (path (or (gethash "path" args) "")))
+              (if (or (uiop:string-suffix-p path ".lisp") (uiop:string-suffix-p path ".asd"))
+                  (%tt-encode id (%tt-error "Cannot overwrite existing .lisp/.asd with fs-write-file; use lisp-edit-form."))
+                  (progn
+                    (when (stringp content)
+                      (setf (tt-source transport) content))
+                    (%tt-encode id (%tt-ok))))))
            ((equal tool "fs-read-file")
             (incf (tt-read-count transport))
             (if (or (tt-read-fail-p transport)
@@ -751,29 +808,39 @@ user prompt; the system prompt is ignored."
 
 (deftest park-after-edit-restores-snapshot
   ;; A target whose edit landed (edited-p set) but which keeps failing
-  ;; verification is parked AND its file's pre-edit snapshot is written
-  ;; back (fs-write-file with the snapshot text) before the run proceeds
-  ;; to the clean gate.
+  ;; verification is parked AND its wrong edit is undone before the run
+  ;; proceeds to the clean gate. cl-mcp refuses fs-write-file over an
+  ;; existing .lisp file, so the undo is a lisp-edit-form that puts the
+  ;; form's pre-edit text back; the file ends as it started.
   (with-template-kernel (kernel :targets (list (first (%hist-targets)))
                                 :class-text *hist-class*
                                 :symbols (list (first *hist-symbols*))
                                 :snippet-fn (lambda (system prompt)
                                               (declare (ignore system prompt))
                                               "(progn 'BAD 0)")
-                                :source "ORIGINAL-SOURCE"
+                                :source *hist-source*
                                 :transport-var tr)
     (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
       (ok (eq :given-up status))
       (ok (and (stringp reason) (search "OBSERVE" reason))))
     (let* ((calls (reverse (tt-calls tr)))
            (names (mapcar #'car calls))
-           (restore (find "fs-write-file" calls :key #'car :test #'equal)))
-      (ok restore)
-      (ok (equal "src/main.lisp" (gethash "path" (cdr restore))))
-      (ok (equal "ORIGINAL-SOURCE" (gethash "content" (cdr restore))))
-      ;; the restore write precedes the clean gate's kill→load→test
-      (ok (< (position "fs-write-file" names :test #'equal)
-             (position "pool-kill-worker" names :test #'equal))))))
+           (restores (remove-if-not (lambda (call)
+                                      (and (equal "lisp-edit-form" (car call))
+                                           (not (search "BAD" (or (gethash "content" (cdr call)) "")))))
+                                    calls))
+           (last-restore (car (last restores))))
+      (ok (not (find "fs-write-file" names :test #'equal)) "no whole-file write")
+      (ok last-restore)
+      (when last-restore
+        (ok (equal "src/main.lisp" (gethash "file_path" (cdr last-restore))))
+        (ok (equal "replace" (gethash "operation" (cdr last-restore))))
+        (ok (search (gethash "content" (cdr last-restore)) *hist-source*)
+            "the restore writes the form's original text"))
+      ;; the restore precedes the clean gate's kill→load→test
+      (ok (< (position last-restore calls)
+             (position "pool-kill-worker" names :test #'equal)))
+      (ok (equal *hist-source* (tt-source tr)) "the file ends as it started"))))
 
 (deftest clause-retry-restores-snapshot-before-repatching
   ;; A clause edit lands (its lisp-patch-form old_text is anchored on
@@ -819,21 +886,24 @@ user prompt; the system prompt is ignored."
                               when (equal "lisp-patch-form" (car c))
                                 collect i))
                (writes (loop for c in calls-chrono for i from 0
-                             when (equal "fs-write-file" (car c))
+                             when (equal "lisp-edit-form" (car c))
                                collect i)))
           (ok (= 2 (length patches)))
-          ;; a restore write sits between the two patches...
+          ;; a restore edit sits between the two patches...
           (let ((between (remove-if-not (lambda (i)
                                           (< (first patches) i
                                              (second patches)))
                                         writes)))
             (ok (= 1 (length between))
-                "one fs-write-file between the two lisp-patch-form calls")
-            ;; ...and writes back the exact pre-edit snapshot
+                "one restore lisp-edit-form between the two lisp-patch-form calls")
+            ;; ...and puts the defpackage's exact pre-edit text back
             (when between
               (let ((args (cdr (nth (first between) calls-chrono))))
-                (ok (equal "src/main.lisp" (gethash "path" args)))
-                (ok (equal clause-source (gethash "content" args))))))
+                (ok (equal "src/main.lisp" (gethash "file_path" args)))
+                (ok (equal "defpackage" (gethash "form_type" args)))
+                (ok (equal "replace" (gethash "operation" args)))
+                (ok (search (gethash "content" args) clause-source))
+                (ok (search "#:add-1)" (gethash "content" args))))))
           ;; the second patch anchors on the ORIGINAL clause text again
           (let ((args2 (cdr (nth (second patches) calls-chrono))))
             (ok (equal (format nil "(:import-from #:util-pkg~%~:
@@ -901,7 +971,7 @@ user prompt; the system prompt is ignored."
                                                  (gethash "form_name" (cdr c))))
                                   collect i))
                (writes (loop for c in calls-chrono for i from 0
-                             when (equal "fs-write-file" (car c))
+                             when (equal "lisp-edit-form" (car c))
                                collect i)))
           (ok (= 2 (length b-patches)))
           (let ((between (remove-if-not (lambda (i)
@@ -909,16 +979,17 @@ user prompt; the system prompt is ignored."
                                              (second b-patches)))
                                         writes)))
             (ok (= 1 (length between))
-                "one restore write between B's two patches")
+                "one restore edit between B's two patches")
             (when between
-              (let ((content (gethash "content"
-                                      (cdr (nth (first between)
-                                                calls-chrono)))))
-                ;; the restore carries A's landed fix, not pre-A text
-                (ok (search "#:add-one" content))
-                (ok (not (search "#:add-1" content)))
-                ;; and B's own clause is still the original there
-                (ok (search "(:export #:main-b)" content))))))))))
+              (let ((args (cdr (nth (first between) calls-chrono))))
+                ;; the restore touches B's defpackage only, with its
+                ;; original clause, never A's landed fix
+                (ok (equal "sib-b" (gethash "form_name" args)))
+                (ok (search "(:export #:main-b)" (gethash "content" args)))
+                (ok (not (search "the-BAD-export" (gethash "content" args)))))))
+          ;; A's fix is still on disk at the end
+          (ok (search "#:add-one" (tt-source tr)))
+          (ok (not (search "#:add-1" (tt-source tr)))))))))
 
 (deftest refresh-read-failure-degrades-to-no-restore
   ;; When the post-resolve snapshot refresh read fails, the STALE
@@ -1277,5 +1348,5 @@ is the acceptance, its baseline captured first (as run-fixture does)."
         (ok (= 3 (length prompts)) "K = 3 attempts")
         (ok (search "the contract still fails" (first prompts))
             "the new failure was fed back")
-        (ok (member "fs-write-file" (%tt-call-names transport) :test #'equal)
-            "the wrong edit was rolled back")))))
+        (ok (equal *clamp-source* (tt-source transport))
+            "the wrong edit was rolled back: the file ends as it started")))))

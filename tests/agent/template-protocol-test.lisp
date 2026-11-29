@@ -15,7 +15,8 @@
                 #:read-spans
                 #:find-named-span
                 #:definition-head-text
-                #:degenerate-body-p))
+                #:degenerate-body-p
+                #:undo-edit-arguments))
 
 (in-package #:cl-harness/tests/agent/template-protocol-test)
 
@@ -174,3 +175,80 @@
                  (head-of "(defmethod speak :around ((animal cat)) 1)")))
       ;; a form with no lambda-list has no head
       (ok (null (head-of "(defvar *x* 1)"))))))
+
+(defparameter *undo-source*
+  (format nil "~{~A~%~}"
+          (list "(defpackage #:demo (:use #:cl) (:export #:area))"
+                "(in-package #:demo)"
+                "(defmethod area ((s square)) 0)"
+                "(defmethod area ((c circle)) (* pi (radius c) (radius c)))"
+                "(defun helper (x) x)")))
+
+(defun %args (&rest plist)
+  (alexandria:plist-hash-table plist :test #'equal))
+
+(deftest undo-of-a-replace-puts-the-original-form-back
+  ;; cl-mcp refuses fs-write-file over an existing .lisp file, so a
+  ;; template's restore is the structural inverse of its own edit
+  (let ((undo (undo-edit-arguments
+               "lisp-edit-form"
+               (%args "file_path" "src/main.lisp" "form_type" "defmethod"
+                      "form_name" "area ((s square))" "operation" "replace"
+                      "content" "(defmethod area ((s square)) (* (side s) (side s)))")
+               *undo-source*)))
+    (ok undo)
+    (ok (equal "replace" (gethash "operation" undo)))
+    (ok (equal "src/main.lisp" (gethash "file_path" undo)))
+    (ok (equal "defmethod" (gethash "form_type" undo)))
+    ;; the overload that was edited, not its sibling
+    (ok (equal "area ((s square))" (gethash "form_name" undo)))
+    (ok (equal "(defmethod area ((s square)) 0)" (gethash "content" undo)))))
+
+(deftest undo-of-a-head-edit-finds-the-form-by-its-new-head
+  (let ((undo (undo-edit-arguments
+               "lisp-edit-form"
+               (%args "file_path" "src/main.lisp" "form_type" "defun"
+                      "form_name" "helper" "operation" "replace"
+                      "content" "(defun helper (x &optional y) (list x y))")
+               *undo-source*)))
+    (ok (equal "helper" (gethash "form_name" undo)))
+    (ok (equal "(defun helper (x) x)" (gethash "content" undo))))
+  (let ((undo (undo-edit-arguments
+               "lisp-edit-form"
+               (%args "file_path" "src/main.lisp" "form_type" "defmethod"
+                      "form_name" "area ((s square))" "operation" "replace"
+                      "content" "(defmethod area ((s rectangle)) 1)")
+               *undo-source*)))
+    (ok (equal "area ((s rectangle))" (gethash "form_name" undo)))
+    (ok (equal "(defmethod area ((s square)) 0)" (gethash "content" undo)))))
+
+(deftest undo-of-an-insert-deletes-the-inserted-form
+  (let ((undo (undo-edit-arguments
+               "lisp-edit-form"
+               (%args "file_path" "src/main.lisp" "form_type" "defun"
+                      "form_name" "helper" "operation" "insert_after"
+                      "content" "(defun scale (x k) (* x k))")
+               *undo-source*)))
+    (ok (equal "delete" (gethash "operation" undo)))
+    (ok (equal "defun" (gethash "form_type" undo)))
+    (ok (equal "scale" (gethash "form_name" undo)))))
+
+(deftest undo-of-a-patch-replaces-the-form-with-its-original
+  (let ((undo (undo-edit-arguments
+               "lisp-patch-form"
+               (%args "file_path" "src/main.lisp" "form_type" "defpackage"
+                      "form_name" "demo" "old_text" "(:export #:area)"
+                      "new_text" "(:export #:area #:perimeter)")
+               *undo-source*)))
+    (ok (equal "replace" (gethash "operation" undo)))
+    (ok (equal "defpackage" (gethash "form_type" undo)))
+    (ok (equal "demo" (gethash "form_name" undo)))
+    (ok (equal "(defpackage #:demo (:use #:cl) (:export #:area))" (gethash "content" undo)))))
+
+(deftest undo-is-nil-when-the-original-form-is-not-in-the-snapshot
+  (ok (null (undo-edit-arguments
+             "lisp-edit-form"
+             (%args "file_path" "src/main.lisp" "form_type" "defun" "form_name" "ghost"
+                    "operation" "replace" "content" "(defun ghost () 1)")
+             *undo-source*)))
+  (ok (null (undo-edit-arguments "fs-write-file" (%args "path" "src/main.lisp") *undo-source*))))

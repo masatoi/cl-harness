@@ -47,7 +47,9 @@
            #:extract-definition-body
            #:degenerate-body-p
            #:entry-mentions-p
-           #:default-symbol-resolved-p))
+           #:default-symbol-resolved-p
+           ;; restore
+           #:undo-edit-arguments))
 
 (in-package #:cl-harness/src/agent/template-protocol)
 
@@ -191,6 +193,71 @@ lambda-list (e.g. defvar, defpackage)."
                 (princ-to-string (second form))
                 (nreverse quals)
                 (first rest))))))
+
+(defun %form-identity (text package)
+  "(values FORM-TYPE FORM-NAME) of the first form in TEXT as lisp-edit-form
+matches it — a defmethod by its head (specializers included), anything else
+by its name — or NIL when TEXT holds no named form."
+  (let ((form (first (first (read-spans text package)))))
+    (when (and (consp form) (symbolp (first form)) (consp (cdr form)))
+      (let ((operator (string-downcase (symbol-name (first form))))
+            (name (second form)))
+        (values operator
+                (if (string= operator "defmethod")
+                    (definition-head-text form package)
+                    (string-downcase (if (symbolp name)
+                                         (symbol-name name)
+                                         (princ-to-string name)))))))))
+
+(defun %original-form-text (snapshot form-type form-name package)
+  "Text of the FORM-TYPE form named FORM-NAME in SNAPSHOT, or NIL. Overloaded
+defmethods are told apart by their head."
+  (let* ((spans (find-named-spans snapshot (bare-form-name form-name) package form-type))
+         (span (or (and (cdr spans)
+                        (find-if (lambda (span)
+                                   (string-equal form-name
+                                                 (or (definition-head-text (first span) package)
+                                                     "")))
+                                 spans))
+                   (first spans))))
+    (when span
+      (string-trim +whitespace+ (subseq snapshot (second span) (third span))))))
+
+(defun undo-edit-arguments (tool arguments snapshot)
+  "lisp-edit-form arguments that undo the template edit TOOL/ARGUMENTS on a
+file whose text before the edit was SNAPSHOT, or NIL when the edited form
+cannot be located there. cl-mcp refuses fs-write-file over an existing .lisp
+file, so a restore is the structural inverse of the edit: an inserted form is
+deleted, a replaced or patched form gets its SNAPSHOT text back (found by its
+identity after the edit)."
+  (let ((package (find-package :cl-user))
+        (file (gethash "file_path" arguments))
+        (operation (gethash "operation" arguments)))
+    (flet ((edit (&rest plist)
+             (alexandria:plist-hash-table (list* "file_path" file plist) :test #'equal))
+           (original ()
+             (%original-form-text snapshot (gethash "form_type" arguments)
+                                  (gethash "form_name" arguments) package)))
+      (cond
+        ((not (and (stringp snapshot) (stringp file)))
+         nil)
+        ((and (equal tool "lisp-edit-form")
+              (member operation '("insert_after" "insert_before") :test #'equal))
+         (multiple-value-bind (form-type form-name)
+             (%form-identity (gethash "content" arguments) package)
+           (and form-type (edit "form_type" form-type "form_name" form-name
+                                "operation" "delete"))))
+        ((and (equal tool "lisp-edit-form") (equal operation "replace"))
+         (let ((text (original)))
+           (multiple-value-bind (form-type form-name)
+               (%form-identity (gethash "content" arguments) package)
+             (and text form-type (edit "form_type" form-type "form_name" form-name
+                                       "operation" "replace" "content" text)))))
+        ((equal tool "lisp-patch-form")
+         (let ((text (original)))
+           (and text (edit "form_type" (gethash "form_type" arguments)
+                           "form_name" (gethash "form_name" arguments)
+                           "operation" "replace" "content" text))))))))
 
 (defun extract-definition-body (form)
   "Body forms of a whole (defmethod ...)/(defun ...) FORM; header discarded."
