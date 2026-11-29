@@ -141,3 +141,14 @@ way the real environment does."))
 (deftest an-oracle-with-nothing-to-verify-is-refused
   (ok (handler-case (progn (make-instance 'spec-oracle :spec-system "x/specs") nil)
         (error () t))))
+
+(deftest an-empty-selection-list-is-omitted-not-sent-as-null
+  ;; yason writes NIL as null, and cl-mcp refuses "properties must be an
+  ;; array" (found by tools/bench/calibrate.lisp against the real server).
+  (let ((env (%env '("load-system" :spec "load-check-it")
+                   '("load-system" :spec "load-specs")
+                   '("spec-check-batch" :spec "batch-green"))))
+    (evaluate (%oracle :properties nil) env)
+    (let ((arguments (cdr (first (%calls env)))))
+      (ok (gethash "functions" arguments))
+      (ng (nth-value 1 (gethash "properties" arguments))))))

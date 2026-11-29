@@ -1,0 +1,16 @@
+{
+  "id": "018-contract-clamp",
+  "description": "F-A: clamp answers LO above HI; the Rove test and the cl-spec contract both catch it.",
+  "system": "contract-clamp",
+  "test-system": "contract-clamp/tests",
+  "issue": "clamp (src/main.lisp) must return X limited to the closed interval [LO, HI]; the contract-clamp/tests/main-test::clamp-limits-both-ends rove test is failing. Fix the source.",
+  "fixture-dir": "fixture",
+  "contracts": {
+    "spec-system": "contract-clamp/specs",
+    "functions": ["contract-clamp/src/main::clamp"],
+    "properties": [],
+    "seed": "42",
+    "trials": 200,
+    "protected": ["specs/"]
+  }
+}

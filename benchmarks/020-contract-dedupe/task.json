@@ -1,0 +1,16 @@
+{
+  "id": "020-contract-dedupe",
+  "description": "F-A: dedupe keeps the last occurrence of each element; the Rove test and the cl-spec contract both catch it.",
+  "system": "contract-dedupe",
+  "test-system": "contract-dedupe/tests",
+  "issue": "dedupe (src/main.lisp) must remove repeats while keeping the FIRST occurrence of each element in its original order; the contract-dedupe/tests/main-test::dedupe-keeps-first-occurrences rove test is failing. Fix the source.",
+  "fixture-dir": "fixture",
+  "contracts": {
+    "spec-system": "contract-dedupe/specs",
+    "functions": ["contract-dedupe/src/main::dedupe"],
+    "properties": [],
+    "seed": "42",
+    "trials": 200,
+    "protected": ["specs/"]
+  }
+}

@@ -92,13 +92,16 @@ Returns (values RESULT NIL) or (values NIL FAILURE-REASON)."
             (when failure
               (return-from %run-batch
                 (values nil (format nil "load-system ~A failed: ~A" system failure))))))
-        (values (perform-action environment "spec-check-batch"
-                                (%args "functions" (oracle-contract-functions oracle)
-                                       "properties" (oracle-contract-properties oracle)
-                                       "seed" (%seed oracle)
-                                       "trials" (%trials oracle)
-                                       "timeout_seconds" (%timeout oracle)))
-                nil))
+        (let ((arguments (%args "seed" (%seed oracle)
+                                "trials" (%trials oracle)
+                                "timeout_seconds" (%timeout oracle))))
+          ;; An empty list would encode as JSON null, which cl-mcp refuses
+          ;; ("properties must be an array"): omit the key instead.
+          (when (oracle-contract-functions oracle)
+            (setf (gethash "functions" arguments) (oracle-contract-functions oracle)))
+          (when (oracle-contract-properties oracle)
+            (setf (gethash "properties" arguments) (oracle-contract-properties oracle)))
+          (values (perform-action environment "spec-check-batch" arguments) nil)))
     (error (condition)
       (values nil (format nil "spec-check-batch refused: ~A" condition)))))
 
