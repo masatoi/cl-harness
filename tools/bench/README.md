@@ -32,6 +32,8 @@ one command.
 | `run-fixture.lisp` | ONE mission, ONE dial (`legacy`, `scripted`, `guided`, `template`) in a standalone process; writes `metadata.json`, `events.jsonl` / `transcript.jsonl`, `diff.patch`, `sandbox/` |
 | `sweep.sh` | sequential sweep over repetitions × fixtures with a manifest; resumable |
 | `aggregate.py EXP [--compare BASE]` | markdown report: outcome table, per-repetition totals, mean/sd, I3 audit, paired per-fixture comparison with an exact two-sided sign test |
+| `analyze.py endings\|refusals\|repeats\|reads EXP...`, `compare BASE EXP`, `evidence EXP` | bottleneck analysis from the event logs: the layer that ended each run, refused calls by cause, repeated identical calls, read windows, paired per-run deltas, and for mined tasks whether a run read the fix's files and forms |
+| `prompt-probe.lisp` | rebuilds a guided run's last step prompt from its `events.jsonl` and samples the model on it K times (as written, with a closing format line, or under JSON mode): a prompt-level A/B in a few calls |
 
 ## Running
 

@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Bottleneck analysis of benchmark runs (tools/bench/sweep.sh output).
+
+usage: analyze.py endings  EXP...      the layer that ended each run, and counts
+       analyze.py refusals EXP...      tool calls cl-mcp refused, by cause
+       analyze.py repeats  EXP...      calls repeating an earlier identical call
+       analyze.py reads    EXP...      fs-read-file windows (count, small, median)
+       analyze.py compare  BASE EXP    paired per run: outcome, grade, calls, refusals
+       analyze.py evidence EXP         per run: scope files read, fix forms named,
+                                       edits, run-tests scoping (mined PR tasks)
+
+EXP is an experiment id under CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench)
+or a path. Reads next dials' events.jsonl and legacy's transcript.jsonl. Used for
+docs/benchmarks/results-2026-11-30-phase2-pilot.md (pilot, P2b, checkpoint).
+"""
+import collections
+import difflib
+import glob
+import json
+import os
+import re
+import statistics
+import sys
+
+BENCH = os.environ.get("CLH_BENCH_OUT") or os.path.expanduser("~/.local/share/cl-harness/bench")
+EDIT_TOOLS = ("lisp-edit-form", "lisp-patch-form", "fs-write-file")
+READ_TOOLS = ("fs-read-file", "lisp-read-file", "clgrep-search", "code-find", "code-describe",
+              "code-find-references", "fs-list-directory", "clhs-lookup")
+
+
+def exp_dir(exp):
+    return exp if os.path.isdir(os.path.join(exp, "runs")) else os.path.join(BENCH, exp)
+
+
+def run_dirs(exp):
+    return sorted(d for d in glob.glob(os.path.join(exp_dir(exp), "runs", "*"))
+                  if os.path.exists(os.path.join(d, "metadata.json")))
+
+
+def metadata(run_dir):
+    return json.load(open(os.path.join(run_dir, "metadata.json")))
+
+
+def next_actions(run_dir):
+    """Each action of a next run with its arguments, error and result text."""
+    acts, pending = [], None
+    for line in open(os.path.join(run_dir, "events.jsonl")):
+        event = json.loads(line)
+        kind, payload = event["type"], event["payload"]
+        if kind == "action":
+            pending = {"tool": payload.get("tool"), "args": payload.get("arguments") or {},
+                       "rewrites": payload.get("normalized_arguments") or {},
+                       "error": None, "text": ""}
+            acts.append(pending)
+        elif kind == "observation" and pending is not None:
+            if payload.get("error"):
+                pending["error"] = str(payload["error"])
+            result = payload.get("result") or {}
+            if isinstance(result, dict):
+                if result.get("isError"):
+                    pending["error"] = pending["error"] or json.dumps(result)[:300]
+                pending["text"] = "".join(c.get("text", "") for c in result.get("content", [])
+                                          if isinstance(c, dict))
+                structured = result.get("structuredContent") or {}
+                if isinstance(structured, dict) and structured.get("status") == "error":
+                    pending["error"] = pending["error"] or (
+                        "status error: " + str(structured.get("message") or "")[:200])
+            pending = None
+    return acts
+
+
+def legacy_actions(run_dir):
+    """Each model reply of a legacy run: a tool call, or <unparsed> for prose."""
+    acts = []
+    for line in open(os.path.join(run_dir, "transcript.jsonl")):
+        row = json.loads(line)
+        if row["type"] == "llm-response":
+            try:
+                reply = json.loads(row.get("content") or "{}")
+            except ValueError:
+                acts.append({"tool": "<unparsed>", "args": {}, "rewrites": {},
+                             "error": "unparsed reply", "text": ""})
+                continue
+            if isinstance(reply, dict) and reply.get("type") == "tool_call":
+                acts.append({"tool": reply.get("tool"), "args": reply.get("arguments") or {},
+                             "rewrites": {}, "error": None, "text": ""})
+        elif row["type"] == "tool-result" and acts:
+            if row.get("is_error"):
+                acts[-1]["error"] = row.get("error_text") or "error"
+            acts[-1]["text"] = row.get("content_summary") or ""
+    return acts
+
+
+def actions(run_dir):
+    legacy = metadata(run_dir)["dial"] == "legacy"
+    return legacy_actions(run_dir) if legacy else next_actions(run_dir)
+
+
+def correct(m):
+    return bool(m.get("grade_tests_green") and m.get("grade_acceptance_green")) \
+        if m.get("task_kind") == "pr" else m.get("outcome") == "D"
+
+
+ENDINGS = [
+    (r"clean verification green|^passed|^done", "done"),
+    (r"actions: \d+ >= \d+|max-turns|max-tool-calls|wall-clock", "budget"),
+    (r"unparseable action|max-action-parse-errors", "reply format"),
+    (r"consecutive failed patches|max-consecutive-failed-patches|max-patches", "failed patches"),
+    (r"stalled verify cycles", "stall rule"),
+    (r"identical consecutive actions", "repetition"),
+    (r"model gave up", "model gave up"),
+]
+
+
+def ending(m):
+    reason = (m.get("reason") or "").replace("\n", " ")
+    if m.get("outcome") == "D":
+        return "done"
+    if m.get("outcome") == "T":
+        return "budget"
+    for pattern, layer in ENDINGS:
+        if re.search(pattern, reason):
+            return layer
+    return "other: " + reason[:60]
+
+
+def cmd_endings(exps):
+    for exp in exps:
+        counts = collections.Counter()
+        print(f"== {exp}")
+        for d in run_dirs(exp):
+            m = metadata(d)
+            layer = ending(m)
+            counts[layer] += 1
+            mark = "✓" if correct(m) else " "
+            print(f"  {os.path.basename(d):20s} {m['outcome']}{mark} {layer:15s} "
+                  f"{(m.get('reason') or '')[:70]}")
+        print("  " + ", ".join(f"{k} {n}" for k, n in counts.most_common()))
+
+
+def refusal_cause(act):
+    error = act["error"]
+    if not error:
+        return None
+    if re.search(r"must be (a )?boolean", error):
+        return "boolean sent as null (harness, F7)"
+    if re.search(r"must be (an? )?(positive )?integer|must be a string|must be an array", error):
+        return "argument JSON type (model)"
+    if "unparsed reply" in error:
+        return "prose reply (legacy)"
+    if "nvalid regex" in error:
+        return "invalid regex (model)"
+    if "old_text not found" in error:
+        return "patch old_text not found"
+    if "required" in error and act["tool"] == "lisp-patch-form":
+        return "patch keys missing"
+    if "not found in" in error and act["tool"] == "lisp-edit-form":
+        return "edit form not found"
+    if "Unbalanced" in error or "malformed" in error or "parse error" in error:
+        return "edit content malformed"
+    if "does not exist" in error or "Directory" in error or "not permitted" in error \
+            or "The file" in error:
+        return "bad path"
+    return "other"
+
+
+def cmd_refusals(exps):
+    for exp in exps:
+        total, causes = 0, collections.Counter()
+        for d in run_dirs(exp):
+            acts = actions(d)
+            total += len(acts)
+            causes.update(c for c in map(refusal_cause, acts) if c)
+        refused = sum(causes.values())
+        print(f"== {exp}: {total} calls, {refused} refused ({100 * refused / max(total, 1):.0f}%)")
+        for cause, n in causes.most_common():
+            print(f"   {n:4d}  {cause}")
+
+
+def signature(act):
+    return act["tool"], json.dumps(act["args"], sort_keys=True)
+
+
+def cmd_repeats(exps):
+    for exp in exps:
+        total = repeated = 0
+        print(f"== {exp}")
+        for d in run_dirs(exp):
+            seen = collections.Counter()
+            acts = actions(d)
+            again = 0
+            for act in acts:
+                key = signature(act)
+                again += 1 if seen[key] else 0
+                seen[key] += 1
+            total += len(acts)
+            repeated += again
+            top = seen.most_common(1)[0] if seen else (("-", ""), 0)
+            print(f"  {os.path.basename(d):20s} {metadata(d)['outcome']} calls {len(acts):3d} "
+                  f"repeats {again:3d} most {top[1]:2d}x {top[0][0]}")
+        print(f"  total {total} calls, {repeated} repeats ({100 * repeated / max(total, 1):.0f}%)")
+
+
+def limit_of(act):
+    try:
+        return int(act["args"].get("limit"))
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_reads(exps):
+    for exp in exps:
+        reads = [a for d in run_dirs(exp) for a in actions(d) if a["tool"] == "fs-read-file"]
+        sizes = sorted(len(a["text"]) for a in reads)
+        small = sum(1 for a in reads if limit_of(a) is not None and limit_of(a) < 2000)
+        whole = sum(1 for a in reads if a["args"].get("limit") is None)
+        median = statistics.median(sizes) if sizes else 0
+        print(f"== {exp}: fs-read-file {len(reads)}, limit under 2000 chars {small}, "
+              f"no limit {whole}, median shown {median:.0f} chars")
+
+
+def run_stats(run_dir):
+    m = metadata(run_dir)
+    acts = actions(run_dir)
+    edits = [a for a in acts if a["tool"] in EDIT_TOOLS]
+    reads = [a for a in acts if a["tool"] == "fs-read-file"]
+    return dict(outcome=m["outcome"], correct=correct(m), ending=ending(m),
+                secs=round(m.get("elapsed_s") or 0), calls=len(acts),
+                refused=sum(1 for a in acts if refusal_cause(a)), reads=len(reads),
+                small=sum(1 for a in reads if limit_of(a) is not None and limit_of(a) < 2000),
+                edits=len(edits), edits_ok=sum(1 for a in edits if not a["error"]))
+
+
+def cmd_compare(base, exp):
+    base_runs = {os.path.basename(d): d for d in run_dirs(base)}
+    better = worse = same = 0
+    for name, d in ((os.path.basename(d), d) for d in run_dirs(exp)):
+        if name not in base_runs:
+            continue
+        a, b = run_stats(base_runs[name]), run_stats(d)
+        if b["correct"] and not a["correct"]:
+            better += 1
+        elif a["correct"] and not b["correct"]:
+            worse += 1
+        else:
+            same += 1
+        print(f"{name:20s} {a['outcome']}{'✓' if a['correct'] else ' '} -> "
+              f"{b['outcome']}{'✓' if b['correct'] else ' '} {b['ending']:15s}"
+              f"| calls {a['calls']:3d}->{b['calls']:3d} refused {a['refused']:2d}->{b['refused']:2d}"
+              f" | fs-read {a['reads']:2d}->{b['reads']:2d} (<2000: {a['small']:2d}->{b['small']:2d})"
+              f" | edits ok {a['edits_ok']}/{a['edits']}->{b['edits_ok']}/{b['edits']}"
+              f" | {a['secs']}s->{b['secs']}s")
+    print(f"\ncorrect better/worse/same: {better}/{worse}/{same}")
+
+
+HEAD = re.compile(r"^\((def\S*)\s+(\(?[^\s()]+)")
+
+
+def _enclosing(lines, index):
+    for j in range(min(index, len(lines) - 1), -1, -1):
+        match = HEAD.match(lines[j])
+        if match:
+            return f"{match.group(1)} {match.group(2).lstrip('(')}"
+        if lines[j].startswith("("):
+            return lines[j][:40].strip()
+    return "<top>"
+
+
+def fix_forms(task_dir):
+    """The task, the top-level forms its fix changes (approximate: the enclosing
+    column-0 form of each changed line), and the lines added and removed."""
+    task = json.load(open(os.path.join(task_dir, "task.json")))
+    forms, added, removed = set(), 0, 0
+    for rel in task.get("scope") or []:
+        before_path = os.path.join(task_dir, "fixture", rel)
+        after_path = os.path.join(task_dir, "reference", rel)
+        before = open(before_path).read().splitlines() if os.path.exists(before_path) else []
+        after = open(after_path).read().splitlines() if os.path.exists(after_path) else []
+        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                continue
+            removed += i2 - i1
+            added += j2 - j1
+            forms.update((rel, _enclosing(before, i)) for i in range(i1, i2))
+            forms.update((rel, _enclosing(after, j)) for j in range(j1, j2))
+    return task, sorted(forms), added, removed
+
+
+def cmd_evidence(exp):
+    manifest = json.load(open(os.path.join(exp_dir(exp), "manifest.json")))
+    for d in run_dirs(exp):
+        m = metadata(d)
+        task_dir = os.path.join(manifest["task_root"], m["fixture"])
+        task, forms, added, removed = fix_forms(task_dir)
+        scope = task.get("scope") or []
+        fix_names = {f.split(" ", 1)[1].lower() for _, f in forms if " " in f}
+        sandbox = os.path.join(d, "sandbox") + "/"
+        acts = actions(d)
+        read_scope, named = set(), set()
+        edits_on_fix = 0
+        for act in acts:
+            args = act["args"]
+            path = (args.get("path") or args.get("file_path") or "").replace(sandbox, "").lstrip("/")
+            if act["tool"] in ("lisp-read-file", "fs-read-file") and path in scope:
+                read_scope.add(path)
+                pattern = (args.get("name_pattern") or "").lower().strip("^$")
+                if pattern and any(pattern in n or n in pattern for n in fix_names):
+                    named.add(pattern)
+            if act["tool"] in EDIT_TOOLS and (args.get("form_name") or "").lower() in fix_names:
+                edits_on_fix += 1
+        edits = [a for a in acts if a["tool"] in EDIT_TOOLS]
+        runs = [a for a in acts if a["tool"] == "run-tests"]
+        print(f"--- {os.path.basename(d)} [+{added}/-{removed}, {len(forms)} forms, "
+              f"{len(scope)} files] {m['outcome']} {ending(m)}")
+        print(f"  read scope {sorted(read_scope)}; fix forms named {sorted(named)}")
+        print(f"  edits {len(edits)} (ok {sum(1 for a in edits if not a['error'])}, on fix forms "
+              f"{edits_on_fix}); run-tests {len(runs)} (scoped "
+              f"{sum(1 for a in runs if a['args'].get('test') or a['args'].get('tests'))})")
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit(__doc__)
+    command, args = argv[1], argv[2:]
+    if command == "compare" and len(args) == 2:
+        cmd_compare(*args)
+    elif command == "evidence" and len(args) == 1:
+        cmd_evidence(args[0])
+    elif command in ("endings", "refusals", "repeats", "reads") and args:
+        globals()["cmd_" + command](args)
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
