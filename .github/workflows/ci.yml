@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  LISP: sbcl-bin/2.5.0
+
+jobs:
+  unit:
+    # cl-harness/tests (legacy + agent core + offline golden compat suite) and
+    # cl-harness-next/tests. No subprocess: every cl-mcp response here is a
+    # canned or golden one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") :inherit-configuration)'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Roswell
+        run: |
+          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+          echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: |
+          ros config set dynamic-space-size 4096
+          ros install rove
+      - name: cl-harness/tests
+        run: rove cl-harness.asd
+      - name: cl-harness-next/tests
+        run: rove cl-harness-next.asd
+
+  compile:
+    # Recompile every cl-harness subsystem from source; a full WARNING fails.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") :inherit-configuration)'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Roswell
+        run: |
+          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+          echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: |
+          ros config set dynamic-space-size 4096
+          ros install rove
+      - name: Compile check
+        run: ros run --load tools/ci/compile-check.lisp
+
+  compat-live:
+    # The compat scenarios against a REAL cl-mcp subprocess (and cl-spec's
+    # tool group), judged by the same expectations as the golden suite.
+    # cl-mcp main catches drift before a cl-mcp release; the release tag
+    # keeps the supported floor honest. cl-spec is not in Quicklisp.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cl-mcp-ref: [ main, v3.3.0 ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Roswell
+        run: |
+          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+          echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
+      - name: Fetch cl-mcp and cl-spec
+        run: |
+          git clone --quiet --depth 1 --branch "${{ matrix.cl-mcp-ref }}" \
+            https://github.com/cl-ai-project/cl-mcp.git "$RUNNER_TEMP/cl-mcp"
+          git clone --quiet --depth 1 https://github.com/masatoi/cl-spec.git "$RUNNER_TEMP/cl-spec"
+          echo "cl-mcp $(git -C "$RUNNER_TEMP/cl-mcp" rev-parse HEAD)"
+          echo "cl-spec $(git -C "$RUNNER_TEMP/cl-spec" rev-parse HEAD)"
+      - name: Install dependencies
+        env:
+          CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") (:directory "${{ runner.temp }}/cl-mcp/") (:directory "${{ runner.temp }}/cl-spec/") :inherit-configuration)'
+        run: |
+          ros config set dynamic-space-size 4096
+          ros install rove
+          # Fetch and compile cl-mcp's, cl-spec's and cl-harness's Quicklisp
+          # dependencies once, so the live suite's servers start warm.
+          ros run -e '(ql:quickload (list :cl-mcp :cl-spec/check-it :cl-harness/compat) :silent t)' -q
+      - name: Live compat suite
+        env:
+          CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") :inherit-configuration)'
+          CL_HARNESS_COMPAT_CL_MCP_DIR: ${{ runner.temp }}/cl-mcp
+          CL_HARNESS_COMPAT_CL_SPEC_DIR: ${{ runner.temp }}/cl-spec
+        run: ros run --load tools/compat/run-live.lisp
