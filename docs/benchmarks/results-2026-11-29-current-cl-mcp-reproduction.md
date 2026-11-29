@@ -13,9 +13,15 @@ schema drift did show up: in 39% of its calls, guided filled in the `agent_id`
 argument that cl-mcp 3.3 added to every tool. That was fixed (F6), and now 0
 calls fill it in. No DONE was ever reached without a green clean-image gate (I3: 0 violations in 156
 next runs). Blind guided stopped mainly when it repeated the same action. Two causes were
-found and fixed. One was reloading after a patch: fixing it raised blind guided
-from 7.75 to **11.00/12** (S4, n=4, paired sign test p = 0.016). The other was
-re-reading a file whose view excerpt stops at 480 chars; S5 measures that fix.
+found and fixed:
+
+- **Reloading after a patch.** Fixing it raised blind guided from 7.75 to
+  **11.00/12** (S4, n=4, paired sign test p = 0.016).
+- **Re-reading a file whose view excerpt stopped at 480 chars.** With that
+  fixed (S5, 10.75/12), no run loops on re-reads any more.
+
+What stops guided now is the next layer: tool-call construction, and fixing
+only some of several sites.
 
 ## Setup
 
@@ -39,7 +45,7 @@ re-reading a file whose view excerpt stops at 480 chars; S5 measures that fix.
 | S2 | e4ab6ff | e22cf9e (3.3) | 358141c | the server only |
 | S3 | d17967b | e22cf9e | 358141c | the compat fixes F1–F6 |
 | S4 | d17697c | e22cf9e | 358141c | S3 + N-1, refusals counted, H-load |
-| S5 | a49dd79 | e22cf9e | 358141c | S4 + whole-file source facts (queued) |
+| S5 | a49dd79 | e22cf9e | 358141c | S4 + whole-file source facts |
 
 ## Results
 
@@ -160,7 +166,38 @@ both fixtures the file is about 550 bytes and the buggy form starts after char
 480. In 009 the agent wrote that "the truncated view showed the bug" but it
 needed the exact text for `old_text`. This is the excerpt bound that S5 removes.
 
-## S5
+## S5: whole-file source facts
 
-Queued after Phase 1.5's template runs: S4 + whole-file source facts (a49dd79), the same
-runner, n=4. Appended here when it finishes.
+S5 = a49dd79 = S4 plus a source fact that keeps up to 8000 chars of a read. Of the
+commits in between, this is the only one that affects guided on these
+fixtures. Same runner, n=4:
+
+| | r1 | r2 | r3 | r4 | mean (sd) |
+|---|---|---|---|---|---|
+| S4 | 11 | 12 | 11 | 10 | 11.00 (0.82) |
+| S5 | 11 | 10 | 11 | 11 | 10.75 (0.50) |
+
+Per fixture, S5 vs S4: 2 improved, 2 worsened, 8 unchanged (p = 1.000). The
+target failure is gone: no run was parked on a re-read loop (S4 had 4), and
+008 and 009 went to 4/4. The two that worsened moved by layer, not by this
+change:
+
+- **003-missing-import (4/4 → 0/4).** The test file (365 bytes) fits the old
+  480-char excerpt, so its view did not change. The fixture needs three edits:
+  the `:import-from` typo and both call sites in the deftest body
+  (`(add-tow 5)`, `(add-tow 0)`). The S5 runs ended as follows:
+  - r1: fixed only the import;
+  - r3: fixed the import and one call;
+  - r2, r4: never built valid `lisp-patch-form` arguments (form_type and
+    form_name missing; `patches` passed together with the other fields).
+
+  All four parked with the suite still red. S4 r1 fixed all three. This fixture
+  moves a lot from set to set (2/4, 4/4, 0/4 in S3, S4, S5). Its misses are
+  tool-call construction and fixing only some of the sites, which is the next
+  layer.
+- 001-wrong-operator went from 4/4 to 3/4; one run hit stalled verify cycles.
+
+Across the two sets with the reload fix (S4 + S5, n=8), blind guided averages
+**10.9/12**, against 7.75 before it. The non-DONE runs left are spread over
+tool-call construction (patch arguments), multi-site fixes, and verify loops.
+None of the three loop types found in S3 recurs.
