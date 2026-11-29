@@ -36,6 +36,8 @@
   (:import-from #:cl-harness/src/agent/governor
                 #:governor)
   (:import-from #:cl-harness/src/agent/model-profile
+                #:find-model-profile
+                #:model-profile-api
                 #:make-profiled-provider)
   (:import-from #:cl-harness/src/agent/judge
                 #:make-judge-fn)
@@ -51,7 +53,8 @@
   (:export #:run-mission-spec
            #:prepare-mission-worktree
            #:commit-mission-worktree
-           #:mission-acceptance-fn))
+           #:mission-acceptance-fn
+           #:provider-from-environment))
 
 (in-package #:cl-harness-next/src/mission-run)
 
@@ -131,14 +134,32 @@ the API oracle, when SPEC keeps an API, for CAPTURE-API-BASELINE."
                              (and api-fn (funcall api-fn mode)))))
               api-oracle))))
 
-(defun %provider-from-environment ()
-  (flet ((need (name)
-           (or (uiop:getenv name)
-               (error "~A is not set: the mission needs an OpenAI-compatible endpoint" name))))
-    (make-profiled-provider :base-url (need "CL_HARNESS_LLM_BASE_URL")
-                            :api-key (need "CL_HARNESS_LLM_API_KEY")
-                            :model (need "CL_HARNESS_LLM_MODEL")
-                            :purpose :action)))
+(defun provider-from-environment (&key (getenv #'uiop:getenv))
+  "The mission's provider, from the environment variables GETENV (a function of
+a name returning its value or NIL) reads; an empty value counts as unset.
+CL_HARNESS_LLM_MODEL names the model. A Claude model (its profile's api is
+:anthropic) takes ANTHROPIC_API_KEY and, when set, ANTHROPIC_BASE_URL;
+CL_HARNESS_LLM_BASE_URL and _API_KEY belong to the OpenAI-compatible endpoint,
+so they are never sent to it. Any other model takes CL_HARNESS_LLM_BASE_URL and
+_API_KEY. A missing variable is an error that names it."
+  (labels ((value (name)
+             (let ((value (funcall getenv name)))
+               (and (stringp value) (plusp (length value)) value)))
+           (need (name why)
+             (or (value name) (error "~A is not set: ~A" name why))))
+    (let ((model (need "CL_HARNESS_LLM_MODEL" "the mission needs a model")))
+      (if (eq :anthropic (model-profile-api (find-model-profile model)))
+          (make-profiled-provider
+           :base-url (value "ANTHROPIC_BASE_URL")
+           :api-key (need "ANTHROPIC_API_KEY" "a Claude model needs an Anthropic API key")
+           :model model
+           :purpose :action)
+          (make-profiled-provider
+           :base-url (need "CL_HARNESS_LLM_BASE_URL"
+                           "the mission needs an OpenAI-compatible endpoint")
+           :api-key (need "CL_HARNESS_LLM_API_KEY" "the mission needs the endpoint's API key")
+           :model model
+           :purpose :action)))))
 
 (defun %cl-mcp-environment (spec root log)
   "A stdio cl-mcp rooted at ROOT (the worktree), with SPEC's scope and
@@ -180,8 +201,8 @@ or not — a parked mission's attempt is part of its handoff. The event log, the
 report (JSON and Markdown) and the worktree live in a directory under
 STATE-ROOT (default ~/.local/share/cl-harness/missions/).
 
-PROVIDER defaults to MAKE-PROFILED-PROVIDER on CL_HARNESS_LLM_BASE_URL,
-_API_KEY and _MODEL. STEP-FN (prompt → reply) and ENVIRONMENT-FACTORY
+PROVIDER defaults to PROVIDER-FROM-ENVIRONMENT (CL_HARNESS_LLM_MODEL, and the
+endpoint's URL and key, or ANTHROPIC_API_KEY for a Claude model). STEP-FN (prompt → reply) and ENVIRONMENT-FACTORY
 ((root log) → environment) replace the model and cl-mcp in tests."
   (multiple-value-bind (worktree mission-dir branch)
       (prepare-mission-worktree spec :state-root state-root)
@@ -198,7 +219,7 @@ _API_KEY and _MODEL. STEP-FN (prompt → reply) and ENVIRONMENT-FACTORY
            (queue (make-instance 'mission-queue)))
       (multiple-value-bind (acceptance api-oracle) (mission-acceptance-fn spec)
         (let ((step-fn (or step-fn
-                           (make-judge-fn (or provider (%provider-from-environment))
+                           (make-judge-fn (or provider (provider-from-environment))
                                           :system-prompt +guided-system-prompt+))))
           (enqueue-mission queue mission)
           (format stream "~&;; mission ~A: worktree ~A, branch ~A~%" (mission-spec-id spec)

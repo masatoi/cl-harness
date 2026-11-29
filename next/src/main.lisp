@@ -126,6 +126,8 @@
                 #:make-kernel
                 #:make-mcp-client
                 #:make-openai-provider
+                #:make-anthropic-provider
+                #:anthropic-provider
                 #:make-profiled-provider
                 #:find-model-profile
                 #:make-standard-world-model
@@ -408,6 +410,8 @@
    #:make-kernel
    #:make-mcp-client
    #:make-openai-provider
+   #:make-anthropic-provider
+   #:anthropic-provider
    #:make-profiled-provider
    #:find-model-profile
    #:run-mission-spec

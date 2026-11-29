@@ -196,6 +196,10 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 ;;; 2026-11-30 Phase 2）を付ける。返答が Lisp コードの呼び出し（template の
 ;;; snippet、authoring の author-fn）には JSON モードを付けない :purpose :code の
 ;;; provider を別に作る。
+;;; Claude のモデル（"claude-opus-5-5" など）は Anthropic Messages API に送る
+;;; （有料）。:base-url を省くと https://api.anthropic.com、:api-key は
+;;; ANTHROPIC_API_KEY の値。effort high・max_tokens 16000、temperature は送らない
+;;; （docs/superpowers/specs/2026-11-30-anthropic-adapter-design.md）。
 (defun provider (purpose)
   (make-profiled-provider
    :base-url (env-or-die "CL_HARNESS_LLM_BASE_URL")
@@ -297,7 +301,8 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 | 部品 | 関数 / クラス | 役割 |
 |------|---------------|------|
 | LLM プロバイダ | `make-openai-provider` | `base-url` / `api-key` / `model` は必須。`max-tokens`（既定 8192）、`extra-body`、`reasoning-effort` は任意。 |
-| モデル別の既定値 | `make-profiled-provider` | `make-openai-provider` と同じ必須キーに `:purpose`（`:action` / `:code`）。`find-model-profile` が選んだプロファイル（`*model-profiles*`）の thinking・JSON モード・max-tokens を付ける。 |
+| Claude | `make-anthropic-provider` | Anthropic Messages API。`api-key` は必須。`model`（既定 `claude-opus-5-5`）、`max-tokens`（既定 16000）、`effort`、`fallbacks`（対応するモデルでは既定 `"default"`）、`betas` は任意。`temperature` と `thinking` は送らない。 |
+| モデル別の既定値 | `make-profiled-provider` | `make-openai-provider` と同じ必須キーに `:purpose`（`:action` / `:code`）。`find-model-profile` が選んだプロファイル（`*model-profiles*`）の thinking・JSON モード・effort・max-tokens を付ける。Claude のモデルなら `make-anthropic-provider` を使う（`:base-url` は省ける）。 |
 | diagnose-fn | `make-judge-fn` | `provider` と `:system-prompt` から「文字列→文字列」関数を作る。scripted の `:diagnose-fn` 契約に一致。 |
 | environment | `make-cl-mcp-environment` | `:command` 省略で既定 stdio cl-mcp を spawn。`:condition` で許可ツール集合を選ぶ（`:file-only` / `:generic-mcp` / `:runtime-native`）。`:event-log` で記録。 |
 | policy | `scripted-fix-policy` | 必須 `:system` `:test-system` `:diagnose-fn`。`:clear-fasls t` は両検証オラクルに伝播。 |

@@ -10,11 +10,18 @@
                 #:make-mcp-client)
   (:import-from #:cl-harness/src/agent/environment
                 #:make-cl-mcp-environment)
+  (:import-from #:cl-harness/src/agent/model
+                #:openai-compatible-provider
+                #:provider-base-url
+                #:provider-api-key)
+  (:import-from #:cl-harness/src/agent/anthropic
+                #:anthropic-provider)
   (:import-from #:cl-harness-next/src/mission-run
                 #:run-mission-spec
                 #:prepare-mission-worktree
                 #:commit-mission-worktree
-                #:mission-acceptance-fn))
+                #:mission-acceptance-fn
+                #:provider-from-environment))
 
 (in-package #:cl-harness-next/tests/mission-run-test)
 
@@ -89,6 +96,42 @@ directory for missions; both removed afterwards."
       (ok api-oracle)
       (ok (null (funcall fn :incremental)))
       (ok (equal (list api-oracle) (funcall fn :clean))))))
+
+(deftest the-provider-comes-from-the-environment
+  (flet ((provider (&rest variables)
+           (provider-from-environment
+            :getenv (lambda (name) (cdr (assoc name variables :test #'string=))))))
+    (testing "a Claude model takes the Anthropic key, not the local endpoint's settings"
+      (let ((claude (provider (cons "CL_HARNESS_LLM_MODEL" "claude-opus-5-5")
+                              (cons "CL_HARNESS_LLM_BASE_URL" "http://localhost:8000/v1")
+                              (cons "CL_HARNESS_LLM_API_KEY" "dummy")
+                              (cons "ANTHROPIC_API_KEY" "sk-ant-test"))))
+        (ok (typep claude 'anthropic-provider))
+        (ok (equal "https://api.anthropic.com" (provider-base-url claude)))
+        (ok (equal "sk-ant-test" (provider-api-key claude)))))
+    (testing "ANTHROPIC_BASE_URL when it is set, and an empty value counts as unset"
+      (ok (equal "http://localhost:4000"
+                 (provider-base-url (provider (cons "CL_HARNESS_LLM_MODEL" "claude-opus-5-5")
+                                              (cons "ANTHROPIC_API_KEY" "sk-ant-test")
+                                              (cons "ANTHROPIC_BASE_URL" "http://localhost:4000")))))
+      (ok (equal "https://api.anthropic.com"
+                 (provider-base-url (provider (cons "CL_HARNESS_LLM_MODEL" "claude-opus-5-5")
+                                              (cons "ANTHROPIC_API_KEY" "sk-ant-test")
+                                              (cons "ANTHROPIC_BASE_URL" ""))))))
+    (testing "a Claude model without ANTHROPIC_API_KEY is refused, naming the variable"
+      (ok (search "ANTHROPIC_API_KEY"
+                  (handler-case (progn (provider (cons "CL_HARNESS_LLM_MODEL" "claude-opus-5-5")
+                                                 (cons "CL_HARNESS_LLM_API_KEY" "dummy"))
+                                       "")
+                    (error (condition) (princ-to-string condition))))))
+    (testing "any other model takes the OpenAI-compatible endpoint"
+      (let ((local (provider (cons "CL_HARNESS_LLM_MODEL" "/models/Qwen3.8-27B-NVFP4")
+                             (cons "CL_HARNESS_LLM_BASE_URL" "http://localhost:8000/v1")
+                             (cons "CL_HARNESS_LLM_API_KEY" "dummy")
+                             (cons "ANTHROPIC_API_KEY" "sk-ant-test"))))
+        (ok (typep local 'openai-compatible-provider))
+        (ok (equal "http://localhost:8000/v1" (provider-base-url local)))
+        (ok (equal "dummy" (provider-api-key local)))))))
 
 (defclass red-transport (mcp-transport)
   ()

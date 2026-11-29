@@ -3,7 +3,12 @@
 ;;;;   CL_HARNESS_LLM_BASE_URL=... CL_HARNESS_LLM_API_KEY=... CL_HARNESS_LLM_MODEL=... \
 ;;;;   CLH_MISSION_SPEC=mission.json ros run --load tools/mission-run.lisp
 ;;;;
-;;;; (ros run --load does not pass script arguments on, hence the variable.)
+;;;; A Claude model (CL_HARNESS_LLM_MODEL=claude-opus-5-5, say) goes to the Anthropic
+;;;; Messages API instead, and those calls are paid: it takes ANTHROPIC_API_KEY (and
+;;;; ANTHROPIC_BASE_URL when set), never the two CL_HARNESS_LLM_ variables above,
+;;;; which name the OpenAI-compatible endpoint.
+;;;;
+;;;; (ros run --load does not pass script arguments on, hence the variables.)
 ;;;;
 ;;;; The spec format is docs/superpowers/specs/2026-11-30-mission-spec-and-report-design.md §1.
 ;;;; The mission works in a git worktree of the spec's project, on a new branch

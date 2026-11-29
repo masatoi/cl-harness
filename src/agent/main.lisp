@@ -168,6 +168,9 @@
                 #:model-error
                 #:model-error-message
                 #:model-error-type)
+  (:import-from #:cl-harness/src/agent/anthropic
+                #:anthropic-provider
+                #:make-anthropic-provider)
   (:import-from #:cl-harness/src/agent/action
                 #:parse-action
                 #:agent-action
@@ -380,6 +383,8 @@
    #:make-kernel
    #:make-mcp-client
    #:make-openai-provider
+   #:make-anthropic-provider
+   #:anthropic-provider
    #:make-profiled-provider
    #:make-model-profile
    #:model-profile
