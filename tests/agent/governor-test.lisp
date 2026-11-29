@@ -26,6 +26,7 @@
                 #:governor-identical-action-run
                 #:governor-breaches
                 #:governor-started
+                #:governor-spent-usd
                 #:check-governor
                 #:reset-governor-progress
                 #:progress-stalled
@@ -184,6 +185,35 @@
     (let ((breach (find :budget (governor-breaches governor) :key #'car)))
       (ok breach)
       (ok (search "seconds: 601 >= 600" (cdr breach))))))
+
+(deftest the-usd-budget-folds-the-model-usage
+  ;; Phase 6 cost budget: what was spent is what the logged model_usage
+  ;; metrics cost (so a resumed mission keeps it), and a step is not taken
+  ;; when the last call's reservation no longer fits.
+  (let ((governor (make-instance 'governor :max-usd 1)))
+    (flet ((usage (usd reserve seq)
+             (apply-event governor
+                          (make-harness-event :metric
+                                              (%hash "kind" "model_usage"
+                                                     "usd" usd "reserve_usd" reserve)
+                                              :seq seq))))
+      (usage 0.3d0 0.4d0 1)
+      (ok (null (governor-breaches governor)))
+      (ok (< (abs (- 0.3d0 (governor-spent-usd governor))) 1d-9))
+      (testing "a call at no known price adds nothing"
+        (usage nil nil 2)
+        (ok (< (abs (- 0.3d0 (governor-spent-usd governor))) 1d-9)))
+      (usage 0.35d0 0.4d0 3)
+      (let ((breach (find :budget (governor-breaches governor) :key #'car)))
+        (ok breach)
+        (ok (search "usd: $0.65 spent + $0.40 for the next call > $1.00" (cdr breach))))))
+  (testing "without a budget, spending breaches nothing"
+    (let ((governor (make-instance 'governor)))
+      (apply-event governor (make-harness-event :metric
+                                                (%hash "kind" "model_usage"
+                                                       "usd" 50d0 "reserve_usd" 1d0)
+                                                :seq 1))
+      (ok (null (governor-breaches governor))))))
 
 (deftest evaluate-reports-breaches
   (let ((governor (make-instance 'governor

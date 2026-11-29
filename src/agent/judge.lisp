@@ -7,9 +7,10 @@
 (defpackage #:cl-harness/src/agent/judge
   (:use #:cl)
   (:import-from #:cl-harness/src/agent/model
-                #:complete-chat
                 #:make-chat-message
                 #:chat-response-content)
+  (:import-from #:cl-harness/src/agent/usage
+                #:call-model)
   (:export #:make-judge-fn
            #:make-snippet-fn))
 
@@ -18,14 +19,15 @@
 (defun make-judge-fn (provider &key system-prompt)
   "Return a judge function (prompt-string → response-string) backed by
 PROVIDER. SYSTEM-PROMPT, when supplied, is prepended as a system
-message. MODEL-ERRORs propagate — the review oracle's evaluate already
-fails closed on judge errors."
+message. Each call goes through CALL-MODEL, so a kernel step records its
+usage and holds it to the mission's budget. MODEL-ERRORs propagate — the
+review oracle's evaluate already fails closed on judge errors."
   (lambda (prompt)
     (let ((messages (append (when system-prompt
                               (list (make-chat-message "system"
                                                        system-prompt)))
                             (list (make-chat-message "user" prompt)))))
-      (chat-response-content (complete-chat provider messages)))))
+      (chat-response-content (call-model provider messages)))))
 
 (defun make-snippet-fn (provider)
   "Return a 2-arg snippet function (system-prompt user-prompt →

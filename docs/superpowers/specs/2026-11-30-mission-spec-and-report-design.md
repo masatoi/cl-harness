@@ -61,6 +61,7 @@ JSON ファイル。例:
 | `protected` | | 編集してはいけないディレクトリ(既存の protected-paths) | `["tests/"]` |
 | `keep_api` | | 公開 API を保つパッケージ。最終ゲートで、export された記号とその lambda list を mission 開始時と比べる | なし |
 | `budget.actions` / `budget.minutes` | | governor の action 上限と、壁時計の上限 | 80 / 30 |
+| `budget.usd` | 料金の分かるモデルでは ○ | model 呼び出しの費用の上限(USD)。料金の分からないモデルに付けると拒否する(`2026-11-30-cost-budget-design.md` §3) | なし |
 
 - **読み込み:** `read-mission-spec`(パス)と `parse-mission-spec`(ハッシュ表)で `mission-spec` 構造体にする。
 - **不正な spec:** `mission-spec-error` を出す。メッセージにはフィールド名を入れる。

@@ -17,7 +17,9 @@
                 #:mission-spec-protected
                 #:mission-spec-keep-api
                 #:mission-spec-budget-actions
-                #:mission-spec-budget-minutes)
+                #:mission-spec-budget-minutes
+                #:mission-spec-budget-usd
+                #:mission-spec-error)
   (:import-from #:cl-harness/src/agent/mission-report
                 #:build-mission-report
                 #:render-mission-report)
@@ -35,6 +37,12 @@
                 #:*default-stdio-command*)
   (:import-from #:cl-harness/src/agent/governor
                 #:governor)
+  (:import-from #:cl-harness/src/agent/model
+                #:provider-model)
+  (:import-from #:cl-harness/src/agent/usage
+                #:find-model-price
+                #:model-price-input
+                #:model-price-output)
   (:import-from #:cl-harness/src/agent/model-profile
                 #:find-model-profile
                 #:model-profile-api
@@ -54,7 +62,8 @@
            #:prepare-mission-worktree
            #:commit-mission-worktree
            #:mission-acceptance-fn
-           #:provider-from-environment))
+           #:provider-from-environment
+           #:check-mission-budget))
 
 (in-package #:cl-harness-next/src/mission-run)
 
@@ -161,6 +170,25 @@ _API_KEY. A missing variable is an error that names it."
            :model model
            :purpose :action)))))
 
+(defun check-mission-budget (spec provider)
+  "Signal MISSION-SPEC-ERROR when SPEC's cost budget does not fit PROVIDER's
+model: a model with a known price needs budget.usd (what a mission may spend is
+the user's call), and a budget on a model without a known price could not be
+kept (2026-11-30-cost-budget-design.md §3)."
+  (let* ((model (provider-model provider))
+         (price (find-model-price model))
+         (usd (mission-spec-budget-usd spec)))
+    (cond ((and price (null usd))
+           (error 'mission-spec-error
+                  :message (format nil "budget.usd is required: ~A is a paid model ($~,2F in, ~
+$~,2F out per million tokens)"
+                                   model (model-price-input price) (model-price-output price))))
+          ((and usd (null price))
+           (error 'mission-spec-error
+                  :message (format nil "budget.usd is set, but no price is known for ~A, so ~
+the budget could not be kept"
+                                   model))))))
+
 (defun %cl-mcp-environment (spec root log)
   "A stdio cl-mcp rooted at ROOT (the worktree), with SPEC's scope and
 protections, and cl-spec's tools when SPEC names contracts."
@@ -196,84 +224,90 @@ The mission works in a git worktree of SPEC's project, on a fresh branch from
 HEAD; the project's own working tree is never written (I4). The guided dial
 runs there with SPEC's scope and protected paths, its acceptance (the test
 system green in a clean image, plus the contracts and the public API it names)
-and its budget. Whatever the mission changed is committed on the branch, done
-or not — a parked mission's attempt is part of its handoff. The event log, the
-report (JSON and Markdown) and the worktree live in a directory under
-STATE-ROOT (default ~/.local/share/cl-harness/missions/).
+and its budget: actions, minutes and, for a paid model, USD (a paid model
+without budget.usd is refused before anything starts; CHECK-MISSION-BUDGET).
+Whatever the mission changed is committed on the branch, done or not — a
+parked mission's attempt is part of its handoff. The event log, the report
+(JSON and Markdown) and the worktree live in a directory under STATE-ROOT
+(default ~/.local/share/cl-harness/missions/).
 
 PROVIDER defaults to PROVIDER-FROM-ENVIRONMENT (CL_HARNESS_LLM_MODEL, and the
-endpoint's URL and key, or ANTHROPIC_API_KEY for a Claude model). STEP-FN (prompt → reply) and ENVIRONMENT-FACTORY
-((root log) → environment) replace the model and cl-mcp in tests."
-  (multiple-value-bind (worktree mission-dir branch)
-      (prepare-mission-worktree spec :state-root state-root)
-    (let* ((log-path (merge-pathnames "events.jsonl" mission-dir))
-           (root (uiop:native-namestring worktree))
-           (started (get-internal-real-time))
-           (mission (make-instance 'mission
-                                   :id (mission-spec-id spec)
-                                   :goal (mission-spec-goal spec)
-                                   :acceptance-criteria
-                                   (cons (format nil "~A is green" (mission-spec-test-system spec))
-                                         (mission-spec-acceptance-tests spec))
-                                   :log-path log-path))
-           (queue (make-instance 'mission-queue)))
-      (multiple-value-bind (acceptance api-oracle) (mission-acceptance-fn spec)
-        (let ((step-fn (or step-fn
-                           (make-judge-fn (or provider (provider-from-environment))
-                                          :system-prompt +guided-system-prompt+))))
-          (enqueue-mission queue mission)
-          (format stream "~&;; mission ~A: worktree ~A, branch ~A~%" (mission-spec-id spec)
-                  root branch)
-          (multiple-value-bind (status reason)
-              (run-mission
-               mission queue
-               :environment-factory
-               (lambda (m log)
-                 (declare (ignore m))
-                 (let ((environment (if environment-factory
-                                        (funcall environment-factory root log)
-                                        (%cl-mcp-environment spec root log))))
-                   (%capture-baselines spec environment acceptance api-oracle)
-                   environment))
-               :policy-factory
-               (lambda (m)
-                 (declare (ignore m))
-                 (make-instance 'guided-policy
-                                :system (mission-spec-system spec)
-                                :test-system (mission-spec-test-system spec)
-                                :step-fn step-fn
-                                :acceptance-oracles-fn acceptance
-                                :clear-fasls t))
-               :governor-factory
-               (lambda (m)
-                 (declare (ignore m))
-                 (make-instance 'governor
-                                :max-actions (mission-spec-budget-actions spec)
-                                :max-seconds (round (* 60 (mission-spec-budget-minutes spec)))
-                                :max-consecutive-failed-patches 4
-                                :max-consecutive-identical-actions 5))
-               :max-steps 400)
-            (let* ((seconds (round (- (get-internal-real-time) started)
-                                   internal-time-units-per-second))
-                   (commit (commit-mission-worktree
-                            worktree (format nil "cl-harness: ~A [~(~A~)]~%~%~A~%~%~A"
-                                             (mission-spec-id spec) status
-                                             (%first-line (mission-spec-goal spec))
-                                             (or reason ""))))
-                   (report (build-mission-report log-path :spec spec :status status
-                                                          :reason (or reason
-                                                                      (mission-reason mission))
-                                                          :seconds seconds))
-                   (markdown (render-mission-report report))
-                   (report-path (merge-pathnames "report.md" mission-dir)))
-              (setf (gethash "branch" (gethash "mission" report)) branch
-                    (gethash "commit" (gethash "mission" report)) commit)
-              (with-open-file (out (merge-pathnames "report.json" mission-dir)
-                                   :direction :output :if-exists :supersede)
-                (yason:encode report out))
-              (with-open-file (out report-path :direction :output :if-exists :supersede)
-                (write-string markdown out)
-                (format out "~%- branch: ~A~@[ (commit ~A)~]~%" branch commit))
-              (format stream "~&~A~%- branch: ~A~@[ (commit ~A)~]~%- report: ~A~%"
-                      markdown branch commit (uiop:native-namestring report-path))
-              (values status report-path branch))))))))
+endpoint's URL and key, or ANTHROPIC_API_KEY for a Claude model). STEP-FN
+(prompt → reply) and ENVIRONMENT-FACTORY ((root log) → environment) replace the
+model and cl-mcp in tests."
+  (let ((provider (and (null step-fn) (or provider (provider-from-environment)))))
+    (when provider
+      (check-mission-budget spec provider))
+    (multiple-value-bind (worktree mission-dir branch)
+        (prepare-mission-worktree spec :state-root state-root)
+      (let* ((log-path (merge-pathnames "events.jsonl" mission-dir))
+             (root (uiop:native-namestring worktree))
+             (started (get-internal-real-time))
+             (mission (make-instance 'mission
+                                     :id (mission-spec-id spec)
+                                     :goal (mission-spec-goal spec)
+                                     :acceptance-criteria
+                                     (cons (format nil "~A is green" (mission-spec-test-system spec))
+                                           (mission-spec-acceptance-tests spec))
+                                     :log-path log-path))
+             (queue (make-instance 'mission-queue)))
+        (multiple-value-bind (acceptance api-oracle) (mission-acceptance-fn spec)
+          (let ((step-fn (or step-fn
+                             (make-judge-fn provider :system-prompt +guided-system-prompt+))))
+            (enqueue-mission queue mission)
+            (format stream "~&;; mission ~A: worktree ~A, branch ~A~%" (mission-spec-id spec)
+                    root branch)
+            (multiple-value-bind (status reason)
+                (run-mission
+                 mission queue
+                 :environment-factory
+                 (lambda (m log)
+                   (declare (ignore m))
+                   (let ((environment (if environment-factory
+                                          (funcall environment-factory root log)
+                                          (%cl-mcp-environment spec root log))))
+                     (%capture-baselines spec environment acceptance api-oracle)
+                     environment))
+                 :policy-factory
+                 (lambda (m)
+                   (declare (ignore m))
+                   (make-instance 'guided-policy
+                                  :system (mission-spec-system spec)
+                                  :test-system (mission-spec-test-system spec)
+                                  :step-fn step-fn
+                                  :acceptance-oracles-fn acceptance
+                                  :clear-fasls t))
+                 :governor-factory
+                 (lambda (m)
+                   (declare (ignore m))
+                   (make-instance 'governor
+                                  :max-actions (mission-spec-budget-actions spec)
+                                  :max-seconds (round (* 60 (mission-spec-budget-minutes spec)))
+                                  :max-usd (mission-spec-budget-usd spec)
+                                  :max-consecutive-failed-patches 4
+                                  :max-consecutive-identical-actions 5))
+                 :max-steps 400)
+              (let* ((seconds (round (- (get-internal-real-time) started)
+                                     internal-time-units-per-second))
+                     (commit (commit-mission-worktree
+                              worktree (format nil "cl-harness: ~A [~(~A~)]~%~%~A~%~%~A"
+                                               (mission-spec-id spec) status
+                                               (%first-line (mission-spec-goal spec))
+                                               (or reason ""))))
+                     (report (build-mission-report log-path :spec spec :status status
+                                                            :reason (or reason
+                                                                        (mission-reason mission))
+                                                            :seconds seconds))
+                     (markdown (render-mission-report report))
+                     (report-path (merge-pathnames "report.md" mission-dir)))
+                (setf (gethash "branch" (gethash "mission" report)) branch
+                      (gethash "commit" (gethash "mission" report)) commit)
+                (with-open-file (out (merge-pathnames "report.json" mission-dir)
+                                     :direction :output :if-exists :supersede)
+                  (yason:encode report out))
+                (with-open-file (out report-path :direction :output :if-exists :supersede)
+                  (write-string markdown out)
+                  (format out "~%- branch: ~A~@[ (commit ~A)~]~%" branch commit))
+                (format stream "~&~A~%- branch: ~A~@[ (commit ~A)~]~%- report: ~A~%"
+                        markdown branch commit (uiop:native-namestring report-path))
+                (values status report-path branch)))))))))

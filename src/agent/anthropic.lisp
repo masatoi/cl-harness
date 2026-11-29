@@ -17,6 +17,8 @@
                 #:socket-error)
   (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
+  ;; No symbols: the dependency on yason, whose YASON:ENCODE writes the body.
+  (:import-from #:yason)
   (:import-from #:cl-harness/src/agent/model
                 #:model-provider
                 #:chat-response
@@ -72,10 +74,12 @@ Others, Claude Haiku 5.5 among them, refuse a fallbacks field.")
   "The values of output_config.effort.")
 
 (defparameter +retriable-kinds+
-  '(:http-server-error :rate-limited :transport-timeout :transport-unavailable :empty-content)
+  '(:http-server-error :rate-limited :transport-timeout :transport-unavailable)
   "The MODEL-ERROR kinds the provider retries: what the Anthropic SDKs retry (5xx,
 529 overloaded among them; 429 other than the spend cap; timeouts and dropped
-connections), and a reply without text, as the OpenAI-compatible provider does.")
+connections) — failures that were not billed. A reply without text was billed,
+so it is not resent here: it goes to the caller, CALL-MODEL records its usage,
+and OBTAIN-ACTION retries the step.")
 
 (defclass anthropic-provider (model-provider)
   ((base-url :initarg :base-url :reader provider-base-url)

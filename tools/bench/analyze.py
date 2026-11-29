@@ -103,7 +103,10 @@ def correct(m):
 
 ENDINGS = [
     (r"clean verification green|^passed|^done", "done"),
-    (r"actions: \d+ >= \d+|max-turns|max-tool-calls|wall-clock", "budget"),
+    # seconds / usd: the governor's wall-clock and cost breaches; "budget: " a
+    # model call refused for the cost budget (mission-report's +stop-categories+)
+    (r"actions: \d+ >= \d+|seconds: \d+ >= \d+|usd: \$|^budget: |max-turns|max-tool-calls"
+     r"|wall-clock", "budget"),
     (r"unparseable action|max-action-parse-errors", "reply format"),
     (r"consecutive failed patches|max-consecutive-failed-patches|max-patches", "failed patches"),
     (r"stalled verify cycles", "stall rule"),

@@ -56,7 +56,7 @@
   - `max_tokens` → "length"
   - それ以外はそのまま
 - **断られたとき:** `refusal` → `model-error :refusal`。再試行しない(fallbacks があれば、API がもう別のモデルで試している)。message に `stop_details` の category と explanation を入れる。
-- **text が空:** `:empty-content`。再試行する(OpenAI 互換の provider と同じ)。
+- **text が空:** `:empty-content`。provider は再試行しない。課金された応答なので、`call-model` がその使用量を記録し、`obtain-action` が手番ごと再試行する(`2026-11-30-cost-budget-design.md` §1)。
 - **usage:**
   - prompt-tokens = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`
   - completion-tokens = `output_tokens`
@@ -74,7 +74,7 @@
   | 5xx(529 overloaded を含む) | `:http-server-error` | する |
   | その他の 4xx | `:http-client-error` | しない |
 
-  再試行する kind はほかに 2 つある。接続の失敗(`:transport-unavailable`)と、text が空の応答(`:empty-content`)。
+  再試行する kind はほかに接続の失敗(`:transport-unavailable`)がある。どれも課金されない失敗である。
 
 - **message:** API の `error.type`、`error.message`、`request_id` を入れる。
 - **再試行の回数:** 最大 2 回(SDK と同じ)。
@@ -113,5 +113,5 @@
 ## 4. Phase 6 の残り
 
 - **ストリーミング:** 長い応答や大きな max_tokens で必要になる。
-- **費用の上限:** 呼び出しの前に、最大の応答の分まで費用を確保する。料金表は、そのときプロファイルに入れる。
+- **費用の上限:** 実装済み(`2026-11-30-cost-budget-design.md`)。料金表は `src/agent/usage.lisp` の `*model-prices*`。
 - **昇格:** DONE に届かなかった mission を、引き継ぎ資料をつけて強いモデルに上げる。

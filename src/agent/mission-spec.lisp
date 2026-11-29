@@ -22,6 +22,7 @@
            #:mission-spec-keep-api
            #:mission-spec-budget-actions
            #:mission-spec-budget-minutes
+           #:mission-spec-budget-usd
            #:mission-spec-error
            #:mission-spec-error-message
            #:parse-mission-spec
@@ -38,7 +39,9 @@
 (defstruct (mission-spec (:conc-name mission-spec-))
   "A parsed mission spec (design §1). PROJECT is a directory namestring ending
 in /; SCOPE and PROTECTED are relative to it. CONTRACTS is the acceptance
-contracts object as written (the bench task.json shape), or NIL."
+contracts object as written (the bench task.json shape), or NIL. BUDGET-USD
+is the cost budget of the model calls, or NIL (none; a model with a known price
+requires one: docs/superpowers/specs/2026-11-30-cost-budget-design.md §3)."
   (id nil :type string)
   (goal nil :type string)
   (project nil :type string)
@@ -50,7 +53,8 @@ contracts object as written (the bench task.json shape), or NIL."
   (protected nil :type list)
   (keep-api nil :type list)
   (budget-actions 80 :type (integer 1))
-  (budget-minutes 30 :type (real (0))))
+  (budget-minutes 30 :type (real (0)))
+  (budget-usd nil :type (or null (real (0)))))
 
 (alexandria:define-constant +spec-keys+
     '("id" "goal" "project" "system" "test_system" "acceptance" "scope" "protected"
@@ -61,7 +65,7 @@ contracts object as written (the bench task.json shape), or NIL."
 (alexandria:define-constant +acceptance-keys+ '("tests" "contracts")
   :test #'equal)
 
-(alexandria:define-constant +budget-keys+ '("actions" "minutes")
+(alexandria:define-constant +budget-keys+ '("actions" "minutes" "usd")
   :test #'equal)
 
 (alexandria:define-constant +contracts-keys+
@@ -175,7 +179,8 @@ starting with a letter or digit" id))
                     (%check-relative dir "protected")))
      :keep-api (%string-list table "keep_api" "keep_api")
      :budget-actions (%positive table budget "actions" 80 'integer)
-     :budget-minutes (%positive table budget "minutes" 30 'real))))
+     :budget-minutes (%positive table budget "minutes" 30 'real)
+     :budget-usd (%positive table budget "usd" nil 'real))))
 
 (defun read-mission-spec (path)
   "The MISSION-SPEC in the JSON file at PATH."

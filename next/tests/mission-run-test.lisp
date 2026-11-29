@@ -3,7 +3,8 @@
   (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
   (:import-from #:cl-harness/src/agent/mission-spec
-                #:parse-mission-spec)
+                #:parse-mission-spec
+                #:mission-spec-error)
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
                 #:transport-send-request
@@ -11,17 +12,20 @@
   (:import-from #:cl-harness/src/agent/environment
                 #:make-cl-mcp-environment)
   (:import-from #:cl-harness/src/agent/model
+                #:make-openai-provider
                 #:openai-compatible-provider
                 #:provider-base-url
                 #:provider-api-key)
   (:import-from #:cl-harness/src/agent/anthropic
-                #:anthropic-provider)
+                #:anthropic-provider
+                #:make-anthropic-provider)
   (:import-from #:cl-harness-next/src/mission-run
                 #:run-mission-spec
                 #:prepare-mission-worktree
                 #:commit-mission-worktree
                 #:mission-acceptance-fn
-                #:provider-from-environment))
+                #:provider-from-environment
+                #:check-mission-budget))
 
 (in-package #:cl-harness-next/tests/mission-run-test)
 
@@ -132,6 +136,29 @@ directory for missions; both removed afterwards."
         (ok (typep local 'openai-compatible-provider))
         (ok (equal "http://localhost:8000/v1" (provider-base-url local)))
         (ok (equal "dummy" (provider-api-key local)))))))
+
+(deftest a-paid-model-needs-a-usd-budget-and-a-budget-needs-a-price
+  ;; 2026-11-30-cost-budget-design.md §3: what a mission may spend is the
+  ;; user's call, so a paid model's mission names it; a budget on a model
+  ;; without a known price could not be kept.
+  (with-project (project state)
+    (let ((claude (make-anthropic-provider :api-key "sk-ant-test"))
+          (local (make-openai-provider :base-url "http://localhost:8000/v1" :api-key "k"
+                                       :model "/models/Qwen3.8-27B-NVFP4")))
+      (flet ((refusal (spec provider)
+               (handler-case (progn (check-mission-budget spec provider) nil)
+                 (mission-spec-error (condition) (princ-to-string condition)))))
+        (ok (search "budget.usd is required" (refusal (%spec project) claude)))
+        (ok (null (refusal (%spec project "\"budget\": {\"usd\": 10}") claude)))
+        (ok (search "no price is known" (refusal (%spec project "\"budget\": {\"usd\": 10}") local)))
+        (ok (null (refusal (%spec project) local))))
+      (testing "run-mission-spec refuses before it makes a worktree"
+        (ok (handler-case (progn (run-mission-spec (%spec project) :state-root state
+                                                                   :provider claude
+                                                                   :stream (make-broadcast-stream))
+                                 nil)
+              (mission-spec-error () t)))
+        (ok (null (uiop:directory-exists-p state)))))))
 
 (defclass red-transport (mcp-transport)
   ()

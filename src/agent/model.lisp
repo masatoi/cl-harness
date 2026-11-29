@@ -46,6 +46,7 @@
            #:model-error
            #:model-error-message
            #:model-error-type
+           #:model-error-raw
            #:chat-build-request-body
            #:chat-parse-response
            #:complete-chat

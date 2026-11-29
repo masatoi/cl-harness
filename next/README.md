@@ -199,7 +199,9 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 ;;; Claude のモデル（"claude-opus-5-5" など）は Anthropic Messages API に送る
 ;;; （有料）。:base-url を省くと https://api.anthropic.com、:api-key は
 ;;; ANTHROPIC_API_KEY の値。effort high・max_tokens 16000、temperature は送らない
-;;; （docs/superpowers/specs/2026-11-30-anthropic-adapter-design.md）。
+;;; （docs/superpowers/specs/2026-11-30-anthropic-adapter-design.md）。費用の上限は
+;;; governor の :max-usd（mission spec では budget.usd。料金の分かるモデルでは必須）。
+;;; 呼び出しごとの使用量は event log の :metric に残る（2026-11-30-cost-budget-design.md）。
 (defun provider (purpose)
   (make-profiled-provider
    :base-url (env-or-die "CL_HARNESS_LLM_BASE_URL")

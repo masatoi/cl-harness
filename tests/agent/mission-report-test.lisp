@@ -11,7 +11,8 @@
                 #:parse-mission-spec)
   (:import-from #:cl-harness/src/agent/mission-report
                 #:build-mission-report
-                #:render-mission-report))
+                #:render-mission-report
+                #:stop-category))
 
 (in-package #:cl-harness/tests/agent/mission-report-test)
 
@@ -123,6 +124,37 @@
              (search "## Handoff" text)))
       (ok (search "- EVICTS-THE-OLDEST-ENTRY: " text))
       (ok (search "stopped by: reply format" text)))))
+
+(deftest the-report-counts-what-the-model-calls-cost
+  ;; 2026-11-30-cost-budget-design.md §4: from the log's model_usage metrics
+  (with-log (log path)
+    (flet ((usage (model input output usd)
+             (emit-event log :metric (%hash "kind" "model_usage" "model" model
+                                            "input_tokens" input "output_tokens" output
+                                            "usd" usd "reserve_usd" 0.33d0))))
+      (usage "claude-opus-5-5" 1000 100 0.006d0)
+      (usage "claude-opus-5-5" 2000 200 0.012d0)
+      (usage "/models/local" 10 1 nil))
+    (let* ((report (build-mission-report
+                    path :spec +spec+ :status :parked
+                    :reason "budget: the next call to claude-opus-5-5 could cost up to $0.3300"))
+           (cost (gethash "cost" (gethash "mission" report))))
+      (ok (= 3 (gethash "calls" cost)))
+      (ok (= 3010 (gethash "input_tokens" cost)))
+      (ok (= 301 (gethash "output_tokens" cost)))
+      (ok (< (abs (- 0.018d0 (gethash "usd" cost))) 1d-9))
+      (ok (= 1 (gethash "unpriced_calls" cost)))
+      (ok (equal "budget" (gethash "stopped_by" (gethash "handoff" report))))
+      (ok (search "- cost: $0.0180 (3 calls, 3010 tokens in, 301 out; 1 at no known price)"
+                  (render-mission-report report)))))
+  (testing "the governor's USD breach is a budget stop too"
+    (ok (equal "budget"
+               (stop-category :parked (format nil "governor intervention: PARK-MISSION ~
+(usd: $0.65 spent + $0.40 for the next call > $1.00)")))))
+  (testing "a mission without model calls has no cost line"
+    (with-log (log path)
+      (ok (not (search "- cost:" (render-mission-report
+                                  (build-mission-report path :spec +spec+ :status :done))))))))
 
 (defparameter +api-spec+
   (parse-mission-spec

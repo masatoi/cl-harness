@@ -18,7 +18,8 @@
                 #:mission-spec-protected
                 #:mission-spec-keep-api
                 #:mission-spec-budget-actions
-                #:mission-spec-budget-minutes))
+                #:mission-spec-budget-minutes
+                #:mission-spec-budget-usd))
 
 (in-package #:cl-harness/tests/agent/mission-spec-test)
 
@@ -92,6 +93,14 @@
               (%error-message (%minimal "\"acceptance\": {\"contracts\": {\"spec_system\": \"s\"}}"))))
   (ok (search "budget.actions" (%error-message (%minimal "\"budget\": {\"actions\": 0}"))))
   (ok (search "budget" (%error-message (%minimal "\"budget\": {\"turns\": 3}")))))
+
+(deftest the-usd-budget-is-optional-and-positive
+  ;; Phase 6 cost budget (2026-11-30-cost-budget-design.md §3)
+  (ok (null (mission-spec-budget-usd (%spec (%minimal)))))
+  (ok (= 12.5 (mission-spec-budget-usd (%spec (%minimal "\"budget\": {\"usd\": 12.5}")))))
+  (ok (= 10 (mission-spec-budget-usd (%spec (%minimal "\"budget\": {\"usd\": 10}")))))
+  (ok (search "budget.usd" (%error-message (%minimal "\"budget\": {\"usd\": 0}"))))
+  (ok (search "budget.usd" (%error-message (%minimal "\"budget\": {\"usd\": \"5\"}")))))
 
 (deftest read-mission-spec-reads-a-file
   (uiop:with-temporary-file (:stream out :pathname path :type "json")

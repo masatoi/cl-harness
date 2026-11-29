@@ -25,6 +25,8 @@
                 #:event-payload)
   (:import-from #:cl-harness/src/agent/verification-ledger
                 #:run-tests-no-signal-reason)
+  (:import-from #:cl-harness/src/agent/usage
+                #:model-usage-payload-p)
   (:import-from #:cl-harness/src/agent/oracle
                 #:oracle
                 #:oracle-name
@@ -40,6 +42,9 @@
            #:governor-breaches
            #:governor-max-seconds
            #:governor-started
+           #:governor-max-usd
+           #:governor-spent-usd
+           #:governor-reserve-usd
            #:check-governor
            #:reset-governor-progress
            #:governor-intervention
@@ -65,6 +70,15 @@ replay-consistent semantic. Calibrate pack budgets accordingly.")
 mission spec's budget.minutes). Measured from STARTED, the governor's creation,
 so a resumed mission gets the allowance afresh. NIL: no limit.")
    (started :initform (get-internal-real-time) :accessor governor-started)
+   (max-usd :initarg :max-usd :initform nil
+            :reader governor-max-usd
+            :documentation "USD budget of the mission (a mission spec's
+budget.usd; Phase 6). What was spent is what the logged model_usage metrics
+cost, so a resumed mission keeps it, unlike MAX-SECONDS. NIL: no limit.")
+   (spent-usd :initform 0 :accessor governor-spent-usd)
+   (reserve-usd :initform 0 :accessor governor-reserve-usd
+                :documentation "The last model call's reserve_usd: the room the
+next call needs (its input as large plus a quarter, the max tokens out).")
    (max-consecutive-failed-patches
     :initarg :max-consecutive-failed-patches :initform 3
     :reader governor-max-consecutive-failed-patches)
@@ -179,6 +193,13 @@ Categories: :budget (resource counts) and :progress (stall signals)."
               (floor (- (get-internal-real-time) (governor-started governor))
                      internal-time-units-per-second)
               "seconds")
+      (let ((max-usd (governor-max-usd governor))
+            (spent (governor-spent-usd governor))
+            (reserve (governor-reserve-usd governor)))
+        (when (and max-usd (> (+ spent reserve) max-usd))
+          (push (cons :budget (format nil "usd: $~,2F spent + $~,2F for the next call > $~,2F"
+                                      spent reserve max-usd))
+                breaches)))
       (breach :progress (governor-max-consecutive-failed-patches governor)
               (governor-consecutive-failed-patches governor)
               "consecutive failed patches")
@@ -268,10 +289,21 @@ already spent stay spent (spec §6.1)."
   "A logged dial demotion grants the next level a fresh stall
 allowance on replay too (SP7 resume coherence). Live runs reset twice
 — imperatively at demote time and again when the dial event folds —
-which is idempotent."
+which is idempotent. A model_usage metric adds its cost (none when the
+model's price is unknown) to what was spent, and its reservation becomes
+the room the next call needs."
   (let ((payload (event-payload event)))
-    (when (and (eq :decision (event-type event))
-               (hash-table-p payload)
-               (equal "dial" (gethash "kind" payload)))
-      (reset-governor-progress governor)))
+    (cond
+      ((and (eq :decision (event-type event))
+            (hash-table-p payload)
+            (equal "dial" (gethash "kind" payload)))
+       (reset-governor-progress governor))
+      ((and (eq :metric (event-type event))
+            (model-usage-payload-p payload))
+       (let ((usd (gethash "usd" payload))
+             (reserve (gethash "reserve_usd" payload)))
+         (when (realp usd)
+           (incf (governor-spent-usd governor) usd))
+         (when (realp reserve)
+           (setf (governor-reserve-usd governor) reserve))))))
   governor)

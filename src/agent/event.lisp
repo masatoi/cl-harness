@@ -10,6 +10,9 @@
   (:use #:cl)
   (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
+  ;; No symbols: the package-inferred system's dependency on local-time, whose
+  ;; LOCAL-TIME:NOW stamps every event.
+  (:import-from #:local-time)
   (:export #:+event-types+
            #:unknown-event-type
            #:unknown-event-type-name

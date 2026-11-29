@@ -23,7 +23,15 @@
   (:import-from #:cl-harness/src/agent/governor
                 #:governor-intervention
                 #:intervention-reason
-                #:check-governor)
+                #:check-governor
+                #:governor-max-usd
+                #:governor-spent-usd)
+  (:import-from #:cl-harness/src/agent/model
+                #:model-error-message)
+  (:import-from #:cl-harness/src/agent/usage
+                #:*usage-recorder*
+                #:make-usage-recorder
+                #:model-budget-exhausted)
   (:export #:control-policy
            #:decide
            #:handle-intervention
@@ -149,6 +157,17 @@ invisible failed read sent the model into a thinking runaway)."
               "tool reported an error")))
       (result-status-error-message result)))
 
+(defun %halt (kernel status prefix reason)
+  "Record a terminal decision event (\"PREFIX — REASON\") and halt KERNEL with
+STATUS and REASON."
+  (emit-event (kernel-event-log kernel) :decision
+              (alexandria:plist-hash-table
+               (list "kind" "step"
+                     "text" (format nil "~A — ~A" prefix reason))
+               :test #'equal))
+  (setf (kernel-status kernel) status
+        (kernel-reason kernel) reason))
+
 (defun %governor-gate (kernel)
   "Run CHECK-GOVERNOR, letting the policy choose the restart via
 HANDLE-INTERVENTION. :continue → proceed; :demote-dial → record a dial
@@ -171,14 +190,7 @@ halts. True when halted."
                  (format nil "governor intervention: ~A~@[ (~A)~]"
                          outcome
                          (and intervention
-                              (intervention-reason intervention))))
-               (%record-terminal (prefix text)
-                 (emit-event (kernel-event-log kernel) :decision
-                             (alexandria:plist-hash-table
-                              (list "kind" "step"
-                                    "text" (format nil "~A — ~A"
-                                                   prefix text))
-                              :test #'equal))))
+                              (intervention-reason intervention)))))
           (case outcome
             (:continue nil)
             (:demote-dial
@@ -189,23 +201,24 @@ halts. True when halted."
                           :test #'equal))
              nil)
             ((:park-mission :ask-human)
-             (let ((reason (%reason)))
-               (%record-terminal "park" reason)
-               (setf (kernel-status kernel) :parked
-                     (kernel-reason kernel) reason))
+             (%halt kernel :parked "park" (%reason))
              t)
             (t
-             (let ((reason (%reason)))
-               (%record-terminal "give-up" reason)
-               (setf (kernel-status kernel) :given-up
-                     (kernel-reason kernel) reason))
+             (%halt kernel :given-up "give-up" (%reason))
              t)))))))
 
-(defun kernel-step (kernel)
-  "One observe → decide → act → record iteration. Returns the status."
-  (%refresh kernel)
-  (when (%governor-gate kernel)
-    (return-from kernel-step (kernel-status kernel)))
+(defun %step-recorder (kernel)
+  "A fresh USAGE-RECORDER for one step of KERNEL: each billed model call is
+logged as a model_usage metric, and the calls are held to the governor's USD
+budget, from what the log says was spent before the step."
+  (let ((governor (kernel-governor kernel))
+        (log (kernel-event-log kernel)))
+    (make-usage-recorder :emit (lambda (payload) (emit-event log :metric payload))
+                         :max-usd (and governor (governor-max-usd governor))
+                         :spent-usd (if governor (governor-spent-usd governor) 0))))
+
+(defun %decide-and-act (kernel)
+  "The decide → act → record part of a step."
   (let ((decision (decide (kernel-policy kernel) kernel)))
     (if (eq :record (decision-kind decision))
         (emit-event (kernel-event-log kernel) :decision
@@ -239,7 +252,23 @@ halts. True when halted."
                    (kernel-reason kernel) (decision-reason decision)))
             (:give-up
              (setf (kernel-status kernel) :given-up
-                   (kernel-reason kernel) (decision-reason decision)))))))
+                   (kernel-reason kernel) (decision-reason decision))))))))
+
+(defun kernel-step (kernel)
+  "One observe → decide → act → record iteration. Returns the status.
+
+The model calls of the step (the policy's and its oracles') are logged and
+held to the governor's USD budget (%STEP-RECORDER); a call that could pass it
+is not sent, and the mission parks (\"budget: …\")."
+  (%refresh kernel)
+  (when (%governor-gate kernel)
+    (return-from kernel-step (kernel-status kernel)))
+  (handler-case
+      (let ((*usage-recorder* (%step-recorder kernel)))
+        (%decide-and-act kernel))
+    (model-budget-exhausted (condition)
+      (%halt kernel :parked "park"
+             (format nil "budget: ~A" (model-error-message condition)))))
   (incf (kernel-step-count kernel))
   (%refresh kernel)
   (kernel-status kernel))

@@ -32,7 +32,14 @@
                 #:make-verdict
                 #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/governor
-                #:governor)
+                #:governor
+                #:governor-spent-usd)
+  (:import-from #:cl-harness/src/agent/model
+                #:make-chat-message)
+  (:import-from #:cl-harness/src/agent/anthropic
+                #:make-anthropic-provider)
+  (:import-from #:cl-harness/src/agent/usage
+                #:call-model)
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
@@ -301,6 +308,60 @@ and its observation are recorded into the event log."))
       (multiple-value-bind (status reason) (run-kernel kernel)
         (ok (eq :parked status))
         (ok (search "PARK-MISSION" reason))))))
+
+(defclass calling-policy (control-policy)
+  ((provider :initarg :provider :reader calling-provider))
+  (:documentation "Calls the model once a step, then finishes."))
+
+(defmethod decide ((policy calling-policy) kernel)
+  (declare (ignore kernel))
+  (call-model (calling-provider policy) (list (make-chat-message "user" "go")))
+  (make-decision :kind :finish :reason "called the model"))
+
+(defun %claude ()
+  "Claude Opus 5.5 on a fake transport: each reply used 100 tokens in, 10 out."
+  (make-anthropic-provider
+   :api-key "sk-ant-test"
+   :transport (lambda (url headers body)
+                (declare (ignore url headers body))
+                (values "{\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",
+                          \"content\":[{\"type\":\"text\",\"text\":\"ok\"}],
+                          \"stop_reason\":\"end_turn\",
+                          \"usage\":{\"input_tokens\":100,\"output_tokens\":10}}"
+                        200 (make-hash-table :test #'equal)))))
+
+(deftest a-step-logs-its-model-calls
+  (with-log (log path)
+    (let* ((governor (make-instance 'governor))
+           (kernel (make-kernel :environment (make-instance 'fake-environment :log log)
+                                :event-log log
+                                :governor governor
+                                :policy (make-instance 'calling-policy :provider (%claude)))))
+      (ok (eq :done (run-kernel kernel)))
+      (let ((usage (find :metric (read-events path) :key #'event-type)))
+        (ok usage)
+        (ok (equal "model_usage" (gethash "kind" (event-payload usage))))
+        (ok (= 100 (gethash "input_tokens" (event-payload usage)))))
+      (ok (plusp (governor-spent-usd governor)) "the governor folded what it cost"))))
+
+(deftest a-call-past-the-budget-parks-the-mission
+  ;; Phase 6: the reservation of one call (16000 output tokens at $20 per
+  ;; million) is more than the whole budget, so nothing is sent.
+  (with-log (log path)
+    (let ((kernel (make-kernel :environment (make-instance 'fake-environment :log log)
+                               :event-log log
+                               :governor (make-instance 'governor :max-usd 1/10)
+                               :policy (make-instance 'calling-policy :provider (%claude)))))
+      (multiple-value-bind (status reason) (run-kernel kernel)
+        (ok (eq :parked status))
+        (ok (eql 0 (search "budget: " reason))))
+      (let ((events (read-events path)))
+        (ok (null (find :metric events :key #'event-type)) "no call was made")
+        (ok (find-if (lambda (event)
+                       (let ((text (gethash "text" (event-payload event))))
+                         (and (stringp text) (eql 0 (search "park — budget: " text)))))
+                     events)
+            "the park is recorded")))))
 
 (deftest park-intervention-is-recorded-with-breach-detail
   ;; Parked missions previously left no terminal event — the log just

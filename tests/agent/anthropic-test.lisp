@@ -274,12 +274,12 @@ in order; it does not really wait."
         (%provider (list (list (%error-body "api_error" "Internal error") 500)) :retry-p nil)
       (%failure (lambda () (%ask provider)))
       (ok (= 1 (length (funcall calls))))))
-  (testing "a reply without text is retried; a cut-off one comes back as length"
+  (testing "a reply without text was billed, so it is not resent; a cut-off one is length"
     (multiple-value-bind (provider calls)
         (%provider (list (list (%reply nil :stop-reason "max_tokens") 200)
                          (list (%reply "ok") 200)))
-      (ok (equal "ok" (chat-response-content (%ask provider))))
-      (ok (= 2 (length (funcall calls)))))
+      (ok (eq :empty-content (model-error-type (%failure (lambda () (%ask provider))))))
+      (ok (= 1 (length (funcall calls)))))
     (ok (equal "length"
                (chat-response-finish-reason
                 (%ask (%provider (list (list (%reply "{\"type\":" :stop-reason "max_tokens")

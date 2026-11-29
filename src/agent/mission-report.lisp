@@ -43,6 +43,8 @@
                 #:contract-result-seed)
   (:import-from #:cl-harness/src/agent/localization
                 #:ledger-spectrum)
+  (:import-from #:cl-harness/src/agent/usage
+                #:model-usage-payload-p)
   (:import-from #:cl-harness/src/agent/mission-spec
                 #:mission-spec-id
                 #:mission-spec-goal
@@ -81,7 +83,7 @@
 
 (alexandria:define-constant +stop-categories+
     '(("actions: " . "budget") ("max-turns" . "budget") ("wall-clock" . "budget")
-      ("seconds: " . "budget")
+      ("seconds: " . "budget") ("usd: " . "budget") ("budget: " . "budget")
       ("unparseable action" . "reply format") ("max-action-parse-errors" . "reply format")
       ("consecutive failed patches" . "failed patches") ("patches: " . "failed patches")
       ("stalled verify cycles" . "stall rule")
@@ -90,7 +92,8 @@
       ("unhandled error" . "error"))
   :test #'equal
   :documentation "Phrases of a mission's end reason and the layer they name (the
-same classes as tools/bench/analyze.py endings).")
+same classes as tools/bench/analyze.py endings). \"usd: \" is the governor's
+cost breach, \"budget: \" a model call refused for the cost budget.")
 
 (defun stop-category (status reason)
   "The layer that ended a mission: \"done\", \"budget\", \"reply format\",
@@ -265,6 +268,24 @@ failure text when WITH-ERRORS-P."
                                       (gethash "line" form) (gethash "head" form)))
                             (gethash "forms" mention)))))))
 
+(defun %cost (events)
+  "{calls, input_tokens, output_tokens, usd, unpriced_calls} of EVENTS'
+model_usage metrics (2026-11-30-cost-budget-design.md §4). USD adds up the calls
+at a known price; UNPRICED_CALLS counts the others (a local endpoint's)."
+  (let ((calls 0) (input 0) (output 0) (usd 0) (unpriced 0))
+    (dolist (event events)
+      (let ((payload (event-payload event)))
+        (when (and (eq :metric (event-type event)) (model-usage-payload-p payload))
+          (let ((in (gethash "input_tokens" payload))
+                (out (gethash "output_tokens" payload))
+                (cost (gethash "usd" payload)))
+            (incf calls)
+            (when (integerp in) (incf input in))
+            (when (integerp out) (incf output out))
+            (if (realp cost) (incf usd cost) (incf unpriced))))))
+    (%hash "calls" calls "input_tokens" input "output_tokens" output
+           "usd" (/ (round (* usd 1000000)) 1d6) "unpriced_calls" unpriced)))
+
 (defun build-mission-report (log-path &key spec status reason seconds)
   "The evidence report of the mission whose event log is LOG-PATH, as an EQUAL
 hash-table ready for YASON:ENCODE (design §3; NIL encodes as null). SPEC is its
@@ -287,7 +308,8 @@ green is reported as a gap. A handoff (§4) is added unless STATUS is :done."
                  "status" (%status-name status)
                  "reason" reason
                  "actions" (count :action events :key #'event-type)
-                 "seconds" seconds)
+                 "seconds" seconds
+                 "cost" (%cost events))
           (gethash "verification" report)
           (%hash "clean_gate" clean-gate
                  "acceptance_tests" (%acceptance-tests spec clean-gate failures)
@@ -328,6 +350,12 @@ handoff when the mission did not finish."
       (format out "- result: ~A~@[ — ~A~]~%- actions: ~A~@[, seconds: ~A~]~%"
               (gethash "status" mission) (gethash "reason" mission)
               (gethash "actions" mission) (gethash "seconds" mission))
+      (let ((cost (gethash "cost" mission)))
+        (when (and cost (plusp (gethash "calls" cost)))
+          (format out "- cost: $~,4F (~D call~:P, ~D tokens in, ~D out~
+~[~:;; ~:*~D at no known price~])~%"
+                  (gethash "usd" cost) (gethash "calls" cost) (gethash "input_tokens" cost)
+                  (gethash "output_tokens" cost) (gethash "unpriced_calls" cost))))
       (format out "~%## Verification~%~%- clean gate: ~A~%"
               (if clean-gate
                   (format nil "~:[FAIL~;PASS~] — ~A" (gethash "pass" clean-gate)

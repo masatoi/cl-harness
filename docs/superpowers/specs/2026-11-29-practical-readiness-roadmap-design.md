@@ -195,8 +195,11 @@ worker は LLM が書いたコードをそのまま実行する。自分のマ�
 - provider: OpenAI 互換 Chat Completions に加え、他の API(例: Anthropic Messages)のアダプター。
   モデルごとのプロファイル(dial 既定値、max_tokens、thinking 設定、料金表)。
   **2026-11-30 実装済み:** Anthropic Messages アダプター(`2026-11-30-anthropic-adapter-design.md`、
-  テストは偽 transport だけ)。プロファイルに api と effort を足した。料金表は費用の上限と一緒に入れる。
+  テストは偽 transport だけ)。プロファイルに api と effort を足した。
   時間の上限は Phase 4 で入れた(governor の `:max-seconds`)。
+  **2026-11-30 実装済み:** 費用の上限(`2026-11-30-cost-budget-design.md`)。呼び出しごとの使用量を
+  `:metric` event に残し、governor が畳み込む。呼び出しの前と手番の前に確保額で判定する。
+  料金表は `*model-prices*`。料金の分かるモデルの mission は `budget.usd` が必須。
 - 費用と時間の上限: 10/23 §7 の「呼び出し前に最大応答分を含む費用枠を確保」を governor に。
 - 昇格: 弱いモデルで DONE に届かなかった mission だけ、引き継ぎ資料つきで強いモデルに上げる
   (adaptive は dial を下げる。モデルを上げる軸を足す)。

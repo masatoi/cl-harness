@@ -12,6 +12,8 @@
   (:use #:cl)
   (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
+  (:import-from #:cl-harness/src/agent/usage
+                #:model-budget-exhausted)
   (:export #:agent-action
            #:agent-action-type
            #:agent-action-tool
@@ -396,6 +398,10 @@ on prose replies shows what the model wrote. Returns (values ACTION NIL) on
 the first parseable reply, or (values NIL ERROR-MESSAGE) once MAX-TRIES is
 exhausted.
 
+A MODEL-BUDGET-EXHAUSTED refusal is not retried: it goes on to the caller at
+once (another sample cannot fit a budget that is spent; the kernel parks the
+mission on it).
+
 This makes the policies tolerant of the intermittently-malformed action
 JSON that small local models emit, instead of failing the whole mission
 on the first bad reply."
@@ -407,6 +413,8 @@ on the first bad reply."
             (progn
               (setf reply (funcall fn current))
               (return (values (repair-edit-action (parse-action reply)) nil)))
+          (model-budget-exhausted (condition)
+            (error condition))
           (error (condition)
             (setf last-error (%failure-note condition reply))
             (setf current

@@ -20,7 +20,9 @@
                 #:agent-action-thought
                 #:agent-action-hypothesis
                 #:agent-action-decision
-                #:action-parse-error))
+                #:action-parse-error)
+  (:import-from #:cl-harness/src/agent/usage
+                #:model-budget-exhausted))
 
 (in-package #:cl-harness/tests/agent/action-test)
 
@@ -128,6 +130,20 @@ applied. Returns the (repaired) AGENT-ACTION."
       (ok (null action))
       (ok (stringp err))
       (ok (= 2 calls)))))
+
+(deftest obtain-action-passes-a-budget-refusal-on-at-once
+  ;; Another sample cannot help, and the kernel parks the mission on it.
+  (let ((calls 0))
+    (ok (typep (handler-case
+                   (progn (obtain-action (lambda (prompt)
+                                           (declare (ignore prompt))
+                                           (incf calls)
+                                           (error 'model-budget-exhausted :message "over"))
+                                         "view")
+                          nil)
+                 (model-budget-exhausted (condition) condition))
+               'model-budget-exhausted))
+    (ok (= 1 calls))))
 
 (deftest obtain-action-feeds-error-back-and-keeps-view
   ;; On retry the prompt still carries the original view and a corrective note.

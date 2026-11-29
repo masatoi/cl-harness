@@ -6,7 +6,9 @@
 ;;;; A Claude model (CL_HARNESS_LLM_MODEL=claude-opus-5-5, say) goes to the Anthropic
 ;;;; Messages API instead, and those calls are paid: it takes ANTHROPIC_API_KEY (and
 ;;;; ANTHROPIC_BASE_URL when set), never the two CL_HARNESS_LLM_ variables above,
-;;;; which name the OpenAI-compatible endpoint.
+;;;; which name the OpenAI-compatible endpoint. Its spec must set budget.usd, the
+;;;; most the mission may spend on model calls; the mission parks before a call
+;;;; that could pass it (docs/superpowers/specs/2026-11-30-cost-budget-design.md).
 ;;;;
 ;;;; (ros run --load does not pass script arguments on, hence the variables.)
 ;;;;
