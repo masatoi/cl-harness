@@ -16,6 +16,8 @@
                 #:make-verdict)
   (:import-from #:cl-harness/src/agent/environment
                 #:perform-action)
+  (:import-from #:cl-harness/src/agent/projection
+                #:result-status-error-message)
   (:export #:verification-oracle
            #:oracle-system
            #:oracle-test-system
@@ -50,9 +52,12 @@ for big systems unless trials demand it."))
   (alexandria:plist-hash-table plist :test #'equal))
 
 (defun %result-error-p (result)
+  "True when RESULT reports failure: isError, or a status:\"error\" result
+(a load-system compile failure carries no isError)."
   (and (hash-table-p result)
-       (multiple-value-bind (value present-p) (gethash "isError" result)
-         (and present-p value t))))
+       (or (multiple-value-bind (value present-p) (gethash "isError" result)
+             (and present-p value t))
+           (and (result-status-error-message result) t))))
 
 (defun %result-int (result key)
   (when (hash-table-p result)
@@ -89,14 +94,18 @@ for big systems unless trials demand it."))
             (return-from evaluate
               (make-verdict :oracle (oracle-name oracle) :pass-p nil
                             :reason (format nil "load-system failed: ~A"
-                                            (or (%result-text load-result)
+                                            (or (result-status-error-message
+                                                 load-result)
+                                                (%result-text load-result)
                                                 "(no detail)"))))))
         (let* ((test-result
                  (perform-action environment "run-tests"
                                  (%args "system"
                                         (oracle-test-system oracle))))
                (failed (%result-int test-result "failed"))
-               (passed (%result-int test-result "passed")))
+               (passed (%result-int test-result "passed"))
+               (verdict (and (hash-table-p test-result)
+                             (gethash "verdict" test-result))))
           (cond
             ((%result-error-p test-result)
              (make-verdict :oracle (oracle-name oracle) :pass-p nil
@@ -108,11 +117,21 @@ for big systems unless trials demand it."))
                            :reason (format nil "~A/~A tests failed"
                                            failed
                                            (+ failed (or passed 0)))))
-            ((eql failed 0)
+            ((and (eql failed 0) passed (plusp passed)
+                  (member verdict '(nil "pass") :test #'equal))
              (make-verdict :oracle (oracle-name oracle) :pass-p t
                            :reason (format nil "~A tests passed~@[ (clean image)~]"
-                                           (or passed "?")
+                                           passed
                                            (eq :clean (oracle-mode oracle)))))
+            ((eql failed 0)
+             ;; I3: green needs POSITIVE evidence. 0 tests run, an uncounted
+             ;; ASDF fallback run (result-unknown), only skips or a partial
+             ;; pass must not finish a mission — deleting or unregistering
+             ;; the tests would otherwise pass the clean gate.
+             (make-verdict :oracle (oracle-name oracle) :pass-p nil
+                           :reason (format nil "run-tests gave no positive evidence ~
+(verdict ~A, ~A passed)"
+                                           (or verdict "none") (or passed "?"))))
             (t
              (make-verdict :oracle (oracle-name oracle) :pass-p nil
                            :reason "run-tests returned no structured counts")))))
