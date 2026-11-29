@@ -3,7 +3,7 @@
 ;;;; Not a component of the cl-harness system. cl-harness/src/agent/localization
 ;;;; reads this text, replaces the @...@ placeholders and sends the result to
 ;;;; cl-mcp's repl-eval, so it runs in the PROJECT's worker image: it uses only
-;;;; CL, UIOP, SB-INT and SB-INTROSPECT, and finds rove by name.
+;;;; CL, UIOP, SB-INT, SB-EXT and SB-INTROSPECT, and finds rove by name.
 ;;;;
 ;;;; It wraps every function defined in a non-test file under the project root
 ;;;; (sb-int:encapsulate), runs each failing test and then the project's other
@@ -13,8 +13,9 @@
 ;;;; a suspect (Ochiai: ef / sqrt(F * (ef + ep))). The wrappers are removed
 ;;;; before it returns. For each name in MENTION-NAMES (symbols a failure's
 ;;;; reason names, such as an undefined function) it also reports the top-level
-;;;; forms whose text mentions it. It prints one line of JSON,
-;;;; {"spectrum":1,...}, to standard output.
+;;;; forms whose text mentions it, package forms aside. It prints one line of
+;;;; JSON, {"spectrum":1,...}, to standard output. Best effort throughout: a test
+;;;; that signals, or a name SB-INTROSPECT cannot place, is skipped.
 
 ;; cl-harness: spectrum probe v1
 (let* ((root (let ((given "@ROOT@"))
@@ -29,6 +30,7 @@
        (suites "ROVE/CORE/SUITE/PACKAGE")
        (hits (make-hash-table :test 'equal))
        (texts (make-hash-table :test 'equal))
+       (byte-texts (make-hash-table :test 'equal))
        (null-stream (make-broadcast-stream)))
   (require :sb-introspect)
   (labels ((rove-function (name package)
@@ -67,6 +69,27 @@
                (if present-p
                    text
                    (setf (gethash path texts) (ignore-errors (uiop:read-file-string path))))))
+           (byte-text (path)
+             ;; one character per byte: SBCL's definition offsets count bytes, not
+             ;; characters, so in a UTF-8 file with non-ASCII text before a form the
+             ;; form starts further on than its character index
+             (multiple-value-bind (text present-p) (gethash path byte-texts)
+               (if present-p
+                   text
+                   (setf (gethash path byte-texts)
+                         (ignore-errors
+                          (with-open-file (in path :external-format :latin-1)
+                            (let ((buffer (make-string (file-length in))))
+                              (subseq buffer 0 (read-sequence buffer in)))))))))
+           (utf-8-line (bytes start)
+             (let* ((stop (or (position #\Newline bytes :start start) (length bytes)))
+                    (raw (subseq bytes start stop))
+                    (line (or (ignore-errors
+                               (sb-ext:octets-to-string
+                                (map '(vector (unsigned-byte 8)) #'char-code raw)
+                                :external-format :utf-8))
+                              raw)))
+               (subseq line 0 (min 100 (length line)))))
            (form-start (text offset)
              (let ((index (or offset 0)) (end (length text)))
                (loop while (< index end)
@@ -135,15 +158,24 @@
                (1+ start)))
            (symbol-char-p (char)
              (or (alphanumericp char) (find char "-*+/<>=!?%&$_.:")))
+           (package-form-p (head)
+             ;; an export list names everything; the fix is rarely there
+             (let ((head (string-downcase head)))
+               (some (lambda (prefix)
+                       (and (>= (length head) (length prefix))
+                            (string= prefix head :end2 (length prefix))))
+                     '("(defpackage" "(in-package" "(uiop:define-package" "(export"))))
            (mentions-of (name)
              (let ((found '()))
-               (dolist (path (directory (merge-pathnames "**/*.lisp" root)) (nreverse found))
+               (dolist (path (sort (directory (merge-pathnames "**/*.lisp" root)) #'string<
+                                   :key #'namestring)
+                             (nreverse found))
                  (let ((relative (relative path)))
-                   (when (and relative (not (test-path-p relative)) (< (length found) 3))
+                   (when (and relative (not (test-path-p relative)) (< (length found) 5))
                      (let ((text (file-text path)) (from 0))
                        (when text
                          (loop for hit = (search name text :start2 from :test #'char-equal)
-                               while (and hit (< (length found) 3))
+                               while (and hit (< (length found) 5))
                                do (let ((before (if (plusp hit) (char text (1- hit)) #\Space))
                                         (after (if (< (+ hit (length name)) (length text))
                                                    (char text (+ hit (length name)))
@@ -151,10 +183,12 @@
                                     (when (and (or (not (symbol-char-p before)) (char= before #\:))
                                                (not (symbol-char-p after)))
                                       (let ((start (enclosing-form text hit)))
-                                        (unless (find-if (lambda (entry)
-                                                           (and (equal (first entry) relative)
-                                                                (= (second entry) (line-of text start))))
-                                                         found)
+                                        (unless (or (package-form-p (head-at text start))
+                                                    (find-if (lambda (entry)
+                                                               (and (equal (first entry) relative)
+                                                                    (= (second entry)
+                                                                       (line-of text start))))
+                                                             found))
                                           (push (list relative (line-of text start) (head-at text start))
                                                 found))))
                                     (setf from (+ hit (length name)))))))))))))
@@ -238,14 +272,14 @@
                  for first = t then nil
                  do (destructuring-bind (name score executed passed printed) entry
                       (multiple-value-bind (relative offset path) (definition name)
-                        (let* ((text (and path (file-text path)))
-                               (start (and text (form-start text offset))))
+                        (let* ((bytes (and path (byte-text path)))
+                               (start (and bytes (form-start bytes offset))))
                           (unless first (write-string "," out))
                           (write-string "{\"name\":" out) (write-string (json printed) out)
                           (write-string ",\"file\":" out) (write-string (json (or relative "")) out)
-                          (write-string ",\"line\":" out) (princ (if start (line-of text start) 0) out)
+                          (write-string ",\"line\":" out) (princ (if start (line-of bytes start) 0) out)
                           (write-string ",\"head\":" out)
-                          (write-string (json (if start (head-at text start) "")) out)
+                          (write-string (json (if start (utf-8-line bytes start) "")) out)
                           (write-string ",\"ef\":" out) (princ executed out)
                           (write-string ",\"ep\":" out) (princ passed out)
                           (write-string ",\"score\":" out)

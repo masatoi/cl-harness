@@ -105,10 +105,13 @@
     (ok (equal "no rove tests are loaded" (ledger-probe-error ledger)))))
 
 (defparameter +fixture-source+
-  "(defpackage #:clh-spectrum-fixture (:use #:cl))
+  ;; non-ASCII text before BUGGY-DOUBLE: SBCL's definition offsets count bytes;
+  ;; the export of MISSING-READER: a package form, not where a fix goes
+  "(defpackage #:clh-spectrum-fixture (:use #:cl) (:export #:missing-reader))
 (in-package #:clh-spectrum-fixture)
 
 (defun helper (x)
+  \"Identity — a docstring with non-ASCII text.\"
   (* x 1))
 
 (defun buggy-double (x)
@@ -191,12 +194,13 @@ then delete its packages, rove suites and files."
       ;; TRIPLE the failing test does not run at all
       (ok (equal '("CLH-SPECTRUM-FIXTURE::BUGGY-DOUBLE" "CLH-SPECTRUM-FIXTURE::HELPER") names))
       (ok (equal "src/calc.lisp" (gethash "file" best)))
-      (ok (= 7 (gethash "line" best)))
+      (ok (= 8 (gethash "line" best)))
       (ok (equal "(defun buggy-double (x)" (gethash "head" best)))
       (ok (equal '(1 0) (list (gethash "ef" best) (gethash "ep" best))))
-      ;; the form that names a missing function
+      ;; the form that names a missing function; the export list is skipped
       (ok (equal "MISSING-READER" (gethash "name" mention)))
-      (ok (equal "(defun uses-missing (x)" (gethash "head" (first (gethash "forms" mention)))))
+      (ok (equal '("(defun uses-missing (x)")
+                 (mapcar (lambda (form) (gethash "head" form)) (gethash "forms" mention))))
       ;; the wrappers are gone
       (ok (not (sb-int:encapsulated-p (find-symbol "BUGGY-DOUBLE" "CLH-SPECTRUM-FIXTURE")
                                       'cl-user::cl-harness-spectrum))))))
