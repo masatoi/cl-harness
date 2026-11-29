@@ -28,7 +28,8 @@
                 #:check-mission-budget
                 #:run-mission-plan
                 #:%mission-policy
-                #:%mission-protected-paths)
+                #:%mission-protected-paths
+                #:%handoff-note)
   (:import-from #:cl-harness/src/agent/mission-plan
                 #:parse-mission-plan)
   (:import-from #:cl-harness/src/agent/authoring-policy
@@ -303,3 +304,75 @@ directory for missions; both removed afterwards."
       (ok (handler-case (progn (%mission-policy spec (lambda (prompt) prompt) nil nil) nil)
             (error (condition) (search "provider" (princ-to-string condition))))
           "a tdd step needs a model for its author and reviewer"))))
+
+(deftest the-handoff-note-tells-the-next-attempt-what-was-learned
+  ;; 2026-11-30-escalation-design.md §2
+  (let* ((report (alexandria:plist-hash-table
+                  (list "mission" (alexandria:plist-hash-table
+                                   (list "reason" "governor intervention: PARK-MISSION (actions: 80 >= 80)")
+                                   :test #'equal)
+                        "handoff" (alexandria:plist-hash-table
+                                   (list "stopped_by" "budget"
+                                         "suspects" (list "src/a.lisp:1 (defun a () 1) — run by 1/1 failing")
+                                         "attempts" (list (alexandria:plist-hash-table
+                                                           (list "file" "src/a.lisp" "form" "defun a"
+                                                                 "operation" "replace" "ok" nil
+                                                                 "error" "old_text not found")
+                                                           :test #'equal))
+                                         "remaining_failures" (list (alexandria:plist-hash-table
+                                                                     (list "test" "A-IS-TWO"
+                                                                           "reason" "got 1")
+                                                                     :test #'equal))
+                                         "findings" (list "a returns a constant: the bug is in a"))
+                                   :test #'equal))
+                  :test #'equal))
+         (note (%handoff-note report "/models/Qwen3.8-27B-NVFP4" "cl-harness/fix-a-1")))
+    (ok (search "A previous attempt (model /models/Qwen3.8-27B-NVFP4) did not finish: budget" note))
+    (ok (search "PARK-MISSION (actions: 80 >= 80)" note))
+    (ok (search "its changes are on branch cl-harness/fix-a-1" note))
+    (ok (search "- Suspects: src/a.lisp:1 (defun a () 1)" note))
+    (ok (search "- What it tried: src/a.lisp (defun a) replace — failed: old_text not found" note))
+    (ok (search "- Remaining failures: A-IS-TWO: got 1" note))
+    (ok (search "- Findings: a returns a constant" note))))
+
+(deftest a-mission-that-does-not-finish-goes-up-to-the-next-model
+  ;; 2026-11-30-escalation-design.md §1: the second attempt starts from the
+  ;; original code on its own branch, its goal carrying the first's handoff.
+  (with-project (project state)
+    (let* ((requests '())
+           (stronger (make-openai-provider
+                      :base-url "http://localhost:8000/v1" :api-key "k" :model "stronger-model"
+                      :transport (lambda (url headers body)
+                                   (declare (ignore url headers))
+                                   (push body requests)
+                                   (values (concatenate
+                                            'string
+                                            "{\"choices\":[{\"message\":{\"role\":\"assistant\","
+                                            "\"content\":\"{\\\"type\\\":\\\"finish\\\","
+                                            "\\\"status\\\":\\\"give_up\\\",\\\"summary\\\":"
+                                            "\\\"also stuck\\\"}\"},\"finish_reason\":\"stop\"}]}")
+                                           200 (make-hash-table :test #'equal)))))
+           (output (make-string-output-stream)))
+      (multiple-value-bind (status report-path branch)
+          (run-mission-spec (%spec project) :state-root state :stream output
+                            :step-fn (lambda (prompt)
+                                       (declare (ignore prompt))
+                                       "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"stuck\"}")
+                            :escalate-to (list stronger)
+                            :environment-factory
+                            (lambda (root log)
+                              (make-cl-mcp-environment
+                               :client (make-mcp-client (make-instance 'red-transport))
+                               :condition :runtime-native :event-log log :project-root root)))
+        (ok (eq :failed status))
+        (ok (uiop:string-suffix-p branch "-2") "the second attempt has its own branch")
+        (ok (= 2 (length (remove "" (uiop:split-string (%git project "branch" "--list" "cl-harness/*")
+                                                       :separator '(#\Newline))
+                                 :test #'equal))))
+        (ok requests "the stronger model was asked")
+        (ok (search "A previous attempt (model (step function)) did not finish"
+                    (car (last requests)))
+            "its prompt carries the first attempt's handoff")
+        (let ((report (uiop:read-file-string report-path)))
+          (ok (search "## Earlier attempts" report))
+          (ok (search "- (step function): failed" report)))))))

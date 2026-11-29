@@ -23,7 +23,8 @@
                 #:mission-spec-kind
                 #:mission-spec-source-file
                 #:mission-spec-test-file
-                #:mission-spec-test-package)
+                #:mission-spec-test-package
+                #:copy-mission-spec)
   (:import-from #:cl-harness/src/agent/mission-plan
                 #:mission-plan-id
                 #:mission-plan-goal
@@ -354,7 +355,56 @@ MISSION-DIR; (values MARKDOWN REPORT-PATH)."
       (format out "~%- branch: ~A~@[ (commit ~A)~]~%" branch commit))
     (values markdown report-path)))
 
-(defun run-mission-spec (spec &key state-root provider step-fn environment-factory
+(defun %clip-line (text limit)
+  "TEXT on one line, cut to LIMIT characters."
+  (let ((line (substitute #\Space #\Newline (or text ""))))
+    (if (> (length line) limit)
+        (concatenate 'string (subseq line 0 limit) "...")
+        line)))
+
+(defun %handoff-note (report model branch)
+  "What the next attempt is told of an attempt that did not finish, from that
+attempt's evidence REPORT: who tried (MODEL) and why it stopped, that its
+changes are on BRANCH and not carried over, and its handoff — the suspects,
+what it tried, the remaining failures and its findings, at most five of each
+(2026-11-30-escalation-design.md §2)."
+  (let ((mission (gethash "mission" report))
+        (handoff (or (gethash "handoff" report) (make-hash-table :test #'equal))))
+    (with-output-to-string (out)
+      (format out "~%~%A previous attempt (model ~A) did not finish: ~A~@[ (~A)~].~%~
+You start from the original code; its changes are on branch ~A.~%"
+              model (or (gethash "stopped_by" handoff) "other")
+              (and (gethash "reason" mission) (%clip-line (gethash "reason" mission) 200))
+              branch)
+      (flet ((items (label entries render)
+               (when entries
+                 (format out "- ~A: ~{~A~^; ~}~%" label
+                         (mapcar (lambda (entry) (%clip-line (funcall render entry) 200))
+                                 (subseq entries 0 (min 5 (length entries))))))))
+        (items "Suspects" (gethash "suspects" handoff) #'identity)
+        (items "What it tried" (gethash "attempts" handoff)
+               (lambda (attempt)
+                 (format nil "~A (~A) ~A — ~:[failed~@[: ~A~]~;ok~]"
+                         (gethash "file" attempt) (gethash "form" attempt)
+                         (gethash "operation" attempt) (gethash "ok" attempt)
+                         (gethash "error" attempt))))
+        (items "Remaining failures" (gethash "remaining_failures" handoff)
+               (lambda (failure)
+                 (format nil "~A: ~A" (gethash "test" failure) (gethash "reason" failure))))
+        (items "Findings" (gethash "findings" handoff) #'identity)))))
+
+(defun %escalated-spec (spec report model branch)
+  "SPEC for the next attempt: its goal followed by %HANDOFF-NOTE of the attempt
+REPORT describes."
+  (let ((next (copy-mission-spec spec)))
+    (setf (mission-spec-goal next)
+          (concatenate 'string (mission-spec-goal spec) (%handoff-note report model branch)))
+    next))
+
+(defun %attempt-model (provider)
+  (if provider (provider-model provider) "(step function)"))
+
+(defun run-mission-spec (spec &key state-root provider step-fn environment-factory escalate-to
                                 (stream *standard-output*))
   "Run the mission SPEC (a MISSION-SPEC) and return (values STATUS REPORT-PATH
 BRANCH): STATUS is :done, :parked or :failed, REPORT-PATH the Markdown report,
@@ -372,30 +422,68 @@ branch, done or not — a parked mission's attempt is part of its handoff. The
 event log, the report (JSON and Markdown) and the worktree live in a directory
 under STATE-ROOT (default ~/.local/share/cl-harness/missions/).
 
+ESCALATE-TO is a list of providers tried in turn while the mission does not
+finish: each attempt starts from the original code on a branch of its own
+(<id>-<stamp>-<k>), its goal followed by what the attempt before it learned
+(%HANDOFF-NOTE), and the last attempt's report lists the earlier ones
+(2026-11-30-escalation-design.md). The returned values are the last attempt's.
+
 PROVIDER defaults to PROVIDER-FROM-ENVIRONMENT (CL_HARNESS_LLM_MODEL, and the
 endpoint's URL and key, or ANTHROPIC_API_KEY for a Claude model) unless STEP-FN
 is given. STEP-FN (prompt → reply) and ENVIRONMENT-FACTORY ((root log) →
-environment) replace guided's model and cl-mcp in tests."
-  (let ((provider (or provider (and (null step-fn) (provider-from-environment)))))
-    (when provider
-      (check-mission-budget spec provider))
-    (multiple-value-bind (worktree mission-dir branch)
-        (prepare-mission-worktree spec :state-root state-root)
-      (format stream "~&;; mission ~A: worktree ~A, branch ~A~%" (mission-spec-id spec)
-              (uiop:native-namestring worktree) branch)
-      (multiple-value-bind (status reason report)
-          (%run-in-worktree spec worktree mission-dir :provider provider :step-fn step-fn
-                                                      :environment-factory environment-factory)
-        (let ((commit (commit-mission-worktree
-                       worktree (format nil "cl-harness: ~A [~(~A~)]~%~%~A~%~%~A"
-                                        (mission-spec-id spec) status
-                                        (%first-line (mission-spec-goal spec))
-                                        (or reason "")))))
-          (multiple-value-bind (markdown report-path)
-              (%write-report report mission-dir branch commit)
-            (format stream "~&~A~%- branch: ~A~@[ (commit ~A)~]~%- report: ~A~%"
-                    markdown branch commit (uiop:native-namestring report-path))
-            (values status report-path branch)))))))
+environment) replace guided's model and cl-mcp in tests; STEP-FN drives the
+first attempt only."
+  (let* ((provider (or provider (and (null step-fn) (provider-from-environment))))
+         (stamp (%stamp))
+         (attempt-spec spec)
+         (attempt-provider provider)
+         (attempt-step-fn step-fn)
+         (remaining escalate-to)
+         (earlier '()))
+    (dolist (candidate (if provider (cons provider escalate-to) escalate-to))
+      (check-mission-budget spec candidate))
+    (loop for attempt from 1
+          do (multiple-value-bind (worktree mission-dir branch)
+                 (prepare-mission-worktree attempt-spec
+                                           :state-root state-root
+                                           :stamp (if (= attempt 1)
+                                                      stamp
+                                                      (format nil "~A-~D" stamp attempt)))
+               (format stream "~&;; mission ~A~:[~*~; (attempt ~D)~]: worktree ~A, branch ~A~%"
+                       (mission-spec-id spec) (> attempt 1) attempt
+                       (uiop:native-namestring worktree) branch)
+               (multiple-value-bind (status reason report)
+                   (%run-in-worktree attempt-spec worktree mission-dir
+                                     :provider attempt-provider :step-fn attempt-step-fn
+                                     :environment-factory environment-factory)
+                 (let ((commit (commit-mission-worktree
+                                worktree (format nil "cl-harness: ~A [~(~A~)]~%~%~A~%~%~A"
+                                                 (mission-spec-id spec) status
+                                                 (%first-line (mission-spec-goal spec))
+                                                 (or reason ""))))
+                       (model (%attempt-model attempt-provider)))
+                   (when earlier
+                     (setf (gethash "escalation" report) (reverse earlier)))
+                   (multiple-value-bind (markdown report-path)
+                       (%write-report report mission-dir branch commit)
+                     (when (or (eq status :done) (null remaining))
+                       (format stream "~&~A~%- branch: ~A~@[ (commit ~A)~]~%- report: ~A~%"
+                               markdown branch commit (uiop:native-namestring report-path))
+                       (return (values status report-path branch)))
+                     (format stream "~&;; attempt ~D (~A): ~(~A~); going up to ~A~%"
+                             attempt model status (%attempt-model (first remaining)))
+                     (push (alexandria:plist-hash-table
+                            (list "model" model
+                                  "status" (string-downcase (symbol-name status))
+                                  "reason" reason
+                                  "branch" branch
+                                  "commit" commit
+                                  "report" (uiop:native-namestring report-path))
+                            :test #'equal)
+                           earlier)
+                     (setf attempt-spec (%escalated-spec spec report model branch)
+                           attempt-provider (pop remaining)
+                           attempt-step-fn nil))))))))
 
 (defun %step-row (spec status reason commit report report-path)
   "The plan report's entry for the step SPEC: its STATUS (NIL: not run), REASON,

@@ -208,6 +208,9 @@ worker は LLM が書いたコードをそのまま実行する。自分のマ�
 - 費用と時間の上限: 10/23 §7 の「呼び出し前に最大応答分を含む費用枠を確保」を governor に。
 - 昇格: 弱いモデルで DONE に届かなかった mission だけ、引き継ぎ資料つきで強いモデルに上げる
   (adaptive は dial を下げる。モデルを上げる軸を足す)。
+  **2026-11-30 実装済み**(`2026-11-30-escalation-design.md`): `run-mission-spec :escalate-to`、
+  CLI では `CL_HARNESS_ESCALATE_MODEL`。試行ごとに元の HEAD から別ブランチ、goal に前の試行の
+  handoff。計画のステップの昇格は未対応。
 - warm start: 約 8 秒の cl-mcp 起動を省く(起動済み server の再利用、または cl-mcp を焼き込んだ core)。
 - 並列実行: endpoint ごとの同時実行上限つきスケジューラ(ローカル endpoint は 1、クラウドは N)。
 

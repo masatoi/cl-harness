@@ -10,6 +10,7 @@
   (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
   (:export #:mission-spec
+           #:copy-mission-spec
            #:mission-spec-id
            #:mission-spec-goal
            #:mission-spec-project

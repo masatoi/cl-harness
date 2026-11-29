@@ -362,6 +362,13 @@ CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
 
 `CLH_MISSION_DRY_RUN=1` では、モデルを呼ばずに、worktree・cl-mcp・報告のつなぎだけを確かめます。
 
+`CL_HARNESS_ESCALATE_MODEL=<model>` を足すと、1 つの mission が完了しなかったときに、そのモデルでやり直します（例: ローカルの Qwen で試し、届かなければ Claude）。
+
+- やり直しは元のコードから、別のブランチで始めます。
+- goal には、前の試行が止まった理由・怪しい箇所・試したこと・残った失敗を添えます。
+- 設計は `docs/superpowers/specs/2026-11-30-escalation-design.md` にあります。
+- Claude のモデルは有料で、spec に `budget.usd` が要ります。
+
 ---
 
 ## 7. 何が起きたかを読む（イベントログ）

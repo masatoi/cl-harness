@@ -14,6 +14,11 @@
 ;;;; most the mission may spend on model calls; the mission parks before a call
 ;;;; that could pass it (docs/superpowers/specs/2026-11-30-cost-budget-design.md).
 ;;;;
+;;;; CL_HARNESS_ESCALATE_MODEL names a model to go up to when a single mission does
+;;;; not finish: it starts again from the original code on its own branch, told what
+;;;; the first attempt learned (docs/superpowers/specs/2026-11-30-escalation-design.md).
+;;;; Its provider follows the rules above; a Claude model there is a paid call too.
+;;;;
 ;;;; (ros run --load does not pass script arguments on, hence the variables.)
 ;;;;
 ;;;; The spec format is docs/superpowers/specs/2026-11-30-mission-spec-and-report-design.md §1.
@@ -27,35 +32,53 @@
 
 (asdf:load-system "cl-harness-next")
 
-;;; CLH_MISSION_DRY_RUN=1 runs everything but the model, which gives up at once.
+;;; CLH_MISSION_DRY_RUN=1 runs everything but the model, which gives up at once
+;;; (and is not escalated).
 
 (defpackage #:clh-mission-run
   (:use #:cl))
 
 (in-package #:clh-mission-run)
 
+(defun %variable (name)
+  (let ((value (uiop:getenv name)))
+    (and value (plusp (length value)) value)))
+
 (defun main ()
-  (let ((path (uiop:getenv "CLH_MISSION_SPEC")))
-    (unless (and path (plusp (length path)))
+  (let ((path (%variable "CLH_MISSION_SPEC")))
+    (unless path
       (format *error-output* "usage: CLH_MISSION_SPEC=mission.json ros run --load tools/mission-run.lisp~%")
       (uiop:quit 2))
     (handler-case
         (let* ((mission (cl-harness-next:read-mission-file path))
-               (state (uiop:getenv "CLH_MISSION_STATE"))
-               (state-root (and state (plusp (length state))
-                                (uiop:ensure-directory-pathname state)))
+               (state (%variable "CLH_MISSION_STATE"))
+               (state-root (and state (uiop:ensure-directory-pathname state)))
+               (dry-run-p (equal "1" (uiop:getenv "CLH_MISSION_DRY_RUN")))
                ;; the plumbing without a model: the worktree, cl-mcp, the
                ;; baselines, the report — the model gives up at once
-               (step-fn (and (equal "1" (uiop:getenv "CLH_MISSION_DRY_RUN"))
+               (step-fn (and dry-run-p
                              (lambda (prompt)
                                (declare (ignore prompt))
                                "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"dry run\"}")))
-               (status (if (typep mission 'cl-harness/src/agent/mission-plan:mission-plan)
-                           (cl-harness-next:run-mission-plan mission :state-root state-root
-                                                                     :step-fn step-fn)
-                           (cl-harness-next:run-mission-spec mission :state-root state-root
-                                                                     :step-fn step-fn))))
-          (uiop:quit (if (eq status :done) 0 1)))
+               (escalate-model (and (not dry-run-p) (%variable "CL_HARNESS_ESCALATE_MODEL")))
+               (plan-p (typep mission 'cl-harness/src/agent/mission-plan:mission-plan)))
+          (when (and plan-p escalate-model)
+            (error "CL_HARNESS_ESCALATE_MODEL applies to a single mission; a plan stops at ~
+its first step that is not done"))
+          (let ((status
+                  (if plan-p
+                      (cl-harness-next:run-mission-plan mission :state-root state-root
+                                                                :step-fn step-fn)
+                      (cl-harness-next:run-mission-spec
+                       mission :state-root state-root :step-fn step-fn
+                               :escalate-to
+                               (and escalate-model
+                                    (list (cl-harness-next/src/mission-run:provider-from-environment
+                                           :getenv (lambda (name)
+                                                     (if (equal name "CL_HARNESS_LLM_MODEL")
+                                                         escalate-model
+                                                         (uiop:getenv name))))))))))
+            (uiop:quit (if (eq status :done) 0 1))))
       (cl-harness/src/agent/mission-spec:mission-spec-error (condition)
         (format *error-output* "~A~%" condition)
         (uiop:quit 2))

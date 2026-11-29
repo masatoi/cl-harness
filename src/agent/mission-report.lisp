@@ -356,6 +356,13 @@ handoff when the mission did not finish."
 ~[~:;; ~:*~D at no known price~])~%"
                   (gethash "usd" cost) (gethash "calls" cost) (gethash "input_tokens" cost)
                   (gethash "output_tokens" cost) (gethash "unpriced_calls" cost))))
+      (when (gethash "escalation" report)
+        (format out "~%## Earlier attempts~%~%")
+        (dolist (attempt (gethash "escalation" report))
+          (format out "- ~A: ~A~@[ — ~A~] (branch ~A~@[, commit ~A~])~%"
+                  (gethash "model" attempt) (gethash "status" attempt)
+                  (gethash "reason" attempt) (gethash "branch" attempt)
+                  (gethash "commit" attempt))))
       (format out "~%## Verification~%~%- clean gate: ~A~%"
               (if clean-gate
                   (format nil "~:[FAIL~;PASS~] — ~A" (gethash "pass" clean-gate)
