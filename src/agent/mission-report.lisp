@@ -110,12 +110,22 @@ same classes as tools/bench/analyze.py endings).")
           collect (event-payload event)))
 
 (defun %last-clean-gate (events)
-  "{pass, reason} of the last clean-verification oracle result, or NIL."
+  "{pass, reason, checks} of the last clean-verification oracle result, or NIL.
+CHECKS are the gate's parts when it is a conjunction (the test system, then the
+acceptance contracts, the API comparison), as {oracle, pass, reason}."
   (let ((result (find "clean-verification" (%oracle-results events)
                       :key (lambda (payload) (gethash "oracle" payload))
                       :test #'equal :from-end t)))
-    (and result (%hash "pass" (and (gethash "pass" result) t)
-                       "reason" (gethash "reason" result)))))
+    (and result
+         (let* ((evidence (gethash "evidence" result))
+                (children (and (hash-table-p evidence) (gethash "children" evidence))))
+           (%hash "pass" (and (gethash "pass" result) t)
+                  "reason" (gethash "reason" result)
+                  "checks" (mapcar (lambda (child)
+                                     (%hash "oracle" (gethash "oracle" child)
+                                            "pass" (and (gethash "pass" child) t)
+                                            "reason" (%clip (or (gethash "reason" child) "") 300)))
+                                   (remove-if-not #'hash-table-p children)))))))
 
 (defun %other-oracles (events)
   "The last result of every oracle other than the clean gate (an acceptance
@@ -209,9 +219,13 @@ contract, a review), as {oracle, pass, reason}."
       (dolist (contract contracts)
         (unless (gethash "verified" contract)
           (push (format nil "contract ~A is not verified" (gethash "name" contract)) gaps)))
-      (when (mission-spec-keep-api spec)
-        (push (format nil "the public API of ~{~A~^, ~} was not compared (keep_api is not ~
-enforced yet)" (mission-spec-keep-api spec))
+      (when (and (mission-spec-keep-api spec)
+                 (not (and clean-gate
+                           (find "api" (gethash "checks" clean-gate)
+                                 :key (lambda (check) (gethash "oracle" check))
+                                 :test #'equal))))
+        (push (format nil "the public API of ~{~A~^, ~} was not compared in a clean image"
+                      (mission-spec-keep-api spec))
               gaps)))
     (nreverse gaps)))
 
@@ -319,6 +333,9 @@ handoff when the mission did not finish."
                   (format nil "~:[FAIL~;PASS~] — ~A" (gethash "pass" clean-gate)
                           (gethash "reason" clean-gate))
                   "not run"))
+      (dolist (check (and clean-gate (gethash "checks" clean-gate)))
+        (format out "  - ~A: ~:[FAIL~;PASS~] — ~A~%" (gethash "oracle" check)
+                (gethash "pass" check) (gethash "reason" check)))
       (dolist (test (gethash "acceptance_tests" verification))
         (format out "- acceptance test ~A: ~A~%" (gethash "name" test) (gethash "result" test)))
       (dolist (contract (gethash "contracts" verification))

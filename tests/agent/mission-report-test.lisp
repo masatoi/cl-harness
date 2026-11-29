@@ -123,3 +123,25 @@
              (search "## Handoff" text)))
       (ok (search "- EVICTS-THE-OLDEST-ENTRY: " text))
       (ok (search "stopped by: reply format" text)))))
+
+(defparameter +api-spec+
+  (parse-mission-spec
+   (parse-json "{\"id\": \"keep-api\", \"goal\": \"g\", \"project\": \"/p\", \"system\": \"app\",
+                 \"test_system\": \"app/tests\", \"keep_api\": [\"app\"]}")))
+
+(deftest the-clean-gates-api-check-closes-the-keep-api-gap
+  (flet ((gate (log checks)
+           (emit-event log :oracle-result
+                       (%hash "oracle" "clean-verification" "pass" t "reason" "ok"
+                              "evidence" (%hash "children" checks)))))
+    (with-log (log path)
+      (gate log (list (%hash "oracle" "clean-verification" "pass" t "reason" "10 passed")
+                      (%hash "oracle" "api" "pass" t "reason" "public API of app unchanged")))
+      (let ((report (build-mission-report path :spec +api-spec+ :status :done)))
+        (ok (null (gethash "gaps" report)))
+        (ok (search "  - api: PASS — public API of app unchanged"
+                    (render-mission-report report)))))
+    (with-log (log path)
+      (gate log (list (%hash "oracle" "clean-verification" "pass" t "reason" "10 passed")))
+      (ok (equal '("the public API of app was not compared in a clean image")
+                 (gethash "gaps" (build-mission-report path :spec +api-spec+ :status :done)))))))
