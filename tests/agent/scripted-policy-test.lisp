@@ -31,7 +31,13 @@
                 #:%incremental-oracle
                 #:%clean-oracle)
   (:import-from #:cl-harness/src/agent/verification-oracle
-                #:oracle-clear-fasls-p))
+                #:verification-oracle
+                #:oracle-clear-fasls-p)
+  (:import-from #:cl-harness/src/agent/oracle
+                #:oracle)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:all-of-oracle
+                #:oracle-children))
 
 (in-package #:cl-harness/tests/agent/scripted-policy-test)
 
@@ -233,3 +239,23 @@ green (stall scenarios).")
   (let ((policy (make-instance 'scripted-fix-policy
                                :system "s" :test-system "s/tests")))
     (ok (not (oracle-clear-fasls-p (%incremental-oracle policy))))))
+
+(defclass marker-oracle (oracle) ())
+
+(deftest acceptance-oracles-join-both-gates
+  ;; cl-spec oracle design §2.4: a mission's contracts AND the tests, at the
+  ;; incremental check and at the clean gate; nothing changes without them.
+  (let* ((modes '())
+         (policy (make-instance 'scripted-fix-policy
+                                :system "s" :test-system "s/tests"
+                                :acceptance-oracles-fn
+                                (lambda (mode)
+                                  (push mode modes)
+                                  (list (make-instance 'marker-oracle))))))
+    (dolist (gate (list (%incremental-oracle policy) (%clean-oracle policy)))
+      (ok (typep gate 'all-of-oracle))
+      (ok (typep (second (oracle-children gate)) 'marker-oracle)))
+    (ok (null (set-exclusive-or '(:incremental :clean) modes))))
+  (ok (typep (%clean-oracle (make-instance 'scripted-fix-policy
+                                           :system "s" :test-system "s/tests"))
+             'verification-oracle)))

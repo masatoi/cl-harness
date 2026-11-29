@@ -11,6 +11,8 @@
   (:import-from #:cl-harness/src/agent/world-model
                 #:make-standard-world-model
                 #:update-world-model)
+  (:import-from #:cl-harness/tests/compat/scenarios
+                #:read-golden)
   (:import-from #:cl-harness/src/agent/context-compiler
                 #:compile-context
                 #:estimate-tokens
@@ -337,7 +339,7 @@
       (ok (search "0 tests" view)))))
 
 (defun %golden-result (name)
-  (gethash "result" (cl-harness/tests/compat/scenarios:read-golden "e22cf9e" :spec name)))
+  (gethash "result" (read-golden "e22cf9e" :spec name)))
 
 (deftest failing-contracts-render-their-counterexample
   ;; The view must show WHICH contract broke, HOW, and ON WHAT input — the

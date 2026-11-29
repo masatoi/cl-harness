@@ -35,7 +35,10 @@
                 #:policy-green-stop-p
                 #:%clean-oracle)
   (:import-from #:cl-harness/src/agent/verification-oracle
-                #:oracle-clear-fasls-p))
+                #:oracle-clear-fasls-p)
+  ;; load dependencies of the acceptance-gate test
+  (:import-from #:cl-harness/src/agent/oracle)
+  (:import-from #:cl-harness/src/agent/all-of-oracle))
 
 (in-package #:cl-harness-next/tests/llm-policies-test)
 
@@ -376,6 +379,26 @@
                                :system "s" :test-system "s/tests"
                                :step-fn (constantly ""))))
     (ok (not (oracle-clear-fasls-p (%clean-oracle policy))))))
+
+(defclass marker-oracle (cl-harness/src/agent/oracle:oracle) ())
+
+(deftest acceptance-oracles-join-the-clean-gate
+  ;; cl-spec oracle design §2.4: the mandatory clean gate becomes tests AND
+  ;; the mission's acceptance contracts; nothing changes without them.
+  (let ((policy (make-instance 'guided-policy
+                               :system "s" :test-system "s/tests"
+                               :step-fn (constantly "")
+                               :acceptance-oracles-fn
+                               (lambda (mode)
+                                 (and (eq mode :clean)
+                                      (list (make-instance 'marker-oracle)))))))
+    (ok (typep (%clean-oracle policy) 'cl-harness/src/agent/all-of-oracle:all-of-oracle))
+    (ok (typep (second (cl-harness/src/agent/all-of-oracle:oracle-children
+                        (%clean-oracle policy)))
+               'marker-oracle)))
+  (ok (typep (%clean-oracle (make-instance 'guided-policy :system "s" :test-system "s/tests"
+                                                          :step-fn (constantly "")))
+             'cl-harness/src/agent/verification-oracle:verification-oracle)))
 
 (deftest guided-green-stop-default-is-on
   ;; The slot initform is t: a guided-policy built with no :green-stop arg has

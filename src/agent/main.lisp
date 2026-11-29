@@ -104,10 +104,29 @@
                 #:make-verdict
                 #:verdict-oracle
                 #:verdict-pass-p
-                #:verdict-reason)
+                #:verdict-reason
+                #:verdict-evidence)
   (:import-from #:cl-harness/src/agent/invariant-oracle
                 #:invariant-oracle
                 #:oracle-invariants)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:all-of-oracle
+                #:oracle-children
+                #:with-acceptance)
+  (:import-from #:cl-harness/src/agent/spec-oracle
+                #:spec-oracle
+                #:oracle-spec-system
+                #:oracle-contract-functions
+                #:oracle-contract-properties
+                #:oracle-baseline-digests
+                #:capture-contract-baseline
+                #:contract-acceptance)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:spec-ledger
+                #:contract-results
+                #:find-contract-result
+                #:active-counterexamples
+                #:contracts-verified-p)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle
                 #:oracle-system
@@ -224,6 +243,23 @@
   (:export
    #:*default-stdio-command*
    #:pinned-stdio-command
+   ;; cl-spec contracts as acceptance oracles (2026-11-29)
+   #:all-of-oracle
+   #:oracle-children
+   #:with-acceptance
+   #:spec-oracle
+   #:oracle-spec-system
+   #:oracle-contract-functions
+   #:oracle-contract-properties
+   #:oracle-baseline-digests
+   #:capture-contract-baseline
+   #:contract-acceptance
+   #:spec-ledger
+   #:contract-results
+   #:find-contract-result
+   #:active-counterexamples
+   #:contracts-verified-p
+   #:verdict-evidence
    #:+event-types+
    #:+scripted-fix-system-prompt+
    #:+test-author-system-prompt+

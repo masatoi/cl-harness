@@ -85,6 +85,7 @@
                "cl-harness/tests/agent/review-oracle-test"
                "cl-harness/tests/agent/scripted-policy-test"
                "cl-harness/tests/agent/spec-ledger-test"
+               "cl-harness/tests/agent/spec-oracle-test"
                "cl-harness/tests/agent/template-body-test"
                "cl-harness/tests/agent/template-clause-test"
                "cl-harness/tests/agent/template-dispatch-test"

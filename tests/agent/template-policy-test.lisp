@@ -29,6 +29,10 @@
   ;; side-effect dependencies: register the :head / :defpackage-clause
   ;; templates
   (:import-from #:cl-harness/src/agent/template-head)
+  ;; load dependencies of the acceptance-gate test
+  (:import-from #:cl-harness/src/agent/oracle)
+  (:import-from #:cl-harness/src/agent/all-of-oracle)
+  (:import-from #:cl-harness/src/agent/verification-oracle)
   (:import-from #:cl-harness/src/agent/template-clause)
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
@@ -1105,3 +1109,20 @@ can never locate its target."))
                   (ok (not (find "lisp-edit-form" names :test #'equal)))
                   (ok (not (find "lisp-patch-form" names :test #'equal))))))))
       (remhash :lost *templates*))))
+
+(defclass marker-oracle (cl-harness/src/agent/oracle:oracle) ())
+
+(deftest acceptance-oracles-join-the-final-clean-gate
+  (let ((policy (make-instance 'template-fix-policy
+                               :system "s" :test-system "s/tests"
+                               :snippet-fn (constantly "")
+                               :acceptance-oracles-fn
+                               (lambda (mode)
+                                 (declare (ignore mode))
+                                 (list (make-instance 'marker-oracle))))))
+    (ok (typep (cl-harness/src/agent/template-policy::%clean-oracle policy)
+               'cl-harness/src/agent/all-of-oracle:all-of-oracle)))
+  (ok (typep (cl-harness/src/agent/template-policy::%clean-oracle
+              (make-instance 'template-fix-policy :system "s" :test-system "s/tests"
+                                                  :snippet-fn (constantly "")))
+             'cl-harness/src/agent/verification-oracle:verification-oracle)))

@@ -26,6 +26,8 @@
                 #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:with-acceptance)
   (:import-from #:cl-harness/src/agent/context-compiler
                 #:compile-context
                 #:render-tool-schemas)
@@ -129,6 +131,11 @@ system prompt; tests inject canned functions.")
                   :reader %clear-fasls-p
                   :documentation "Threaded into the clean oracle — see
 ORACLE-CLEAR-FASLS-P.")
+   (acceptance-oracles-fn
+    :initarg :acceptance-oracles-fn :initform nil
+    :reader policy-acceptance-oracles-fn
+    :documentation "Optional function MODE → list of oracles ANDed with the
+mandatory clean gate (a mission's acceptance contracts).")
    (state :initform :stepping :accessor %policy-state)
    (clean-oracle :accessor %clean-oracle))
   (:documentation "Shared LLM-per-step loop for the guided and
@@ -136,11 +143,14 @@ self-directed dials, with the mandatory clean gate on finish."))
 
 (defmethod initialize-instance :after ((policy llm-step-policy) &key)
   (setf (%clean-oracle policy)
-        (make-instance 'verification-oracle
-                       :system (policy-system policy)
-                       :test-system (policy-test-system policy)
-                       :mode :clean
-                       :clear-fasls (%clear-fasls-p policy))))
+        (with-acceptance
+         (make-instance 'verification-oracle
+                        :system (policy-system policy)
+                        :test-system (policy-test-system policy)
+                        :mode :clean
+                        :clear-fasls (%clear-fasls-p policy))
+         (policy-acceptance-oracles-fn policy)
+         :clean)))
 
 (defgeneric policy-prompt-sections (policy kernel)
   (:documentation "Dial-specific prompt sections rendered above the

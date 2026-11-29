@@ -21,6 +21,8 @@
                 #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/projection
                 #:result-status-error-message)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:with-acceptance)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
   (:import-from #:cl-harness/src/agent/template-protocol
@@ -219,6 +221,11 @@ old_text edits match again).")
               :documentation "Count of failed_tests entries mentioning the
 current target's symbol at the moment the target began — the baseline a
 shared (overloaded) symbol's done-detection compares against.")
+   (acceptance-oracles-fn
+    :initarg :acceptance-oracles-fn :initform nil
+    :reader policy-acceptance-oracles-fn
+    :documentation "Optional function MODE → list of oracles ANDed with the
+final clean verification (a mission's acceptance contracts).")
    (clean-oracle :accessor %clean-oracle))
   (:documentation "The lowest dial rung: the FSM owns all agency; the
 LLM only fills a method body. Targets are discovered from SOURCE-FILES
@@ -821,8 +828,10 @@ is skipped for explicit targets (see %disc-filter)."
 
 (defmethod initialize-instance :after ((policy template-fix-policy) &key)
   (setf (%clean-oracle policy)
-        (make-instance 'verification-oracle
-                       :system (policy-system policy)
-                       :test-system (policy-test-system policy)
-                       :mode :clean
-                       :clear-fasls (%clear-fasls-p policy))))
+        (with-acceptance (make-instance 'verification-oracle
+                                        :system (policy-system policy)
+                                        :test-system (policy-test-system policy)
+                                        :mode :clean
+                                        :clear-fasls (%clear-fasls-p policy))
+                         (policy-acceptance-oracles-fn policy)
+                         :clean)))
