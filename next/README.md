@@ -341,6 +341,27 @@ ros run --load run-next-mission.lisp
 終了コードは 0。`clh-demo/src/main.lisp` の `add` が `(- a b)` から `(+ a b)` へ
 修正され、クリーンイメージでテストが緑になりました。
 
+### mission spec / 計画のファイルから走らせる（2026-11-30〜）
+
+ランナースクリプトを書かずに、JSON のファイル 1 つで走らせることもできます。
+
+- **mission spec:** 1 つの課題。`kind` は `"fix"`（既定）か `"tdd"`（テストを書いてから実装する）。
+- **計画:** `steps` を持つファイル。ステップを 1 本のブランチで順に走らせ、完了しなかったステップで止まります。
+
+project の作業ツリーには書きません。git worktree と `cl-harness/<id>-<stamp>` ブランチの上で作業し、証拠つきの報告（`report.md`、計画なら `plan.md`）を返します。
+
+```bash
+CL_HARNESS_LLM_BASE_URL=... CL_HARNESS_LLM_API_KEY=... CL_HARNESS_LLM_MODEL=... \
+CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
+```
+
+形式は次の設計メモにあります。
+
+- `docs/superpowers/specs/2026-11-30-mission-spec-and-report-design.md` §1
+- `docs/superpowers/specs/2026-11-30-mission-plan-design.md` §2
+
+`CLH_MISSION_DRY_RUN=1` では、モデルを呼ばずに、worktree・cl-mcp・報告のつなぎだけを確かめます。
+
 ---
 
 ## 7. 何が起きたかを読む（イベントログ）

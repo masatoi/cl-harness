@@ -168,8 +168,13 @@ harness 側の不具合 F7・G1 と、返答形式の対策は Phase 2 の中で
    (docs/improvement-backlog.md B2/B3、head-to-head 文書の Postscript)から再構成したもの。
 2. **develop 相当**: goal → 計画 → サブ mission(各ステップは authoring-policy の TDD)を
    Phase 4 の mission spec の列として表現する。
+   **2026-11-30 3b-1 実装済み**(`2026-11-30-mission-plan-design.md`): mission spec の `kind`
+   (`fix` / `tdd`)と、計画(ステップの列)を 1 本のブランチで順に走らせる `run-mission-plan`。
+   残り(3b-2)= 計画を書く planner と、legacy `develop` との比較計測。
 3. **next の CLI**: Phase 4 の mission spec を受け取る `cl-harness mission run <spec>`。
    legacy CLI は parity 確認後に非推奨化する。
+   **2026-11-30 実装済み**: `CLH_MISSION_SPEC=<file> ros run --load tools/mission-run.lisp`
+   (spec でも計画でもよい)。
 
 ### Phase 4 — 入口・出口の形式
 

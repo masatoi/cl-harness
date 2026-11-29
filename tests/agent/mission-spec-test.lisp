@@ -19,7 +19,11 @@
                 #:mission-spec-keep-api
                 #:mission-spec-budget-actions
                 #:mission-spec-budget-minutes
-                #:mission-spec-budget-usd))
+                #:mission-spec-budget-usd
+                #:mission-spec-kind
+                #:mission-spec-source-file
+                #:mission-spec-test-file
+                #:mission-spec-test-package))
 
 (in-package #:cl-harness/tests/agent/mission-spec-test)
 
@@ -101,6 +105,26 @@
   (ok (= 10 (mission-spec-budget-usd (%spec (%minimal "\"budget\": {\"usd\": 10}")))))
   (ok (search "budget.usd" (%error-message (%minimal "\"budget\": {\"usd\": 0}"))))
   (ok (search "budget.usd" (%error-message (%minimal "\"budget\": {\"usd\": \"5\"}")))))
+
+(deftest a-tdd-mission-names-its-files
+  ;; Phase 3b (2026-11-30-mission-plan-design.md §1)
+  (let ((spec (%spec (%minimal "\"kind\": \"tdd\"" "\"source_file\": \"src/cache.lisp\""
+                               "\"test_file\": \"tests/cache-test.lisp\""
+                               "\"test_package\": \"my-app/tests/cache-test\""))))
+    (ok (eq :tdd (mission-spec-kind spec)))
+    (ok (equal "src/cache.lisp" (mission-spec-source-file spec)))
+    (ok (equal "tests/cache-test.lisp" (mission-spec-test-file spec)))
+    (ok (equal "my-app/tests/cache-test" (mission-spec-test-package spec))))
+  (ok (eq :fix (mission-spec-kind (%spec (%minimal)))) "a mission fixes by default")
+  (ok (eq :fix (mission-spec-kind (%spec (%minimal "\"kind\": \"fix\"")))))
+  (ok (search "kind" (%error-message (%minimal "\"kind\": \"refactor\""))))
+  (ok (search "test_file" (%error-message (%minimal "\"kind\": \"tdd\""
+                                                     "\"source_file\": \"src/a.lisp\""
+                                                     "\"test_package\": \"p\""))))
+  (ok (search "source_file" (%error-message (%minimal "\"kind\": \"tdd\""
+                                                       "\"source_file\": \"../a.lisp\""
+                                                       "\"test_file\": \"tests/a.lisp\""
+                                                       "\"test_package\": \"p\"")))))
 
 (deftest read-mission-spec-reads-a-file
   (uiop:with-temporary-file (:stream out :pathname path :type "json")

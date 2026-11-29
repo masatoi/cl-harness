@@ -1,7 +1,11 @@
-;;;; tools/mission-run.lisp — run one mission from its spec file.
+;;;; tools/mission-run.lisp — run one mission, or a plan of missions, from its file.
 ;;;;
 ;;;;   CL_HARNESS_LLM_BASE_URL=... CL_HARNESS_LLM_API_KEY=... CL_HARNESS_LLM_MODEL=... \
 ;;;;   CLH_MISSION_SPEC=mission.json ros run --load tools/mission-run.lisp
+;;;;
+;;;; A file with "steps" is a plan: its steps run one after another on one branch,
+;;;; and the plan stops at the first step that is not done
+;;;; (docs/superpowers/specs/2026-11-30-mission-plan-design.md).
 ;;;;
 ;;;; A Claude model (CL_HARNESS_LLM_MODEL=claude-opus-5-5, say) goes to the Anthropic
 ;;;; Messages API instead, and those calls are paid: it takes ANTHROPIC_API_KEY (and
@@ -17,7 +21,7 @@
 ;;;; cl-harness/<id>-<stamp>; the project's own working tree is not touched.
 ;;;; The report (Markdown and JSON), the event log and the worktree are under
 ;;;; CLH_MISSION_STATE (default ~/.local/share/cl-harness/missions/). Exit code: 0
-;;;; done, 1 parked or failed, 2 a spec or setup error.
+;;;; done (every step of a plan), 1 parked or failed, 2 a spec or setup error.
 
 (require :asdf)
 
@@ -36,18 +40,21 @@
       (format *error-output* "usage: CLH_MISSION_SPEC=mission.json ros run --load tools/mission-run.lisp~%")
       (uiop:quit 2))
     (handler-case
-        (let* ((spec (cl-harness/src/agent/mission-spec:read-mission-spec path))
+        (let* ((mission (cl-harness-next:read-mission-file path))
                (state (uiop:getenv "CLH_MISSION_STATE"))
-               (dry-run-p (equal "1" (uiop:getenv "CLH_MISSION_DRY_RUN")))
-               (status (cl-harness-next:run-mission-spec
-                        spec :state-root (and state (plusp (length state))
-                                              (uiop:ensure-directory-pathname state))
-                             ;; the plumbing without a model: the worktree, cl-mcp,
-                             ;; the baselines, the report — the model gives up at once
-                             :step-fn (and dry-run-p
-                                           (lambda (prompt)
-                                             (declare (ignore prompt))
-                                             "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"dry run\"}")))))
+               (state-root (and state (plusp (length state))
+                                (uiop:ensure-directory-pathname state)))
+               ;; the plumbing without a model: the worktree, cl-mcp, the
+               ;; baselines, the report — the model gives up at once
+               (step-fn (and (equal "1" (uiop:getenv "CLH_MISSION_DRY_RUN"))
+                             (lambda (prompt)
+                               (declare (ignore prompt))
+                               "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"dry run\"}")))
+               (status (if (typep mission 'cl-harness/src/agent/mission-plan:mission-plan)
+                           (cl-harness-next:run-mission-plan mission :state-root state-root
+                                                                     :step-fn step-fn)
+                           (cl-harness-next:run-mission-spec mission :state-root state-root
+                                                                     :step-fn step-fn))))
           (uiop:quit (if (eq status :done) 0 1)))
       (cl-harness/src/agent/mission-spec:mission-spec-error (condition)
         (format *error-output* "~A~%" condition)

@@ -25,7 +25,19 @@
                 #:commit-mission-worktree
                 #:mission-acceptance-fn
                 #:provider-from-environment
-                #:check-mission-budget))
+                #:check-mission-budget
+                #:run-mission-plan
+                #:%mission-policy
+                #:%mission-protected-paths)
+  (:import-from #:cl-harness/src/agent/mission-plan
+                #:parse-mission-plan)
+  (:import-from #:cl-harness/src/agent/authoring-policy
+                #:authoring-policy
+                #:policy-mode
+                #:policy-fix-policy
+                #:policy-test-file)
+  (:import-from #:cl-harness-next/src/llm-policies
+                #:guided-policy))
 
 (in-package #:cl-harness-next/tests/mission-run-test)
 
@@ -200,3 +212,94 @@ directory for missions; both removed afterwards."
           (ok (search (format nil "- branch: ~A" branch) report)))
         (ok (probe-file (merge-pathnames "report.json" (uiop:pathname-directory-pathname report-path))))
         (ok (search "# Mission fix-a: failed" (get-output-stream-string output)))))))
+
+(defclass green-transport (mcp-transport)
+  ()
+  (:documentation "A cl-mcp whose tests all pass."))
+
+(defmethod transport-send-request ((transport green-transport) body)
+  (let* ((parsed (yason:parse body))
+         (id (gethash "id" parsed))
+         (method (gethash "method" parsed)))
+    (cond ((null id) "")
+          ((equal method "initialize")
+           (format nil "{\"jsonrpc\":\"2.0\",\"id\":~A,\"result\":{}}" id))
+          ((equal method "tools/list")
+           (format nil "{\"jsonrpc\":\"2.0\",\"id\":~A,\"result\":{\"tools\":[~
+{\"name\":\"run-tests\"},{\"name\":\"load-system\"},{\"name\":\"pool-kill-worker\"}]}}" id))
+          (t
+           (format nil "{\"jsonrpc\":\"2.0\",\"id\":~A,\"result\":~
+{\"verdict\":\"pass\",\"passed\":3,\"failed\":0}}" id)))))
+
+(defun %plan (project &rest steps)
+  (parse-mission-plan
+   (parse-json (format nil "{\"id\": \"two-steps\", \"goal\": \"Do it in steps.\", ~
+                            \"project\": \"~A\", \"system\": \"s\", \"test_system\": \"s/tests\", ~
+                            \"steps\": [~{~A~^, ~}]}"
+                       (uiop:native-namestring project) steps))))
+
+(deftest a-plan-runs-its-steps-in-order-and-stops-at-the-first-not-done
+  ;; 2026-11-30-mission-plan-design.md §3: one worktree and branch; the first
+  ;; step's tests are green, the second's red, so the third never runs.
+  (with-project (project state)
+    (let ((replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                         "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}"
+                         "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"stuck\"}"))
+          (environments 0)
+          (output (make-string-output-stream))
+          (plan (%plan project "{\"id\": \"first\", \"goal\": \"Make it green.\"}"
+                       "{\"id\": \"second\", \"goal\": \"Make it red.\"}"
+                       "{\"id\": \"third\", \"goal\": \"Never runs.\"}")))
+      (multiple-value-bind (status report-path branch)
+          (run-mission-plan plan :state-root state :stream output
+                                 :step-fn (lambda (prompt)
+                                            (declare (ignore prompt))
+                                            (or (pop replies)
+                                                "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"done\"}"))
+                                 :environment-factory
+                                 (lambda (root log)
+                                   (incf environments)
+                                   (make-cl-mcp-environment
+                                    :client (make-mcp-client
+                                             (make-instance (if (= 1 environments)
+                                                                'green-transport
+                                                                'red-transport)))
+                                    :condition :runtime-native :event-log log :project-root root)))
+        (ok (eq :failed status))
+        (ok (search "cl-harness/two-steps-" branch))
+        (ok (= 2 environments) "the third step got no environment")
+        (let ((report (uiop:read-file-string report-path))
+              (plan-dir (uiop:pathname-directory-pathname report-path)))
+          (ok (eql 0 (search "# Plan two-steps: failed at step 2 of 3" report)))
+          (ok (search "| first | fix | done |" report))
+          (ok (search "| second | fix | failed" report))
+          (ok (search "| third | fix | not run |" report))
+          (ok (probe-file (merge-pathnames "first/report.md" plan-dir)))
+          (ok (probe-file (merge-pathnames "second/report.md" plan-dir)))
+          (ok (null (probe-file (merge-pathnames "third/report.md" plan-dir))))
+          (ok (probe-file (merge-pathnames "plan.json" plan-dir))))
+        (ok (search "# Plan two-steps: failed" (get-output-stream-string output)))))))
+
+(deftest a-tdd-step-authors-its-tests-and-fixes-with-guided
+  (with-project (project state)
+    (let* ((spec (%spec project "\"kind\": \"tdd\"" "\"source_file\": \"src/a.lisp\""
+                        "\"test_file\": \"tests/a-test.lisp\"" "\"test_package\": \"s/tests/a-test\""
+                        "\"protected\": [\"tests/\", \"specs/\"]"))
+           (provider (make-openai-provider :base-url "http://localhost:8000/v1" :api-key "k"
+                                           :model "m"
+                                           :transport (lambda (&rest arguments)
+                                                        (declare (ignore arguments))
+                                                        (error "no call expected"))))
+           (policy (%mission-policy spec (lambda (prompt) prompt) provider nil)))
+      (ok (typep policy 'authoring-policy))
+      (ok (eq :tdd (policy-mode policy)))
+      (ok (equal "tests/a-test.lisp" (policy-test-file policy)))
+      (ok (typep (policy-fix-policy policy) 'guided-policy) "the fix phase is guided")
+      (testing "the test file's directory is not protected: the author writes there"
+        (ok (equal '("specs/") (%mission-protected-paths spec))))
+      (testing "a fix mission keeps its protections"
+        (ok (equal '("tests/") (%mission-protected-paths (%spec project)))))
+      (ok (typep (%mission-policy (%spec project) (lambda (prompt) prompt) nil nil) 'guided-policy))
+      (ok (handler-case (progn (%mission-policy spec (lambda (prompt) prompt) nil nil) nil)
+            (error (condition) (search "provider" (princ-to-string condition))))
+          "a tdd step needs a model for its author and reviewer"))))

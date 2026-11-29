@@ -235,7 +235,10 @@
                 #:+guided-system-prompt+
                 #:+self-directed-system-prompt+)
   (:import-from #:cl-harness-next/src/mission-run
-                #:run-mission-spec)
+                #:run-mission-spec
+                #:run-mission-plan)
+  (:import-from #:cl-harness/src/agent/mission-plan
+                #:read-mission-file)
   (:import-from #:cl-harness-next/src/adaptive-policy
                 #:adaptive-policy
                 #:policy-levels
@@ -415,6 +418,8 @@
    #:make-profiled-provider
    #:find-model-profile
    #:run-mission-spec
+   #:run-mission-plan
+   #:read-mission-file
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-subgoal

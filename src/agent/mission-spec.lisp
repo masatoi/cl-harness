@@ -23,6 +23,10 @@
            #:mission-spec-budget-actions
            #:mission-spec-budget-minutes
            #:mission-spec-budget-usd
+           #:mission-spec-kind
+           #:mission-spec-source-file
+           #:mission-spec-test-file
+           #:mission-spec-test-package
            #:mission-spec-error
            #:mission-spec-error-message
            #:parse-mission-spec
@@ -41,7 +45,10 @@
 in /; SCOPE and PROTECTED are relative to it. CONTRACTS is the acceptance
 contracts object as written (the bench task.json shape), or NIL. BUDGET-USD
 is the cost budget of the model calls, or NIL (none; a model with a known price
-requires one: docs/superpowers/specs/2026-11-30-cost-budget-design.md §3)."
+requires one: docs/superpowers/specs/2026-11-30-cost-budget-design.md §3). KIND
+is :fix (turn failing tests green) or :tdd (write the tests, then the code, in
+SOURCE-FILE and TEST-FILE, whose package is TEST-PACKAGE; Phase 3b,
+2026-11-30-mission-plan-design.md §1)."
   (id nil :type string)
   (goal nil :type string)
   (project nil :type string)
@@ -54,11 +61,15 @@ requires one: docs/superpowers/specs/2026-11-30-cost-budget-design.md §3)."
   (keep-api nil :type list)
   (budget-actions 80 :type (integer 1))
   (budget-minutes 30 :type (real (0)))
-  (budget-usd nil :type (or null (real (0)))))
+  (budget-usd nil :type (or null (real (0))))
+  (kind :fix :type (member :fix :tdd))
+  (source-file nil :type (or null string))
+  (test-file nil :type (or null string))
+  (test-package nil :type (or null string)))
 
 (alexandria:define-constant +spec-keys+
     '("id" "goal" "project" "system" "test_system" "acceptance" "scope" "protected"
-      "keep_api" "budget")
+      "keep_api" "budget" "kind" "source_file" "test_file" "test_package")
   :test #'equal
   :documentation "The top-level keys of a mission spec.")
 
@@ -125,6 +136,12 @@ trial budget (Phase 1.5's contract acceptance).")
   (when (or (zerop (length path)) (char= #\/ (char path 0)) (search ".." path))
     (%spec-error "~A: ~S must be relative to the project and stay inside it" where path)))
 
+(defun %relative-file (table key)
+  "TABLE's KEY, a required path relative to the project that stays inside it."
+  (let ((path (%required-string table key)))
+    (%check-relative path key)
+    path))
+
 (defun %positive (table budget key default type)
   "BUDGET's KEY, a positive number of TYPE, or DEFAULT when absent."
   (declare (ignore table))
@@ -142,7 +159,11 @@ must not be silently ignored)."
     (%spec-error "the spec must be a JSON object"))
   (%check-keys table +spec-keys+ nil)
   (let ((acceptance (%object table "acceptance"))
-        (budget (%object table "budget")))
+        (budget (%object table "budget"))
+        (kind (let ((kind (gethash "kind" table)))
+                (cond ((or (null kind) (equal kind "fix")) :fix)
+                      ((equal kind "tdd") :tdd)
+                      (t (%spec-error "kind must be \"fix\" or \"tdd\", not ~S" kind))))))
     (when acceptance (%check-keys acceptance +acceptance-keys+ "acceptance"))
     (when budget (%check-keys budget +budget-keys+ "budget"))
     (make-mission-spec
@@ -180,7 +201,11 @@ starting with a letter or digit" id))
      :keep-api (%string-list table "keep_api" "keep_api")
      :budget-actions (%positive table budget "actions" 80 'integer)
      :budget-minutes (%positive table budget "minutes" 30 'real)
-     :budget-usd (%positive table budget "usd" nil 'real))))
+     :budget-usd (%positive table budget "usd" nil 'real)
+     :kind kind
+     :source-file (and (eq kind :tdd) (%relative-file table "source_file"))
+     :test-file (and (eq kind :tdd) (%relative-file table "test_file"))
+     :test-package (and (eq kind :tdd) (%required-string table "test_package")))))
 
 (defun read-mission-spec (path)
   "The MISSION-SPEC in the JSON file at PATH."
