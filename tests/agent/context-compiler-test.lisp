@@ -372,6 +372,27 @@
       (ok (search "X=93" view))
       (ok (search "seed 42" view)))))
 
+(deftest a-pre-patch-contract-failure-says-how-to-recheck-it
+  ;; P15 guided-contracts 023 r1: after a correct patch the contract line
+  ;; said "predates the last patch — re-run tests"; run-tests never
+  ;; refreshes a contract, so the agent re-ran the tests until the governor
+  ;; parked it. The note on a contract must name the contract check.
+  (let ((*seq* 0) (world-model (make-standard-world-model)))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "spec-check-batch" :result (%golden-result "batch-red"))
+    (%feed-interaction world-model "lisp-edit-form"
+                       :arguments (%hash "file_path" "src/main.lisp" "form_type" "defun"
+                                         "form_name" "clamp" "operation" "replace"
+                                         "content" "(defun clamp (x lo hi) (max lo (min hi x)))")
+                       :result (%hash "content" (list (%hash "type" "text" "text" "ok"))))
+    (let* ((view (compile-context world-model))
+           (line (find-if (lambda (line) (search "FAILED CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP" line))
+                          (uiop:split-string view :separator '(#\Newline)))))
+      (ok line)
+      (ok (search "[predates the last patch — load-system, then re-check it with the replay]"
+                  line))
+      (ng (search "re-run tests" line)))))
+
 (deftest a-mission-without-contracts-has-no-contracts-section
   (let ((*seq* 0) (world-model (make-standard-world-model)))
     (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))

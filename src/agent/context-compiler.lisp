@@ -186,6 +186,14 @@ red-but-outdated run as \"still broken\" and loops re-checking the
 source instead of re-running the tests (guided live run 3,
 2026-06-13).")
 
+(alexandria:define-constant +contract-pre-patch-note+
+    " [predates the last patch — load-system, then re-check it with the replay]"
+  :test #'equal
+  :documentation "Annotation for a contract result observed before the most
+recent successful patch. +PRE-PATCH-NOTE+'s \"re-run tests\" is wrong here:
+run-tests never refreshes a contract, and the agent re-ran the tests until
+the governor parked it on a correct fix (P15 guided-contracts 023, 2026-11-29).")
+
 (defun %verification-lines (verification changes)
   (when verification
     (let ((lines '())
@@ -425,7 +433,7 @@ never ran a spec tool."
                          (contract-result-seed result)
                          (contract-result-seq result)
                          (when (and patch-seq (< (contract-result-seq result) patch-seq))
-                           +pre-patch-note+)
+                           +contract-pre-patch-note+)
                          (let ((json (%replay-json (contract-result-replay result))))
                            (and (plusp (length json)) json))))
                (active-counterexamples spec))
