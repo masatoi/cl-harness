@@ -2233,3 +2233,19 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 - **cl-mcp への提案**(cl-mcp リポジトリ): (1) lisp-edit-form replace で content が
   form_type と違う種類の form なら拒否する(N-1 をサーバー側で)、(2) CI の cl-spec 固定
   (2538477、9/27)の更新(最新 358141c で統合スイート緑を確認済み)。
+- ✅ **view の抜粋が 480 文字で切れる**(S3 guided の同一操作 PARK 14 件中 7 件): fixture 規模の
+  ファイルの末尾にある不具合のフォームが view に届かず、同じファイルを読み直し続けた。抜粋を 8000 字に
+  広げ、それでも切れる場合は読み方(lisp-read-file name_pattern / fs-read-file offset)を添える(a49dd79、S5 で計測)。
+- ✅ **契約行の「re-run tests」**(P15 guided-contracts 023): パッチ前の契約結果に検証用の注記が付き、
+  run-tests を繰り返した。契約行は「load-system してから replay で再確認」に(bca43bc、P15b で計測)。
+- ✅ **stdio の待機が早期起床をタイムアウトと読む**(agent 側・legacy 側の両方): condition-wait を 1 回だけ
+  呼んでいた。GC の信号などで早く戻ると、サーバーが応答済みでも「600 s でタイムアウト」。PR #14 の CI で
+  compat-live が落ちて発覚。ループで待つように(390e018)。手元のベンチでも起こりうる。
+- ✅ **cl-spec の判定ファイル**(Phase 2 生成器): ルートの `tests.lisp`(テスト登録)と `specs.lisp` を
+  修正側として戻していた。判定側として PR の版を残し、採点前に戻す(0b7f798)。
+- **scripted の言語知識の誤り**(中、P15): `remove-duplicates` の既定(最後を残す)や `(floor 1 2)` の値を
+  誤り、「ビルドが古い」と結論して止まる。オラクルでは直らない層。scripted に「主張を repl-eval で
+  確かめる」一手を許すか、guided へのエスカレーション(Phase 6)で扱う。
+- **実リポジトリでの全文ヒントと dispatcher**(高、Phase 2/3): cl-spec の PR が触るファイルは中央値 96KB。
+  scripted+hint の全文ヒントと template の dispatcher(全ソース引用)は成り立たない。局所化部品
+  (Phase 3a)が前提。
