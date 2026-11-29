@@ -126,4 +126,7 @@ asks for it」「Never weaken one to pass」をハーネスが構造で守る形
 3. `spec-oracle` + `all-of-oracle` + 各ポリシーの `:acceptance-oracles`(TDD)。
 4. 凍結(patch veto)と digest 照合。
 5. fixture 018〜 と 3 条件の測定。
-6. authoring `:mode :contract`(測定結果を見て着手)。
+6. template の契約対象(§2.4 の局所化と done 判定)。v1 実装済み: 失敗した関数契約の defun を
+   body 対象にし、その契約だけの spec-check-batch(同じ seed、verified 必須)で判定する。
+   反例への `spec-check-input` は未実装(バックログ)。
+7. authoring `:mode :contract`(測定結果を見て着手)。

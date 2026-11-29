@@ -57,8 +57,11 @@
 operator name (upcased string) used for done evidence; FILE the source
 path; FORM-TYPE / FORM-NAME the lisp-edit-form matcher of the EXISTING
 form (for :insert-definition the anchor is chosen by the harness);
-HEAD / CONTRACT / ORIGINAL-BODY as in the body template; PAYLOAD a
-kind-specific plist; EDITED-P is set once an edit landed (drives
+HEAD / CONTRACT as in the body template; ORIGINAL-BODY, when set, the
+text of the existing definition the body template quotes (a contract
+target fixes a wrong body instead of filling a stub); PAYLOAD a
+kind-specific plist (a contract target carries :contract, the failing
+spec's qualified name); EDITED-P is set once an edit landed (drives
 park-time snapshot restore)."
   (kind :body) symbol file (form-type "defmethod") form-name head
   contract original-body payload (edited-p nil))

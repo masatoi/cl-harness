@@ -18,7 +18,12 @@
                 #:kernel-last-action-error
                 #:kernel-last-verdict)
   (:import-from #:cl-harness/src/agent/oracle
-                #:verdict-pass-p)
+                #:verdict-pass-p
+                #:verdict-reason
+                #:verdict-evidence)
+  (:import-from #:cl-harness/src/agent/spec-oracle
+                #:spec-oracle
+                #:narrow-spec-oracle)
   (:import-from #:cl-harness/src/agent/projection
                 #:result-status-error-message)
   (:import-from #:cl-harness/src/agent/all-of-oracle
@@ -69,6 +74,7 @@
            #:target-contract
            #:target-original-body
            #:discover-targets
+           #:contract-targets
            #:policy-state
            #:policy-system
            #:policy-test-system
@@ -534,9 +540,10 @@ directly)."
 feed that back and retry/park. Running tests here would clear the load error
 (`kernel-last-action-error`) before `%check` sees it and could mark a form
 that never loaded as resolved (run-tests on the stale image). Only a clean
-load proceeds to run-tests. A load-system call can also fail without
-tripping KERNEL-LAST-ACTION-ERROR (see %LOAD-STATUS-ERROR-MESSAGE), so
-that shape is checked too."
+load proceeds to the target's check: its own contract for a contract target
+(:check-contract), run-tests otherwise. A load-system call can also fail
+without tripping KERNEL-LAST-ACTION-ERROR (see %LOAD-STATUS-ERROR-MESSAGE),
+so that shape is checked too."
   (let ((load-error (or (kernel-last-action-error kernel)
                         (%load-status-error-message (kernel-last-result kernel)))))
     (if load-error
@@ -549,14 +556,23 @@ that shape is checked too."
               (progn
                 (%park-current policy "the patch kept failing to load")
                 (%maybe-restore-then-advance policy))))
-        (progn
-          (setf (policy-state policy) :check)
-          (make-decision
-           :kind :act :tool "run-tests"
-           :arguments (alexandria:plist-hash-table
-                       (list "system" (policy-test-system policy))
-                       :test #'equal)
-           :reason "verify the patched form")))))
+        (let* ((contract (getf (target-payload (policy-current policy)) :contract))
+               (oracle (and contract (%acceptance-spec-oracle policy))))
+          (if oracle
+              (progn
+                (setf (policy-state policy) :check-contract)
+                (make-decision
+                 :kind :consult
+                 :oracle (narrow-spec-oracle oracle :functions (list contract))
+                 :reason (format nil "does ~A hold now" contract)))
+              (progn
+                (setf (policy-state policy) :check)
+                (make-decision
+                 :kind :act :tool "run-tests"
+                 :arguments (alexandria:plist-hash-table
+                             (list "system" (policy-test-system policy))
+                             :test #'equal)
+                 :reason "verify the patched form")))))))
 
 (defun %form-resolved-p (policy result)
   "True only on positive evidence that the current target now passes,
@@ -639,6 +655,18 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
                                        (target-symbol (policy-current policy)))
                    (policy-pre-count policy))))))
 
+(defun %retry-or-park (policy feedback park-reason)
+  "The current target's edit landed and loaded but is wrong: count the
+attempt, feed FEEDBACK back and re-sample from the restored snapshot, or
+park under PARK-REASON once the K budget is spent."
+  (incf (policy-attempts policy))
+  (setf (policy-feedback policy) feedback)
+  (if (< (policy-attempts policy) (policy-k policy))
+      (%restore-then-gen policy)
+      (progn
+        (%park-current policy park-reason)
+        (%maybe-restore-then-advance policy))))
+
 (defun %check (policy kernel)
   (let ((result (kernel-last-result kernel)))
     (setf (policy-last-tests-result policy) result)
@@ -651,15 +679,21 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
             (and (not (%run-tests-errored-p result))
                  (%form-resolved-p policy result)))
         (%refresh-snapshot-then-advance policy)
-        (progn
-          (incf (policy-attempts policy))
-          (setf (policy-feedback policy)
-                "the tests still fail for this target; the edit is wrong")
-          (if (< (policy-attempts policy) (policy-k policy))
-              (%restore-then-gen policy)
-              (progn
-                (%park-current policy "wrong edit after retries")
-                (%maybe-restore-then-advance policy)))))))
+        (%retry-or-park policy "the tests still fail for this target; the edit is wrong"
+                        "wrong edit after retries"))))
+
+(defun %check-contract (policy kernel)
+  "Judge a contract target by its own contract (cl-spec oracle design §2.4):
+resolved only when the narrowed spec check passed and is verified, never by
+a symbol-name match against failing tests; otherwise retry with the new
+failure as feedback, or park."
+  (let ((verdict (kernel-last-verdict kernel)))
+    (if (and verdict (verdict-pass-p verdict))
+        (%refresh-snapshot-then-advance policy)
+        (%retry-or-park policy
+                        (format nil "the contract still fails: ~A"
+                                (if verdict (verdict-reason verdict) "no verdict"))
+                        "the contract still fails after retries"))))
 
 (defun %final (policy kernel)
   (let ((verdict (kernel-last-verdict kernel)))
@@ -781,13 +815,111 @@ absent/empty failure data, keep all."
                        (entry-mentions-p entry (target-symbol tgt)))
                      (coerce failed 'list)))
              (policy-targets policy)))))
-  ;; Discovery found nothing (or the cross-check emptied it): hand the
-  ;; diagnosis to the dispatcher when one is wired. Injected-targets
-  ;; runs never reach this empty (they are never filtered), and stub
-  ;; auto-discovered targets take precedence over dispatch.
-  (if (and (null (policy-targets policy)) (policy-dispatch-fn policy))
-      (%dispatch policy)
-      (%finish-discovery policy)))
+  ;; Discovery found nothing (or the cross-check emptied it): the mission's
+  ;; failing contracts name their functions directly, so ask them first;
+  ;; then the dispatcher when one is wired. Injected-targets runs never
+  ;; reach this empty (they are never filtered), and stub auto-discovered
+  ;; targets take precedence over both.
+  (cond ((policy-targets policy) (%finish-discovery policy))
+        ((%acceptance-spec-oracle policy) (%contract-discovery policy))
+        ((policy-dispatch-fn policy) (%dispatch policy))
+        (t (%finish-discovery policy))))
+
+(defun %acceptance-spec-oracle (policy)
+  "The incremental spec oracle among the mission's acceptance oracles, or NIL."
+  (let ((acceptance (policy-acceptance-oracles-fn policy)))
+    (and acceptance
+         (find-if (lambda (oracle) (typep oracle 'spec-oracle))
+                  (funcall acceptance :incremental)))))
+
+(defun %split-qualified (name)
+  "(values PACKAGE-NAME SYMBOL-NAME) of a qualified symbol NAME such as
+\"PKG::SYM\"; PACKAGE-NAME is NIL for a bare name."
+  (let ((colon (position #\: name :from-end t)))
+    (if colon
+        (values (string-right-trim ":" (subseq name 0 colon)) (subseq name (1+ colon)))
+        (values nil name))))
+
+(defun %file-package (text)
+  "The package name TEXT's first (in-package ...) form names, or NIL."
+  (loop for (form) in (read-spans text (find-package :cl-user))
+        when (and (consp form) (symbolp (first form))
+                  (string= (symbol-name (first form)) "IN-PACKAGE")
+                  (or (symbolp (second form)) (stringp (second form))))
+          return (string (second form))))
+
+(defun %locate-defun (source-texts package-name symbol-name)
+  "(values FILE TEXT SPAN) of the defun named SYMBOL-NAME in SOURCE-TEXTS
+\((path . text) ...), preferring a file whose in-package is PACKAGE-NAME;
+SPAN is (form start end). NIL when no text defines it with a defun."
+  (let ((fallback nil))
+    (loop for (file . text) in source-texts
+          for span = (find-named-span text symbol-name (find-package :cl-user) "defun")
+          when span
+            do (if (and package-name (string-equal package-name (or (%file-package text) "")))
+                   (return-from %locate-defun (values file text span))
+                   (unless fallback (setf fallback (list file text span)))))
+    (values-list fallback)))
+
+(defun contract-targets (evidence source-texts)
+  "Body EDIT-TARGETs for the function contracts that fail in EVIDENCE (a spec
+oracle's verdict evidence), each on the defun SOURCE-TEXTS ((path . text) ...)
+holds for the contract's function. A target quotes the current definition,
+the failure and its shrunk counterexample, and carries the contract's
+qualified name as :contract in its payload, so the policy judges it by that
+contract alone. Failing properties, and functions no defun in SOURCE-TEXTS
+defines, yield no target."
+  (let ((package (find-package :cl-user))
+        (targets '()))
+    (dolist (item (and (hash-table-p evidence) (gethash "items" evidence)))
+      (when (and (hash-table-p item)
+                 (equal "contract" (gethash "kind" item))
+                 (member (gethash "status" item) '("failed" "error") :test #'equal)
+                 (stringp (gethash "name" item)))
+        (let ((name (gethash "name" item)))
+          (multiple-value-bind (package-name symbol-name) (%split-qualified name)
+            (multiple-value-bind (file text span)
+                (%locate-defun source-texts package-name symbol-name)
+              (when span
+                (destructuring-bind (form start end) span
+                  (let ((symbol (symbol-name (second form)))
+                        (counterexample (gethash "counterexample" item)))
+                    (push (make-edit-target
+                           :kind :body :symbol symbol :file file :form-type "defun"
+                           :form-name symbol
+                           :head (definition-head-text form package)
+                           :contract (format nil "the cl-spec contract ~A fails~@[ (~A)~]~
+~@[ on ~A~]~@[ (seed ~A)~]. The contract is fixed; change the body so it holds."
+                                             name (gethash "failure_reason" item)
+                                             (and (stringp counterexample)
+                                                  (plusp (length counterexample))
+                                                  counterexample)
+                                             (gethash "seed" item))
+                           :original-body (subseq text start end)
+                           :payload (list :contract name))
+                          targets)))))))))
+    (nreverse targets)))
+
+(defun %contract-discovery (policy)
+  "Ask the mission's contracts which functions they fail on: an incremental
+consult of the acceptance spec oracle, read back in :disc-contracts."
+  (setf (policy-state policy) :disc-contracts)
+  (make-decision :kind :consult :oracle (%acceptance-spec-oracle policy)
+                 :reason "which acceptance contracts fail"))
+
+(defun %disc-contracts (policy kernel)
+  "Queue a body target per failing function contract (CONTRACT-TARGETS); with
+none, fall back to the dispatcher when one is wired, else go on to the final
+clean gate."
+  (let* ((verdict (kernel-last-verdict kernel))
+         (targets (and verdict (not (verdict-pass-p verdict))
+                       (contract-targets (verdict-evidence verdict)
+                                         (policy-source-texts policy)))))
+    (cond (targets
+           (setf (policy-targets policy) targets)
+           (%finish-discovery policy))
+          ((policy-dispatch-fn policy) (%dispatch policy))
+          (t (%finish-discovery policy)))))
 
 (defun %init (policy)
   "Injected-targets start: mark injected and run a baseline load+test so the
@@ -810,6 +942,7 @@ is skipped for explicit targets (see %disc-filter)."
     (:disc (%disc policy kernel))
     (:disc-baseline-test (%baseline-test policy))
     (:disc-filter (%disc-filter policy kernel))
+    (:disc-contracts (%disc-contracts policy kernel))
     (:snapshot (%snapshot policy kernel))
     ;; The restore write's result is deliberately not inspected: even if the
     ;; write fails we continue — a park proceeds to the final clean gate,
@@ -824,6 +957,7 @@ is skipped for explicit targets (see %disc-filter)."
     (:await-edit (%await-edit policy kernel))
     (:verify (%verify policy kernel))
     (:check (%check policy kernel))
+    (:check-contract (%check-contract policy kernel))
     (:final (%final policy kernel))))
 
 (defmethod initialize-instance :after ((policy template-fix-policy) &key)

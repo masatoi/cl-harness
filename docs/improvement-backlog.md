@@ -2211,9 +2211,15 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 - **fs-set-project-root が agent の action space にある**(中、Phase 5): モデルがルートを
   別ディレクトリに変えられる(cl-mcp は / /tmp/ /home/ だけ拒否)。harness がルートを
   握るので、fix mission では action space から外すべき。比較計測のため Phase 1 では据え置き。
-- **template の契約対応**(中): dispatcher は失敗テストしか見ないので、F-B(テスト緑・契約赤)
-  では対象を選べない。失敗契約の関数をそのまま body 対象にし、resolved-p を
-  「反例への spec-check-input が passed かつ spec-check function= が verified」にする。
+- ✅ **template の契約対応**(v1): dispatcher は失敗テストしか見ないので、F-B(テスト緑・契約赤)
+  では対象を選べなかった。stub が無いとき、受入の spec oracle に一度問い合わせ、失敗した
+  関数契約ごとにその defun を body 対象にする(`contract-targets`: 現行定義・失敗理由・
+  縮小済み反例・seed をプロンプトに入れる)。対象の完了判定はその契約だけの spec-check-batch
+  (`narrow-spec-oracle`: 同じ seed・試行数・baseline digest、verified 必須)で、run-tests の
+  記号部分一致は使わない。契約対象が無ければ従来どおり dispatcher へ。
+  残り: (1) 反例そのものへの `spec-check-input` を完了条件に足す(設計 §2.4)、
+  (2) spec-describe の契約本文をプロンプトに入れる、(3) property の失敗を関数に結びつける、
+  (4) テストも赤い F-A で、契約対象を直した後に dispatcher を回す。
 - **clean 契約ゲートの二重 kill**(低): all-of の 2 番目(spec-oracle :clean)が再度
   pool-kill-worker する。verification oracle の直後なら incremental で同じ fresh image を
   使える(spec-ledger の clean 導出は kill<load<check で成立する)。

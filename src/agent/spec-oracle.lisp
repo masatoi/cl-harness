@@ -26,6 +26,7 @@
            #:oracle-contract-properties
            #:oracle-baseline-digests
            #:capture-contract-baseline
+           #:narrow-spec-oracle
            #:contract-acceptance))
 
 (in-package #:cl-harness/src/agent/spec-oracle)
@@ -128,6 +129,8 @@ Returns (values RESULT NIL) or (values NIL FAILURE-REASON)."
          "seed" (gethash "seed" item)
          "definition_digest" (gethash "definition_digest" item)
          "verification_gaps" (gethash "verification_gaps" item)
+         "failure_reason" (let ((contract (gethash "contract" item)))
+                            (and (hash-table-p contract) (gethash "failure_reason" contract)))
          "counterexample" (%counterexample-text item)
          "replay" (gethash "replay" item))
    :test #'equal))
@@ -212,6 +215,22 @@ failure reason as the second value."
           (setf (gethash (%item-name item) (oracle-baseline-digests oracle))
                 (gethash "definition_digest" item)))))
     (values result failure)))
+
+(defun narrow-spec-oracle (oracle &key functions properties (mode (oracle-mode oracle)))
+  "A spec oracle that checks only FUNCTIONS and PROPERTIES (qualified names)
+with ORACLE's spec system, backend, seed, trial budget and timeout, sharing
+its mission baseline digests (a definition changed during the mission still
+fails the narrower check)."
+  (make-instance 'spec-oracle
+                 :spec-system (oracle-spec-system oracle)
+                 :functions functions
+                 :properties properties
+                 :seed (%seed oracle)
+                 :trials (%trials oracle)
+                 :timeout (%timeout oracle)
+                 :mode mode
+                 :backend-system (%backend-system oracle)
+                 :baseline-digests (oracle-baseline-digests oracle)))
 
 (defun contract-acceptance (&key spec-system functions properties (seed "42") (trials 100)
                                  (timeout 120))

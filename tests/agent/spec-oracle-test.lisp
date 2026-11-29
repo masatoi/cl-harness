@@ -22,7 +22,8 @@
                 #:spec-oracle
                 #:oracle-baseline-digests
                 #:capture-contract-baseline
-                #:contract-acceptance))
+                #:contract-acceptance
+                #:narrow-spec-oracle))
 
 (in-package #:cl-harness/tests/agent/spec-oracle-test)
 
@@ -125,6 +126,35 @@ way the real environment does."))
     ;; both modes share the table, so the clean gate checks the same baseline
     (ok (eq (oracle-baseline-digests oracle)
             (oracle-baseline-digests (first (funcall acceptance :clean)))))))
+
+(deftest a-narrowed-oracle-checks-one-name-against-the-same-baseline
+  ;; the template's per-target check: one function, the mission's seed,
+  ;; trials and baseline digests (a contract edited mid-mission still fails)
+  (let* ((digests (make-hash-table :test #'equalp))
+         (wide (%oracle :seed "7" :trials 33 :baseline-digests digests))
+         (narrow (narrow-spec-oracle wide :functions (list +clamp+)))
+         (env (%env '("load-system" :spec "load-check-it")
+                    '("load-system" :spec "load-specs")
+                    '("spec-check-batch" :spec "batch-green"))))
+    (ok (eq digests (oracle-baseline-digests narrow)))
+    (ok (verdict-pass-p (evaluate narrow env)))
+    (let ((arguments (cdr (first (%calls env)))))
+      (ok (equal (list +clamp+) (gethash "functions" arguments)))
+      (ok (null (nth-value 1 (gethash "properties" arguments))) "no properties key")
+      (ok (equal "7" (gethash "seed" arguments)))
+      (ok (eql 33 (gethash "trials" arguments))))))
+
+(deftest a-failing-item-carries-its-failure-reason-in-the-evidence
+  (let* ((verdict (evaluate (%oracle)
+                            (%env '("load-system" :spec "load-check-it")
+                                  '("load-system" :spec "load-specs")
+                                  '("spec-check-batch" :spec "batch-red"))))
+         (item (find "CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP"
+                     (gethash "items" (verdict-evidence verdict))
+                     :key (lambda (item) (gethash "name" item)) :test #'string-equal)))
+    (ok item)
+    (ok (equal "postcondition" (gethash "failure_reason" item)))
+    (ok (search "X=93" (gethash "counterexample" item)))))
 
 (deftest refusals-fail-closed-with-an-actionable-reason
   (let ((disabled (evaluate (%oracle)

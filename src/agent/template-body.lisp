@@ -23,6 +23,7 @@
                 #:target-form-name
                 #:target-head
                 #:target-contract
+                #:target-original-body
                 #:+whitespace+
                 #:strip-reply
                 #:read-body-forms
@@ -129,12 +130,14 @@ definition's body; the harness re-wraps under the FSM-owned head."))
   (format nil
           "CLASS (use these slots/accessors only):~%~A~2%~
 METHOD TO IMPLEMENT:~%(~A ~A <YOUR BODY HERE>)~2%~
-CONTRACT: ~A~@[~2%PREVIOUS ATTEMPT FAILED: ~A~]~2%~
+CONTRACT: ~A~@[~2%CURRENT DEFINITION (it breaks the contract; fix its body):~%~A~]~
+~@[~2%PREVIOUS ATTEMPT FAILED: ~A~]~2%~
 Reply with ONLY the body s-expression(s)."
           (or class-text "")
           (target-form-type target)
           (target-head target)
           (or (target-contract target) "(none)")
+          (target-original-body target)
           feedback))
 
 (defmethod template-extract ((template body-template) raw target

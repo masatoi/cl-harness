@@ -10,7 +10,10 @@
                 #:template-fix-policy
                 #:make-fix-target
                 #:discover-targets
+                #:contract-targets
                 #:target-symbol
+                #:target-file
+                #:target-original-body
                 #:target-form-type
                 #:target-form-name
                 #:target-head
@@ -20,6 +23,7 @@
                 #:policy-snapshots)
   (:import-from #:cl-harness/src/agent/template-protocol
                 #:make-edit-target
+                #:target-payload
                 #:register-template
                 #:*templates*
                 #:template-system-prompt
@@ -31,6 +35,11 @@
   (:import-from #:cl-harness/src/agent/template-head)
   ;; load dependencies of the acceptance-gate test
   (:import-from #:cl-harness/src/agent/oracle)
+  (:import-from #:cl-harness/src/agent/spec-oracle
+                #:contract-acceptance
+                #:capture-contract-baseline)
+  (:import-from #:cl-harness/tests/compat/scenarios
+                #:read-golden)
   (:import-from #:cl-harness/src/agent/all-of-oracle)
   (:import-from #:cl-harness/src/agent/verification-oracle)
   (:import-from #:cl-harness/src/agent/template-clause)
@@ -1126,3 +1135,131 @@ can never locate its target."))
               (make-instance 'template-fix-policy :system "s" :test-system "s/tests"
                                                   :snippet-fn (constantly "")))
              'cl-harness/src/agent/verification-oracle:verification-oracle)))
+
+;;; --- contract targets (cl-spec oracle design §2.4) ---------------------------
+
+(defclass contract-transport (template-transport) ()
+  (:documentation "TEMPLATE-TRANSPORT whose cl-spec batch answers are the
+real golden responses for the clamp contract: red until an edit to clamp
+lands, green after."))
+
+(defmethod transport-send-request ((transport contract-transport) body)
+  (let* ((parsed (yason:parse body))
+         (params (gethash "params" parsed)))
+    (if (and (equal (gethash "method" parsed) "tools/call")
+             (equal (gethash "name" params) "spec-check-batch"))
+        (progn
+          (push (cons "spec-check-batch" (gethash "arguments" params)) (tt-calls transport))
+          (%tt-encode (gethash "id" parsed)
+                      (gethash "result"
+                               (read-golden
+                                "e22cf9e" :spec
+                                (if (loop for name being the hash-keys of (tt-resolved transport)
+                                            using (hash-value resolved)
+                                          thereis (and resolved (string-equal name "clamp")))
+                                    "batch-green" "batch-red")))))
+        (call-next-method))))
+
+(defparameter *clamp-source*
+  (format nil "~{~A~%~}"
+          (list "(defpackage #:clh-compat-clamp/src/main (:use #:cl) (:export #:clamp))"
+                "(in-package #:clh-compat-clamp/src/main)"
+                "(defun clamp (x lo hi)"
+                "  \"Return X limited to the closed interval [LO, HI].\""
+                "  (cond ((< x lo) lo) ((> x hi) lo) (t x)))")))
+
+(defmacro with-contract-kernel ((kernel transport snippet-fn) &body body)
+  "Run BODY with KERNEL driving a template-fix-policy over *CLAMP-SOURCE*
+through a CONTRACT-TRANSPORT bound to TRANSPORT; the clamp function contract
+is the acceptance, its baseline captured first (as run-fixture does)."
+  `(uiop:with-temporary-file (:pathname log-path :type "jsonl")
+     (uiop:delete-file-if-exists log-path)
+     (let* ((,transport (make-instance 'contract-transport :source *clamp-source*))
+            (log (open-event-log log-path))
+            (environment (make-cl-mcp-environment :client (make-mcp-client ,transport)
+                                                  :condition :runtime-native :event-log log))
+            (acceptance (contract-acceptance :spec-system "clh-compat-clamp/specs"
+                                             :functions '("clh-compat-clamp/src/main::clamp")))
+            (,kernel (make-kernel
+                      :environment environment :event-log log
+                      :policy (make-instance 'template-fix-policy
+                                             :system "s" :test-system "s/tests"
+                                             :source-files (list "src/main.lisp")
+                                             :snippet-fn ,snippet-fn
+                                             :acceptance-oracles-fn acceptance))))
+       (capture-contract-baseline (first (funcall acceptance :incremental)) environment)
+       ,@body)))
+
+(deftest contract-targets-come-from-failing-function-contracts-only
+  (flet ((item (&rest plist) (alexandria:plist-hash-table plist :test #'equal)))
+    (let* ((source (format nil "~A(defun lower (x) x)~%" *clamp-source*))
+           (evidence
+             (item "items"
+                   (list (item "name" "CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP" "kind" "contract"
+                               "status" "failed" "failure_reason" "postcondition"
+                               "counterexample" "X=93 LO=0 HI=1" "seed" "42")
+                         ;; a property names no production function
+                         (item "name" "CLH-COMPAT-CLAMP/SPECS/MAIN::CLAMP-HITS-THE-UPPER-BOUND"
+                               "kind" "property" "status" "failed")
+                         ;; no defun for it in the sources
+                         (item "name" "CLH-COMPAT-CLAMP/SRC/MAIN::GHOST" "kind" "contract"
+                               "status" "failed")
+                         ;; holds already
+                         (item "name" "CLH-COMPAT-CLAMP/SRC/MAIN::LOWER" "kind" "contract"
+                               "status" "passed"))))
+           (targets (contract-targets evidence (list (cons "src/main.lisp" source))))
+           (target (first targets)))
+      (ok (= 1 (length targets)) "only the failing contract whose defun exists")
+      (ok (equal "CLAMP" (target-symbol target)))
+      (ok (equal "src/main.lisp" (target-file target)))
+      (ok (equal "defun" (target-form-type target)))
+      (ok (equal "clamp (x lo hi)" (target-head target)))
+      (ok (search "postcondition" (target-contract target)))
+      (ok (search "on X=93 LO=0 HI=1 (seed 42)" (target-contract target)))
+      (ok (eql 0 (search "(defun clamp" (target-original-body target))))
+      (ng (search "lower" (target-original-body target)) "only clamp's own definition")
+      (ok (equal "CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP" (getf (target-payload target) :contract))))))
+
+(deftest a-failing-contract-becomes-the-target-and-its-contract-judges-the-fix
+  ;; Tests are green and no stub exists (family F-B): without contracts the
+  ;; template dial has nothing to fix. The failing function contract names
+  ;; the target, the prompt quotes the current definition and the shrunk
+  ;; counterexample, and the target is judged by that contract, not run-tests.
+  (let ((prompts '()))
+    (with-contract-kernel (kernel transport (lambda (system user)
+                                              (declare (ignore system))
+                                              (push user prompts)
+                                              "(max lo (min hi x))"))
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
+        (ok (eq :done status) (format nil "status ~A (~A)" status reason))
+        (ok (= 1 (length prompts)) "one generation: the first body satisfied the contract")
+        (ok (search "X=93" (first prompts)) "the counterexample reached the prompt")
+        (ok (search "((> x hi) lo)" (first prompts)) "the prompt quotes the current definition")
+        (let ((calls (%tt-call-names transport))
+              (batches (reverse (remove "spec-check-batch" (tt-calls transport)
+                                        :key #'car :test-not #'equal))))
+          (ok (member "lisp-edit-form" calls :test #'equal))
+          (ok (= 2 (count "run-tests" calls :test #'equal))
+              "baseline and clean gate only: the target was judged by its contract")
+          ;; mission baseline, discovery, the target's own check, the clean gate
+          (ok (= 4 (length batches)))
+          (ok (equal '("CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP")
+                     ;; the transport sees the request as parsed JSON
+                     (coerce (gethash "functions" (cdr (third batches))) 'list))
+              "the target's check asks for its contract alone"))))))
+
+(deftest a-contract-that-keeps-failing-parks-its-target-and-gives-up
+  (let ((prompts '()))
+    (with-contract-kernel (kernel transport (lambda (system user)
+                                              (declare (ignore system))
+                                              (push user prompts)
+                                              ;; BAD keeps the modeled contract red
+                                              "(progn \"BAD\" x)"))
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 80)
+        (ok (eq :given-up status) (format nil "status ~A (~A)" status reason))
+        (ok (and (stringp reason) (search "CLAMP" reason)) "the parked target is named")
+        (ok (= 3 (length prompts)) "K = 3 attempts")
+        (ok (search "the contract still fails" (first prompts))
+            "the new failure was fed back")
+        (ok (member "fs-write-file" (%tt-call-names transport) :test #'equal)
+            "the wrong edit was rolled back")))))
