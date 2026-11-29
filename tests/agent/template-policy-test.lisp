@@ -89,6 +89,18 @@
       (ok (not (find "DONE-METHOD" targets :key #'target-symbol :test #'equal)))
       (ok (not (find "HELPER" targets :key #'target-symbol :test #'equal))))))
 
+(deftest a-discovered-stub-carries-its-docstring
+  ;; a leading string followed by more forms is documentation, kept for the
+  ;; filled body; a lone string is the stub's return value, not documentation
+  (let ((source (format nil "~{~A~%~}"
+                        (list "(in-package #:cl-user)"
+                              "(defun total (h) \"Sum of counts.\" (declare (ignore h)) 0)"
+                              "(defun lone (h) (declare (ignore h)) \"value\")"))))
+    (let ((targets (discover-targets source "src/main.lisp")))
+      (ok (equal '(:docstring "Sum of counts.")
+                 (target-payload (find "TOTAL" targets :key #'target-symbol :test #'equal))))
+      (ok (null (target-payload (find "LONE" targets :key #'target-symbol :test #'equal)))))))
+
 (deftest discover-handles-overloaded-methods
   ;; Form-by-form parsing means an overloaded generic's two stub methods
   ;; become two distinct targets (distinct specializer form-names) — no
@@ -1239,6 +1251,10 @@ is the acceptance, its baseline captured first (as run-fixture does)."
               (batches (reverse (remove "spec-check-batch" (tt-calls transport)
                                         :key #'car :test-not #'equal))))
           (ok (member "lisp-edit-form" calls :test #'equal))
+          (ok (search "\"Return X limited to the closed interval [LO, HI].\""
+                      (gethash "content" (cdr (find "lisp-edit-form" (tt-calls transport)
+                                                    :key #'car :test #'equal))))
+              "the edit keeps the definition's docstring")
           (ok (= 2 (count "run-tests" calls :test #'equal))
               "baseline and clean gate only: the target was judged by its contract")
           ;; mission baseline, discovery, the target's own check, the clean gate

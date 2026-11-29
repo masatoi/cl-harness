@@ -2220,6 +2220,12 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
   残り: (1) 反例そのものへの `spec-check-input` を完了条件に足す(設計 §2.4)、
   (2) spec-describe の契約本文をプロンプトに入れる、(3) property の失敗を関数に結びつける、
   (4) テストも赤い F-A で、契約対象を直した後に dispatcher を回す。
+  実機確認(2026-11-29、cl-mcp e22cf9e × cl-spec 358141c、fixture 021、snippet = 参照解の本体):
+  契約問い合わせ → max-of を対象化 → snippet 1 回 → 契約だけの確認 verified → clean gate
+  (テスト + 契約)緑で DONE。
+- ✅ **body の置き換えで docstring が落ちる**(7 月からの挙動、stub 対象も同じ): body template は
+  head + 新しい本体で定義を置き換えるので、元の docstring が消えていた(作業ツリーを傷める)。
+  元の定義の docstring を payload に持ち、本体が自前の docstring を持たないときに戻す。
 - **clean 契約ゲートの二重 kill**(低): all-of の 2 番目(spec-oracle :clean)が再度
   pool-kill-worker する。verification oracle の直後なら incremental で同じ fresh image を
   使える(spec-ledger の clean 導出は kill<load<check で成立する)。

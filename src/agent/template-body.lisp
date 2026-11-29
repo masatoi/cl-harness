@@ -24,6 +24,7 @@
                 #:target-head
                 #:target-contract
                 #:target-original-body
+                #:target-payload
                 #:+whitespace+
                 #:strip-reply
                 #:read-body-forms
@@ -47,12 +48,16 @@ and slots shown."
   "System prompt for the snippet oracle; pair with MAKE-JUDGE-FN.")
 
 (defun extract-method-body (raw &key head (form-type "defmethod")
-                                     (package (find-package :cl-user)))
+                                     (package (find-package :cl-user))
+                                     docstring)
   "Extract a method BODY from RAW (the LLM reply) and re-wrap it under the
 FSM-owned HEAD (e.g. \"observe ((h histogram) key)\") and FORM-TYPE,
 using the Lisp reader for all lexical parsing. A whole defmethod/defun
 reply has its model-supplied header discarded; other definition forms
-are rejected. Returns the full form string, or (values NIL reason feedback)."
+are rejected. DOCSTRING (the replaced definition's) goes back in front of
+a body that brings none of its own, so filling a body never drops the
+documentation. Returns the full form string, or (values NIL reason
+feedback)."
   (let ((text (strip-reply raw)))
     (when (zerop (length text))
       (return-from extract-method-body
@@ -107,7 +112,12 @@ are rejected. Returns the full form string, or (values NIL reason feedback)."
           (return-from extract-method-body
             (values nil :degenerate
                     "the body must implement the method, not return a constant")))
-        (let ((candidate (format nil "(~A ~A~%  ~A)" form-type head body-text)))
+        (let ((candidate (format nil "(~A ~A~%  ~@[~S~%  ~]~A)" form-type head
+                                 (and (stringp docstring) (plusp (length docstring))
+                                      (not (and (stringp (first body-forms))
+                                                (rest body-forms)))
+                                      docstring)
+                                 body-text)))
           (multiple-value-bind (forms2 e2 err2) (read-body-forms candidate package)
             (declare (ignore e2))
             (when (or err2
@@ -145,7 +155,8 @@ Reply with ONLY the body s-expression(s)."
   (extract-method-body raw
                        :head (target-head target)
                        :form-type (target-form-type target)
-                       :package package))
+                       :package package
+                       :docstring (getf (target-payload target) :docstring)))
 
 (defmethod template-edit-decision ((template body-template) target candidate
                                    &key file-text)

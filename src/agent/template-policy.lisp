@@ -107,6 +107,13 @@ caller-supplied :kind is ignored; this constructor always builds the
   "The template instance for TGT's kind."
   (find-template (target-kind tgt)))
 
+(defun %docstring-payload (body)
+  "(:docstring DOC) when the definition BODY forms open with a documentation
+string (a string with more forms after it), else NIL: the body template puts
+DOC back in front of the filled body."
+  (when (and (stringp (first body)) (rest body))
+    (list :docstring (first body))))
+
 (defun discover-targets (source file &key (package (find-package :cl-user)))
   "Parse SOURCE (text of FILE) and return (values TARGETS CLASS-TEXT
 SUT-PACKAGE): the stub defmethod/defun forms as :body EDIT-TARGETs, the
@@ -151,7 +158,8 @@ a constant / declare-only (reuses DEGENERATE-BODY-P)."
                            :kind :body
                            :symbol sym :file file :form-type ft
                            :form-name (if (string= ft "defmethod") head sym)
-                           :head head :contract (gethash sym contracts))
+                           :head head :contract (gethash sym contracts)
+                           :payload (%docstring-payload body))
                           targets)))))))
         (values (nreverse targets)
                 (format nil "~{~A~^~2%~}" (nreverse class-parts))
@@ -896,7 +904,8 @@ defines, yield no target."
                                                   counterexample)
                                              (gethash "seed" item))
                            :original-body (subseq text start end)
-                           :payload (list :contract name))
+                           :payload (list* :contract name
+                                           (%docstring-payload (cdddr form))))
                           targets)))))))))
     (nreverse targets)))
 
