@@ -119,12 +119,11 @@ Phase 6  モデルと運用(複数 provider、モデル別 dial 既定値、費�
   (finished / time_limit / cost_limit / agent_error / tool_setup_error / infrastructure_error)、
   開発終了後に**別プロセス**で保存済みソースを採点、予算内完遂率・一完遂あたり費用/時間。
 
-リスク(要実験): **cl-mcp の履歴課題は cl-mcp 自身の worker と衝突する**。worker は
-`cl-mcp/src/worker/main` を読み込んだ状態で動くため、古い cl-mcp を同じ worker に load すると
-自分自身のパッケージを再定義し、package variance の full WARNING でロードが拒否される見込みが高い。
-Phase 2 の最初に実測し、だめなら次のいずれかにする:
-(a) cl-mcp 課題は検証を別プロセス(rove の子プロセス)で行うモードを足す、
-(b) 衝突しない他リポジトリ(cl-spec、cl-harness 自身、masatoi/* のライブラリ)から課題を作る。
+**実測済み(2026-11-29): cl-mcp の履歴課題は cl-mcp 自身の worker と衝突する。** 現行 server の worker に
+過去の cl-mcp(1 週間前・v3.2.0・9 月)をプロジェクトとしてロードすると、いずれも package variance の
+full WARNING で `COMPILE-FILE-ERROR`。構造的な制約。代わりに **cl-spec の履歴**(merge 済み PR 103 件、
+src+tests を触るもの 84 件)を主な課題元にするのを推奨(U2)。詳細と手順:
+`docs/superpowers/plans/2026-11-29-phase2-real-task-bench.md`。
 
 ### チェックポイント(Phase 2 の後)
 
