@@ -1,0 +1,184 @@
+# cl-harness 実用化ロードマップ — design
+
+日付: 2026-11-29
+状態: 採用(Phase 1 から順に実装中)。Phase 3 以降の優先順位は Phase 2 の結果で確定する。
+
+## 0. 「実用」の定義と、崩さない性質
+
+**実用** = 実プロジェクトで「どこを直すかわからない課題」を渡して放置でき、
+レビューできるブランチと証拠が返ってくること。課題の種類ごとに成功率・時間・費用が
+わかっていて、失敗しても作業ツリーを壊さず、何を試して何が残ったかを読めること。
+
+研究基盤として既に持っている性質は、実用版でも**不変条件**として守る:
+
+- I1 測定には対照がある(paired、n≥4、逐次実行、manifest で全条件を固定)。
+- I2 過程はすべて event log(JSONL)で追える。
+- I3 DONE は必ず clean gate(kill → fresh load → test)を通る。偽の完了を出さない。
+- I4 (追加) ユーザーの作業ツリーを直接書き換えない。成果は mission 専用ブランチにだけ出す。
+
+## 1. 2026-11-29 時点の事実(調査結果)
+
+| 項目 | 事実 |
+|---|---|
+| cl-harness | 最終コミット 2026-07-18 `e4ab6ff`。CI なし。 |
+| ユニットテスト | 現行 cl-mcp 上で `cl-harness/tests` 850/0(+pending 3)、`cl-harness-next/tests` 84/0。ただし develop-bench 系 6 件がテスト側の `*default-pathname-defaults*` 依存で偽失敗していた(現行 cl-mcp の worker は dpd をプロジェクトルートにしない)→ 修正済み。 |
+| cl-mcp | 3.3.0。origin/main `e22cf9e`(11/29)。7/18 時点は `db9f5fa`。 |
+| 応答形式の差分(実測) | 7/18 版と現行版に同一シナリオ 30 本を流して比較(§1.1)。 |
+| LLM | ローカル endpoint のモデルが `nvidia/Qwen3.6-35B-A3B-NVFP4` → **`/models/Qwen3.8-27B-NVFP4`** に変わった(dense 27B、1 生成あたり約 4 倍遅い)。7 月の数値とは直接比較できない。 |
+| 計測基盤 | 7 月の sweep スクリプト(`/tmp/clh-bench/*.sh`、scratchpad の `sweep-next.sh` / `legacy-bench.lisp`)と全 event log が消失。リポジトリに残るのは `tools/run-next-experiment.lisp` 等の単発ランナーのみ。**再現手順がリポジトリにない**。 |
+| 10/23 設計 | cl-mcp `docs/superpowers/specs/2026-10-23-autonomous-development-benchmark-design.md`。設計のみで未実装。隔離・採点・停止理由・指標・結果レイアウトはここから流用する。 |
+
+### 1.1 cl-mcp 7/18 → 11/29 の応答差分のうち cl-harness に効くもの
+
+| # | シナリオ | 7/18 (`db9f5fa`) | 11/29 (`e22cf9e`) | cl-harness への影響 |
+|---|---|---|---|---|
+| D1 | run-tests に存在しないテスト名 | `failed_tests[0].test_name` = 要求名、`reason` = `"Test runner crashed: No test found for ..."` | `verdict:"unresolved"`、`test_name:"TEST-RESOLUTION"`、`reason` = `"... not found in the ROVE registry"` | **回帰**: 7/13 の修正 (c)(誤呼び出しの破棄)が旧文言を探しているため無効化。誤スコープの呼び出しが偽の赤として failure ledger に入る。 |
+| D2 | コンパイルできない編集の後の load-system | (同一秒 FASL 問題で編集が見えず `loaded`) | `status:"error"` + `message` + `compiler_output`(`isError` なし) | verification-ledger / kernel / legacy verify は `isError` しか見ないので、**失敗ロードを成功ロードとして記録**(既存の穴。7 月に template/authoring だけ個別に修正済み)。 |
+| D3 | 失敗アサーションの `description` | `Expect (= 5 (ADD 2 3)) ...` | `Expect (= 5 (SMOKE/SRC/ADD:ADD 2 3)) ...`(パッケージ修飾) | template の `default-symbol-resolved-p` は記号名の部分文字列一致なので、パッケージ名に記号名を含むと**別テストの失敗を自分の失敗と誤認**しうる(偽の unresolved)。 |
+| D4 | run-tests にメインシステム名 | `PASS, 0/0` | `verdict:"result-unknown"`、`framework:"asdf"`、0/0 | 0/0 判定で破棄されるので現状維持で可。`verdict` で判定する方が正確。 |
+| D5 | `passed`/`failed` の単位 | 全体実行はテスト数、スコープ実行はアサーション数(不一致) | 常にテスト数 | authoring の :coverage green-gate(`passed ≥ 著作数`)はテスト数でも成立。影響なし。 |
+| D6 | 同一秒 FASL | ハーネス側 `:clear-fasls` で回避 | cl-mcp が `same_second_fasls_deleted` で自前対処 | 改善。`:clear-fasls` は残してよい。 |
+| D7 | 固定(pin)の方法 | — | server に central-registry を足しても **pool の worker は local-projects の cl-mcp を読む**。`CL_SOURCE_REGISTRY` を環境変数で継承させると両方固定できる。 | ベンチ・CI で cl-mcp のバージョンを固定する手段が確定。 |
+
+## 2. フェーズと順序
+
+ユーザー文書の順序(手をつける順)に従う。各フェーズの終わりに測定し、
+**Phase 2 の結果で Phase 3〜6 の優先順位を確定する**(実課題で律速を測り直すまでは、
+ほかの投資の順位は決められない)。
+
+```
+Phase 1  現行 cl-mcp での再現・互換テスト・CI            ← 着手
+Phase 2  実課題ベンチ(リポジトリ履歴由来、10/23 の隔離と採点)
+  ── チェックポイント: 実課題で律速を再測定 → Phase 3-6 の順位確定 ──
+Phase 3  legacy / next の一本化(blind parity → develop 相当 → next CLI)
+Phase 4  入口・出口の形式(mission spec / 証拠つき報告 / 引き継ぎ資料)
+Phase 5  隔離と安全(worktree + コンテナ + ネットワーク遮断 + 資源上限)
+Phase 6  モデルと運用(複数 provider、モデル別 dial 既定値、費用・時間上限、
+         昇格、warm start、並列実行)
+```
+
+依存関係の注記:
+- Phase 3c(next CLI)は Phase 4 の mission spec を入口に使うので、実装は 4 → 3c の順になる。
+- Phase 2 のランナーは Phase 5 の最小部分(run ごとの専用作業ツリー + 新しい cl-mcp)を先取りする。
+  コンテナとネットワーク遮断は Phase 5 で入れる。
+
+### Phase 1 — 現行 cl-mcp での再現・互換テスト・CI
+
+目的: 「cl-mcp が変わったら cl-harness のどこが壊れるか」を自動で検出できる状態にし、
+現行 cl-mcp + 現行モデルでの基準値を取り直す。
+
+成果物:
+1. **cl-mcp 固定ランチャー**: cl-mcp ツリー(スナップショット)を指定して stdio server を起動する。
+   `env CL_SOURCE_REGISTRY=... ros run -s cl-mcp ...`(D7)。
+2. **ゴールデン応答キャプチャ**: 固定シナリオ(§1.1 の 30 本)を実 cl-mcp に流し、生の JSON-RPC 応答を
+   `tests/compat/golden/<cl-mcp-sha>/` に保存するツール(パスと object id は正規化)。
+3. **オフライン互換テスト**(通常のユニットスイートに入る): ゴールデン応答を cl-harness の実際の
+   投影(verification-ledger、template の resolved-p、authoring の red/green 判定、legacy verify)に通し、
+   導出される状態(赤/緑、破棄、ロード失敗、clean 判定)を検証する。形だけでなく**意味**を検証する。
+4. **ライブ互換テスト**(`cl-harness/compat` システム): 同じシナリオを実 cl-mcp 子プロセスで流し、
+   同じ意味の検証をする。cl-mcp 側 CI からはこれを呼ぶ。
+5. **互換修正**: D1〜D3(+ 重複していた status:error 判定の一本化)。
+6. **CI**: cl-harness に GitHub Actions(ユニット 2 系統、コンパイル警告、mallet、ライブ互換)。
+   cl-mcp に cl-harness 互換ジョブ(cl-harness の固定 ref を取ってライブ互換テストを走らせる)。
+7. **計測基盤のリポジトリ化**: fixture ランナー(legacy / scripted / guided / template)、逐次 sweep
+   (endpoint 生存待ち)、manifest、集計(fixture × run 表、平均・標準偏差、対応のある比較と符号検定)。
+   結果は 10/23 §11 のレイアウトで永続ディレクトリに置き、要約を `docs/benchmarks/` にコミット。
+   cl-harness 自体も sha でスナップショットして走らせる(作業ツリーの編集が走行中の sweep に混ざらない)。
+8. **再測定**: 新モデルで、(a) 7/18 スタック、(b) cl-mcp だけ現行、(c) 互換修正後、の 3 スタックを比較。
+   主対象は legacy blind と guided blind、次点で scripted+hint と template dispatch。
+
+受入条件:
+- ゴールデン(7/18 版・現行版の両方)でオフライン互換テストが緑。互換修正前は D1〜D3 のテストが赤だったこと。
+- ライブ互換テストが現行 cl-mcp で緑(standalone プロセスで実行)。
+- cl-harness の CI 定義がローカルで同じコマンドとして通る(push は承認後)。
+- 再測定の結果文書に、manifest(両 sha、モデル ID、設定)と fixture 別の表がある。
+- 偽の DONE がゼロ(すべての DONE が clean gate の緑を event log に持つ)。
+
+### Phase 2 — 実課題ベンチ(リポジトリ履歴由来)
+
+目的: 1 ファイル 1 バグの fixture ではなく、複数ファイル・実依存・遅いテストを含む課題で律速を測る。
+
+方式: merge 済み PR から「修正を戻して回帰テストだけ残す」課題を作る。
+- 課題の開始状態 = PR の merge コミットから、テスト以外の変更ファイルを PR 前の内容に戻したもの。
+- 受入条件 = PR が追加・変更したテストが緑 + 既存テストの回帰なし。
+- 課題文 = リンクされた issue の本文(PR 本文は解法を含むことが多いので、使う場合は解法を漏らさない部分のみ)。
+- 登録前の校正(10/23 §5): 参照状態(merge コミット)で全採点が緑、開始状態で対象テストが赤、
+  無関係なテストは緑、決定的であること、所要時間の上限が妥当なこと。
+- 隔離と採点は 10/23 §6〜§8 をそのまま使う: run ごとに専用作業ツリーと新しい cl-mcp、停止理由の分類
+  (finished / time_limit / cost_limit / agent_error / tool_setup_error / infrastructure_error)、
+  開発終了後に**別プロセス**で保存済みソースを採点、予算内完遂率・一完遂あたり費用/時間。
+
+リスク(要実験): **cl-mcp の履歴課題は cl-mcp 自身の worker と衝突する**。worker は
+`cl-mcp/src/worker/main` を読み込んだ状態で動くため、古い cl-mcp を同じ worker に load すると
+自分自身のパッケージを再定義し、package variance の full WARNING でロードが拒否される見込みが高い。
+Phase 2 の最初に実測し、だめなら次のいずれかにする:
+(a) cl-mcp 課題は検証を別プロセス(rove の子プロセス)で行うモードを足す、
+(b) 衝突しない他リポジトリ(cl-spec、cl-harness 自身、masatoi/* のライブラリ)から課題を作る。
+
+### チェックポイント(Phase 2 の後)
+
+実課題での失敗を event log から分類し(局所化 / tool-call 構築 / 検証の呼び出し / 停止判断 / 予算 /
+環境)、件数の多い層から Phase 3〜6 の順位を決め直す。
+
+### Phase 3 — legacy / next の一本化
+
+移行の関門は三つ:
+1. **blind での parity**(legacy 11〜12/12 に対して guided 平均 7.67)。残る 0/4 fixture
+   (004 defmethod specializer、008 defmacro)は「パッチ対象の局所化」層。局所化の部品を足す:
+   失敗テスト → 呼ばれている記号 → `code-find` で定義位置 → 正確な `form_type` / `form_name`
+   (specializer 込み)を view にピン止め。あわせて resolved-p の再設計(B2/B3: 記号の部分一致をやめ、
+   baseline 時点の失敗テスト名を対象ごとに追跡)。
+   ※ 前回の会話で挙げた局所化の部品の一覧はこのセッションの文脈にないため、上記は記録
+   (docs/improvement-backlog.md B2/B3、head-to-head 文書の Postscript)から再構成したもの。
+2. **develop 相当**: goal → 計画 → サブ mission(各ステップは authoring-policy の TDD)を
+   Phase 4 の mission spec の列として表現する。
+3. **next の CLI**: Phase 4 の mission spec を受け取る `cl-harness mission run <spec>`。
+   legacy CLI は parity 確認後に非推奨化する。
+
+### Phase 4 — 入口・出口の形式
+
+- 入口(mission spec): 説明、受入条件(テスト名か契約名)、変更してよい範囲(パス glob)、
+  保つべき公開 API(パッケージの export とシグネチャ)、予算(時間・費用・アクション数)。
+  範囲外への編集は action-space で拒否、公開 API は最終ゲートで比較(clean image で introspection)。
+- 出口: mission 専用ブランチ上のコミット + 証拠つき報告(実行した検証とその結果、spec-check の seed、
+  検証の穴=実行しなかった検証)。
+- 失敗時: 引き継ぎ資料(疑わしい箇所=局所化の結果、試したこと=change ledger、最後に緑だった状態、
+  残っている失敗)。失敗した run にも「問題が絞れた」という価値を残す。
+
+### Phase 5 — 隔離と安全
+
+worker は LLM が書いたコードをそのまま実行する。自分のマシンで放置して回す前提にする:
+- mission ごとに git worktree(I4)。
+- cl-mcp stdio server をコンテナで起動(`docker run -i --rm --network none --memory --cpus --pids-limit`、
+  作業ツリーだけを書き込み可でマウント、依存は焼き込み済みイメージ)。ハーネス本体(LLM 呼び出し)は
+  コンテナの外。採点用コンテナは別。
+- docker 29.1.3 と bwrap が手元にある。既定は docker、軽量代替として bwrap。
+
+### Phase 6 — モデルと運用
+
+- provider: OpenAI 互換 Chat Completions に加え、他の API(例: Anthropic Messages)のアダプター。
+  モデルごとのプロファイル(dial 既定値、max_tokens、thinking 設定、料金表)。
+- 費用と時間の上限: 10/23 §7 の「呼び出し前に最大応答分を含む費用枠を確保」を governor に。
+- 昇格: 弱いモデルで DONE に届かなかった mission だけ、引き継ぎ資料つきで強いモデルに上げる
+  (adaptive は dial を下げる。モデルを上げる軸を足す)。
+- warm start: 約 8 秒の cl-mcp 起動を省く(起動済み server の再利用、または cl-mcp を焼き込んだ core)。
+- 並列実行: endpoint ごとの同時実行上限つきスケジューラ(ローカル endpoint は 1、クラウドは N)。
+
+## 3. ユーザーの判断が必要な点
+
+| ID | 判断 | 既定(判断が出るまで) |
+|---|---|---|
+| U1 | リモートへの push と PR(cl-harness の CI、cl-mcp への互換ジョブ) | ローカルのブランチにコミットまで。push / PR は承認後。 |
+| U2 | Phase 2 の課題元(cl-mcp 自己衝突の実測結果を見て) | まず実測。衝突したら代替案を提示。 |
+| U3 | 有料 provider の利用と費用上限(Phase 6) | 有料呼び出しはしない。アダプターは偽 transport でテスト。 |
+| U4 | コンテナ実行方式(Phase 5) | docker。 |
+| U5 | legacy CLI の非推奨化の時期(Phase 3) | parity 確認まで据え置き。 |
+
+## 4. 共通の計測プロトコル
+
+- ローカル endpoint は逐次のみ(並列 3 本でサーバごと落ちた実績)。fixture ごとに生存待ち。
+- n≥4、対応のある比較(同一 fixture・同一反復番号)、符号検定。単発 run はノイズ(stdev ≈1〜1.5)。
+- manifest に固定するもの: cl-harness sha(スナップショット)、cl-mcp sha(スナップショット)、
+  モデル ID(`/v1/models` の実値)、endpoint、dial と設定、fixture 集合、反復数、開始時刻、ホスト。
+- 結果は永続ディレクトリ(既定 `~/.local/share/cl-harness/bench/<experiment-id>/`)に置く。
+  `/tmp` と scratchpad は消えるので使わない(7 月の記録が消えた原因)。
