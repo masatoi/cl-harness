@@ -48,13 +48,31 @@ project's test system (e.g. `cl-harness/tests`). Use `repl-eval` with
 Stale-image fallback (when worker state gets confused): run `rove cl-harness.asd`
 from a clean shell, or call `pool-kill-worker` and reload.
 
-**Pre-PR**: `(asdf:compile-system :cl-harness :force t)` to surface warnings
-across all files, then run the full test suite.
+**Pre-PR**: `ros run --load tools/ci/compile-check.lisp` to surface full
+warnings across all files (cl-harness is package-inferred, so
+`(asdf:compile-system :cl-harness :force t)` recompiles nothing; the script
+forces exactly the cl-harness subsystems), then run the full test suites.
 
-**Lint** (required before commit, once Lisp sources exist):
+**cl-mcp compat suite** (`tests/compat/`): the offline half runs inside
+`cl-harness/tests` against golden cl-mcp responses
+(`tests/compat/golden/<cl-mcp-sha>/`); the live half replays the same
+scenarios against a real cl-mcp subprocess. Run the live half standalone,
+never from cl-mcp's `repl-eval` (the pool is disabled there):
 ```bash
-mallet src/*.lisp
+CL_HARNESS_COMPAT_CL_MCP_DIR=/path/to/cl-mcp CL_HARNESS_COMPAT_CL_SPEC_DIR=/path/to/cl-spec \
+  ros run --load tools/compat/run-live.lisp
 ```
+Capture goldens for a new cl-mcp revision with `tools/compat/capture-golden.lisp`
+and add the label to `+required-labels+` when it must stay covered.
+
+**Lint** (required before commit; the same glob the Lint CI job runs):
+```bash
+mallet src/*.lisp src/agent/*.lisp next/src/*.lisp tests/*.lisp tests/agent/*.lisp \
+       tests/compat/*.lisp next/tests/*.lisp tools/bench/*.lisp tools/compat/*.lisp tools/ci/*.lisp
+```
+
+**Benchmarks**: `tools/bench/README.md` (sequential sweeps on pinned snapshots,
+results under `~/.local/share/cl-harness/bench/`).
 
 ## Code Style
 
