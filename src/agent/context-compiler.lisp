@@ -66,6 +66,19 @@
                 #:failure-record-seq
                 #:failure-record-patch-seq
                 #:failure-record-resolved-seq)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:contract-results
+                #:active-counterexamples
+                #:last-spec-call-error
+                #:contract-result-name
+                #:contract-result-kind
+                #:contract-result-status
+                #:contract-result-seed
+                #:contract-result-verified
+                #:contract-result-counterexample
+                #:contract-result-failure-reason
+                #:contract-result-replay
+                #:contract-result-seq)
   (:export #:compile-context
            #:estimate-tokens
            #:render-tool-schemas))
@@ -370,17 +383,61 @@ older distinct facts from the view (blind-guided re-read loop,
                       (failure-record-resolved-seq failure)))
             (%take +resolved-limit+ (resolved-failures verification)))))
 
+(defun %replay-json (replay)
+  (if (hash-table-p replay)
+      (with-output-to-string (out) (yason:encode replay out))
+      ""))
+
+(defun %contract-lines (spec changes)
+  "cl-spec contract state for the view (cl-spec oracle design §2.3): every
+failing contract or property with the half that broke and its shrunk
+counterexample — the concrete input a weak model can reason from — then the
+verified ones, then the latest refusal. NIL (no section) when the mission
+never ran a spec tool."
+  (when spec
+    (let ((patch-seq (%latest-successful-patch-seq changes)))
+      (append
+       (mapcar (lambda (result)
+                 (format nil "- FAILED ~A (~A~@[, ~A~]) on~:[ (no counterexample kept)~;~:*~{ ~A~}~] ~
+(seed ~A, seq ~A)~@[~A~]~@[ — replay: spec-check ~A~]"
+                         (contract-result-name result)
+                         (contract-result-kind result)
+                         (contract-result-failure-reason result)
+                         (mapcar (lambda (binding)
+                                   (format nil "~A=~A" (car binding) (cdr binding)))
+                                 (contract-result-counterexample result))
+                         (contract-result-seed result)
+                         (contract-result-seq result)
+                         (when (and patch-seq (< (contract-result-seq result) patch-seq))
+                           +pre-patch-note+)
+                         (let ((json (%replay-json (contract-result-replay result))))
+                           (and (plusp (length json)) json))))
+               (active-counterexamples spec))
+       (let ((verified (remove-if-not #'contract-result-verified (contract-results spec))))
+         (when verified
+           (list (format nil "- verified: ~{~A~^, ~}"
+                         (mapcar (lambda (result)
+                                   (format nil "~A (seed ~A)" (contract-result-name result)
+                                           (contract-result-seed result)))
+                                 verified)))))
+       (let ((refusal (last-spec-call-error spec)))
+         (when refusal
+           (list (format nil "- last spec call produced no verdict: ~A"
+                         (%bounded-excerpt refusal 240)))))))))
+
 ;; --- Section selection per decision point ----------------------------------
 
 (defun %normal-sections (world-model)
   (let ((goal (world-model-projection world-model :goal))
         (exploration (world-model-projection world-model :exploration))
         (changes (world-model-projection world-model :changes))
-        (verification (world-model-projection world-model :verification)))
+        (verification (world-model-projection world-model :verification))
+        (spec (world-model-projection world-model :spec)))
     (list (cons "Goal" (%goal-lines goal))
           (cons "Verification" (%verification-lines verification changes))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
+          (cons "Contracts" (%contract-lines spec changes))
           (cons "Decisions" (%decision-lines goal))
           (cons "Findings" (%finding-lines exploration))
           (cons "Recent patches" (%patch-lines changes))
@@ -395,10 +452,12 @@ patches; fresh probes only; explicit next-step guidance."
   (let ((goal (world-model-projection world-model :goal))
         (exploration (world-model-projection world-model :exploration))
         (changes (world-model-projection world-model :changes))
-        (verification (world-model-projection world-model :verification)))
+        (verification (world-model-projection world-model :verification))
+        (spec (world-model-projection world-model :spec)))
     (list (cons "Goal" (%take 1 (%goal-lines goal)))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
+          (cons "Contracts" (%contract-lines spec changes))
           (cons "Recent patches" (%patch-lines changes))
           (cons "Verification"
                 (%verification-lines verification changes))

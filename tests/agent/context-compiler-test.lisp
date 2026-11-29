@@ -335,3 +335,27 @@
       ;; ...and the discarded call is annotated, not silently dropped.
       (ok (search "DISCARDED" view))
       (ok (search "0 tests" view)))))
+
+(defun %golden-result (name)
+  (gethash "result" (cl-harness/tests/compat/scenarios:read-golden "e22cf9e" :spec name)))
+
+(deftest failing-contracts-render-their-counterexample
+  ;; The view must show WHICH contract broke, HOW, and ON WHAT input — the
+  ;; concrete hint a test failure's message rarely gives a weak model.
+  (let ((*seq* 0) (world-model (make-standard-world-model)))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "spec-check-batch" :result (%golden-result "batch-red"))
+    (dolist (view (list (compile-context world-model)
+                        (compile-context world-model :decision-point :failure-analysis)))
+      (ok (search "Contracts" view))
+      (ok (search "CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP" view))
+      (ok (search "postcondition" view))
+      (ok (search "X=93" view))
+      (ok (search "seed 42" view)))))
+
+(deftest a-mission-without-contracts-has-no-contracts-section
+  (let ((*seq* 0) (world-model (make-standard-world-model)))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "run-tests"
+                       :result (%hash "passed" 1 "failed" 0 "verdict" "pass"))
+    (ng (search "Contracts" (compile-context world-model)))))

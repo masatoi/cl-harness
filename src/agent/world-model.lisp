@@ -26,6 +26,8 @@
                 #:change-ledger)
   (:import-from #:cl-harness/src/agent/verification-ledger
                 #:verification-ledger)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:spec-ledger)
   (:export #:world-model
            #:make-world-model
            #:make-standard-world-model
@@ -50,17 +52,20 @@
   (make-instance 'world-model :projections projections))
 
 (defun make-standard-world-model (&key extra-projections)
-  "World model with the four standard SP3 projections (:goal,
-:exploration, :changes, :verification). EXTRA-PROJECTIONS, a plist of
-key → projection, is prepended — e.g. (:governor g) so the governor's
-counters are folded from the same replayed events."
+  "World model with the standard projections (:goal, :exploration,
+:changes, :verification, and :spec for cl-spec contract results — empty,
+and invisible in the view, unless a mission runs spec tools).
+EXTRA-PROJECTIONS, a plist of key → projection, is prepended — e.g.
+(:governor g) so the governor's counters are folded from the same replayed
+events."
   (make-world-model
    :projections
    (append extra-projections
            (list :goal (make-instance 'goal-projection)
                  :exploration (make-instance 'exploration-ledger)
                  :changes (make-instance 'change-ledger)
-                 :verification (make-instance 'verification-ledger)))))
+                 :verification (make-instance 'verification-ledger)
+                 :spec (make-instance 'spec-ledger)))))
 
 (defun world-model-projection (world-model key)
   "Return the projection registered under KEY, or NIL."
