@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":34,"result":{"path":"$ROOT/src/add.lisp","operation":"delete","form_type":"defun","form_name":"clh-compat-probe","would_change":true,"bytes":363,"content":[{"type":"text","text":"Applied delete to defun clh-compat-probe in $ROOT/src/add.lisp (363 chars)"}]}}

@@ -79,7 +79,18 @@ contract fixture tests/compat/fixtures/clamp.")
     (:name "project-info" :tool "fs-get-project-info" :args ())
     ;; the base server runs without MCP_ENABLE_TOOL_GROUPS: the refusal a
     ;; spec oracle must turn into an actionable reason
-    (:name "spec-tools-disabled" :tool "spec-list" :args ()))
+    (:name "spec-tools-disabled" :tool "spec-list" :args ())
+    ;; the harness's own restore operations: a whole-file write over an
+    ;; existing .lisp is refused (the template's fs-write-file restore failed
+    ;; silently in every run until 2026-11-29), and delete undoes an insert
+    (:name "overwrite-lisp-refused" :tool "fs-write-file"
+     :args (("path" . "src/add.lisp") ("content" . "(in-package #:cl-user)")))
+    (:name "insert-form" :tool "lisp-edit-form" :settle t
+     :args (("file_path" . (:path "src/add.lisp")) ("form_type" . "defun") ("form_name" . "add")
+            ("operation" . "insert_after") ("content" . "(defun clh-compat-probe () :probe)")))
+    (:name "delete-form" :tool "lisp-edit-form" :settle t
+     :args (("file_path" . (:path "src/add.lisp")) ("form_type" . "defun")
+            ("form_name" . "clh-compat-probe") ("operation" . "delete"))))
   "Agent-loop shapes on the smoke fixture, in state order: red → broken
 edits (undefined variable, reader error) → fix → clean image → error shapes.")
 

@@ -254,7 +254,17 @@ after checking the tool name — the oracle must call tools in this order."))
                                  tools))))
       (dolist (key '("agent_id" "guard_token" "allow_unparseable_overwrite"
                      "dependency_warnings" "readtable"))
-        (ng (search key view) (format nil "~A is not rendered" key))))))
+        (ng (search key view) (format nil "~A is not rendered" key)))))
+  (testing (format nil "[~A] E15 a restore is a structural edit: no whole-file overwrite, ~
+delete undoes an insert" label)
+    ;; the template's restores were whole-file fs-write-files that cl-mcp
+    ;; refused in every run until 2026-11-29; UNDO-EDIT-ARGUMENTS relies on
+    ;; replace and delete instead
+    (ok (or (stringp (%error-message provider "overwrite-lisp-refused"))
+            (result-error-p (%interaction provider "overwrite-lisp-refused" "fs-write-file")))
+        "fs-write-file over an existing .lisp file is refused (a JSON-RPC error up to 3.3)")
+    (ng (result-error-p (%interaction provider "insert-form" "lisp-edit-form")))
+    (ng (result-error-p (%interaction provider "delete-form" "lisp-edit-form")))))
 
 ;;; --- spec suite ---------------------------------------------------------------------
 
