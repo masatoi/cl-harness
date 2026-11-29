@@ -242,33 +242,43 @@ dispatch."
   (let ((log (environment-event-log env)))
     (when log (emit-event log type payload))))
 
+(defun %write-refusal (env tool-name arguments)
+  "Why a patch tool's call must not reach cl-mcp, or NIL: a write under a
+protected path, or a body-only replace that would destroy a definition."
+  (let ((protected (%protected-target env tool-name arguments)))
+    (if protected
+        (format nil "~A is under a protected path (~A): the files this mission ~
+is judged by are frozen" (car protected) (cdr protected))
+        (%body-only-replace tool-name arguments))))
+
 (defmethod perform-action ((env cl-mcp-environment) tool-name arguments)
   (check-type tool-name string)
   (check-type arguments hash-table)
   (let ((space (environment-space env)))
+    ;; A tool outside the action space is a policy violation: refused with no
+    ;; event, as it never was an action.
     (unless (action-allowed-p space tool-name)
       (error 'action-not-allowed
              :tool tool-name
              :mode (action-space-mode space)))
-    (let ((protected (%protected-target env tool-name arguments)))
-      (when protected
-        (error 'action-not-allowed
-               :tool tool-name
-               :mode (action-space-mode space)
-               :reason (format nil "~A is under a protected path (~A): the files ~
-this mission is judged by are frozen" (car protected) (cdr protected)))))
-    (let ((body-only (%body-only-replace tool-name arguments)))
-      (when body-only
+    (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
+      (setf arguments stripped)
+      (%emit env :action (let ((payload (alexandria:plist-hash-table
+                                         (list "tool" tool-name "arguments" arguments)
+                                         :test #'equal)))
+                           (when dropped
+                             (setf (gethash "dropped_arguments" payload) dropped))
+                           payload)))
+    ;; A refused write IS an attempted patch that failed: recorded as an
+    ;; error observation, so the governor counts it (a model repeating it
+    ;; stalls and is parked or demoted) and the log shows the attempt.
+    (let ((refusal (%write-refusal env tool-name arguments)))
+      (when refusal
+        (%emit env :observation (alexandria:plist-hash-table
+                                 (list "tool" tool-name "error" refusal "refused" t)
+                                 :test #'equal))
         (error 'action-not-allowed :tool tool-name :mode (action-space-mode space)
-                                   :reason body-only))))
-  (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
-    (setf arguments stripped)
-    (%emit env :action (let ((payload (alexandria:plist-hash-table
-                                       (list "tool" tool-name "arguments" arguments)
-                                       :test #'equal)))
-                         (when dropped
-                           (setf (gethash "dropped_arguments" payload) dropped))
-                         payload)))
+                                   :reason refusal))))
   (handler-case
       (let ((result (call-tool (environment-client env)
                                tool-name arguments)))

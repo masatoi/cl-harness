@@ -133,7 +133,12 @@ splices the scripted fragment for the request's method."))
                  (action-not-allowed (c) (search "protected" (princ-to-string c))))))
         (ok (refused-p "/proj/specs/main.lisp"))
         (ok (refused-p "specs/main.lisp"))
-        (ok (null (probe-file path)) "a refused write records no event")
+        ;; never dispatched, but recorded as a failed patch attempt: the
+        ;; governor must see a model that keeps writing to frozen files
+        (let ((observations (remove-if-not (lambda (event) (eq :observation (event-type event)))
+                                           (read-events path))))
+          (ok (= 2 (length observations)))
+          (ok (every (lambda (event) (gethash "refused" (event-payload event))) observations)))
         (ng (refused-p "src/main.lisp"))
         (ng (refused-p "/proj/specsheet.lisp") "a prefix match is by directory, not text")))))
 
