@@ -33,12 +33,11 @@ class; KEYWORD is the function's &key, REQUIRED its required parameter's name."
             (compile nil '(lambda (form environment)
                            (declare (ignore environment))
                            `(progn ,@(cddr form)))))
-      (unless (fboundp (sym "SIZE-OF"))
-        (eval `(defgeneric ,(sym "SIZE-OF") (thing))))
+      (ensure-generic-function (sym "SIZE-OF") :lambda-list '(thing))
       (proclaim `(special ,(sym "*CAPACITY*")))
       (setf (symbol-value (sym "*CAPACITY*")) 64)
       (if class-p
-          (eval `(defclass ,(sym "CACHE") () ()))
+          (sb-mop:ensure-class (sym "CACHE"))
           (setf (find-class (sym "CACHE")) nil))
       package)))
 
@@ -108,8 +107,8 @@ would run it in a worker."
   "{\"api\":1,\"packages\":[{\"name\":\"APP\",\"found\":true,\"symbols\":[{\"name\":\"RUN\",\"names\":[{\"kind\":\"function\",\"signature\":\"1 required, 0 optional\"}]}]}]}")
 
 (deftest the-oracle-compares-the-final-image-with-the-baseline
-  (let* ((oracle (make-instance 'api-oracle :packages '("APP")))
-         (environment (make-instance 'canned-environment :stdout +baseline-stdout+)))
+  (let ((oracle (make-instance 'api-oracle :packages '("APP")))
+        (environment (make-instance 'canned-environment :stdout +baseline-stdout+)))
     (ok (not (verdict-pass-p (evaluate oracle environment))) "no baseline, no pass")
     (ok (capture-api-baseline oracle environment))
     (ok (verdict-pass-p (evaluate oracle environment)))
