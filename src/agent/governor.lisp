@@ -38,6 +38,8 @@
            #:governor-identical-action-run
            #:governor-max-consecutive-identical-actions
            #:governor-breaches
+           #:governor-max-seconds
+           #:governor-started
            #:check-governor
            #:reset-governor-progress
            #:governor-intervention
@@ -57,6 +59,12 @@ including oracle consultations (a clean verify spends 3) — the only
 replay-consistent semantic. Calibrate pack budgets accordingly.")
    (max-patches :initarg :max-patches :initform nil
                 :reader governor-max-patches)
+   (max-seconds :initarg :max-seconds :initform nil
+                :reader governor-max-seconds
+                :documentation "Wall-clock budget of this run, in seconds (a
+mission spec's budget.minutes). Measured from STARTED, the governor's creation,
+so a resumed mission gets the allowance afresh. NIL: no limit.")
+   (started :initform (get-internal-real-time) :accessor governor-started)
    (max-consecutive-failed-patches
     :initarg :max-consecutive-failed-patches :initform 3
     :reader governor-max-consecutive-failed-patches)
@@ -167,6 +175,10 @@ Categories: :budget (resource counts) and :progress (stall signals)."
               (governor-action-count governor) "actions")
       (breach :budget (governor-max-patches governor)
               (governor-patch-count governor) "patches")
+      (breach :budget (governor-max-seconds governor)
+              (floor (- (get-internal-real-time) (governor-started governor))
+                     internal-time-units-per-second)
+              "seconds")
       (breach :progress (governor-max-consecutive-failed-patches governor)
               (governor-consecutive-failed-patches governor)
               "consecutive failed patches")

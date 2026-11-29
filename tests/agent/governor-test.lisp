@@ -25,6 +25,7 @@
                 #:governor-stalled-verify-cycles
                 #:governor-identical-action-run
                 #:governor-breaches
+                #:governor-started
                 #:check-governor
                 #:reset-governor-progress
                 #:progress-stalled
@@ -172,6 +173,17 @@
                        (%interaction "run-tests" :seq 6
                                      :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
     (ok (zerop (governor-stalled-verify-cycles governor)))))
+
+(deftest the-wall-clock-is-a-budget
+  ;; A mission spec's budget.minutes (Phase 4 design §2): the run's own wall
+  ;; clock, not the log's, so a resumed mission starts its allowance afresh.
+  (let ((governor (make-instance 'governor :max-seconds 600)))
+    (ok (null (governor-breaches governor)))
+    (setf (governor-started governor)
+          (- (get-internal-real-time) (* 601 internal-time-units-per-second)))
+    (let ((breach (find :budget (governor-breaches governor) :key #'car)))
+      (ok breach)
+      (ok (search "seconds: 601 >= 600" (cdr breach))))))
 
 (deftest evaluate-reports-breaches
   (let ((governor (make-instance 'governor

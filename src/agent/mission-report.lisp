@@ -81,7 +81,7 @@
 
 (alexandria:define-constant +stop-categories+
     '(("actions: " . "budget") ("max-turns" . "budget") ("wall-clock" . "budget")
-      ("minutes" . "budget")
+      ("seconds: " . "budget")
       ("unparseable action" . "reply format") ("max-action-parse-errors" . "reply format")
       ("consecutive failed patches" . "failed patches") ("patches: " . "failed patches")
       ("stalled verify cycles" . "stall rule")
