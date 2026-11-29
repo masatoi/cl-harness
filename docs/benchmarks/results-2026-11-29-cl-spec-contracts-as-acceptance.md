@@ -17,6 +17,14 @@ cost?
   against 23 s and 6.7 under tests acceptance.
 - What it does not fix: guided sometimes produced a correct fix but did not
   finish (3 runs), and scripted reasoned wrongly about Common Lisp semantics.
+- **After the follow-up fixes** (the load-recency line, whole-file source
+  facts, the contract re-check note), guided under contracts acceptance reached
+  **11/12 correct, F-B 6/6** (P15b, n=2), with no correct-but-unfinished run
+  left.
+- Template with contract targets also reached 11/12 (F-B 6/6) at 1.2 LLM calls
+  per run, against guided's 14.9.
+- No run under contracts acceptance completed silently wrong, in any
+  configuration.
 
 ## Setup
 
