@@ -42,9 +42,12 @@ supplied; ACTION-ALLOWED-P matches against rules, not this list.")
                         "load-system" "run-tests"))
       (:generic-mcp    ("fs-*" "load-system" "run-tests"
                         "lisp-*" "clgrep-*" "clhs-*"))
+      ;; "repl-eval", not "repl-*": cl-mcp 3.3 added repl-close (retire the
+      ;; session's REPL for good), which a glob silently admitted
+      ;; (2026-11-29 compat golden E12).
       (:runtime-native ("fs-*" "load-system" "run-tests"
                         "lisp-*" "clgrep-*" "clhs-*"
-                        "code-*" "repl-*" "inspect-*" "pool-*")))
+                        "code-*" "repl-eval" "inspect-*" "pool-*")))
   :test #'equal
   :documentation
   "Built-in allow rules for the three spec conditions (PRD §8.5,
