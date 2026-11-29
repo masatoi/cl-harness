@@ -71,7 +71,8 @@
            #:subgoal-predicate
            #:default-fix-agenda
            #:+guided-system-prompt+
-           #:+self-directed-system-prompt+))
+           #:+self-directed-system-prompt+
+           #:+reply-format-line+))
 
 (in-package #:cl-harness-next/src/llm-policies)
 
@@ -94,6 +95,16 @@
      " when stuck.")
   :test #'equal
   :documentation "Shared action-schema instructions.")
+
+(alexandria:define-constant +reply-format-line+
+    "Reply now with EXACTLY ONE JSON action object and nothing else."
+  :test #'equal
+  :documentation "The last line of every step prompt. The format rule otherwise
+sits only in the system prompt, above a view that can end in thousands of
+characters of source. Phase 2 P2b (Qwen3.8-27B): 3 of 10 guided runs ended on
+three prose replies in a row; on pr54's last prompt, rebuilt from its event
+log, 4 samples of 4 were prose (\"I'll examine the test expectations...\"),
+and 0 of 4 with this line.")
 
 (alexandria:define-constant +guided-system-prompt+
     (concatenate
@@ -158,13 +169,16 @@ context view, or NIL."))
 
 (defun %step-prompt (policy kernel)
   (let ((last-error (kernel-last-action-error kernel)))
-    (format nil "~@[~A~%~%~]~@[~A~%~%~]~A~@[~%~%Last action error: ~A~@[~%~A~]~]"
-            (render-tool-schemas
-             (environment-action-space (kernel-environment kernel)))
-            (policy-prompt-sections policy kernel)
-            (compile-context (kernel-world-model kernel))
-            last-error
-            (and last-error (action-error-hint last-error)))))
+    (concatenate
+     'string
+     (format nil "~@[~A~%~%~]~@[~A~%~%~]~A~@[~%~%Last action error: ~A~@[~%~A~]~]"
+             (render-tool-schemas
+              (environment-action-space (kernel-environment kernel)))
+             (policy-prompt-sections policy kernel)
+             (compile-context (kernel-world-model kernel))
+             last-error
+             (and last-error (action-error-hint last-error)))
+     (format nil "~%~%~A" +reply-format-line+))))
 
 (defun %give-up (control &rest arguments)
   (make-decision :kind :give-up

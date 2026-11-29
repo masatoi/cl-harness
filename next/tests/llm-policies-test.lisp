@@ -33,7 +33,8 @@
                 #:guided-policy
                 #:self-directed-policy
                 #:policy-green-stop-p
-                #:%clean-oracle)
+                #:%clean-oracle
+                #:+reply-format-line+)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:oracle-clear-fasls-p)
   ;; load dependencies of the acceptance-gate test
@@ -326,6 +327,22 @@
       (let ((last-prompt (first (car prompts))))
         (ok (search "Last action error" last-prompt))
         (ok (search "form_name" last-prompt))))))
+
+(deftest every-step-prompt-ends-with-the-reply-format
+  ;; The format rule also sits in the system prompt, above a view that can end
+  ;; in thousands of characters of source. Phase 2 P2b: on pr54's last prompt
+  ;; the model answered in prose 4 times in 4 without a closing line, 0 with
+  ;; it. The line comes last, after the action error and its hint.
+  (let ((prompts (list nil)))
+    (with-dial-kernel (kernel :responses (list *edit-json* *give-up-json*)
+                              :transport-args (list :edit-fails-p t)
+                              :prompts-box prompts)
+      (ok (eq :given-up (run-kernel kernel)))
+      (ok (= 2 (length (car prompts))))
+      (dolist (prompt (car prompts))
+        (let ((end (- (length prompt) (length +reply-format-line+))))
+          (ok (and (plusp end) (string= +reply-format-line+ prompt :start2 end)))))
+      (ok (search "Last action error" (first (car prompts)))))))
 
 (deftest self-directed-happy-path
   (with-dial-kernel (kernel :policy-class 'self-directed-policy
