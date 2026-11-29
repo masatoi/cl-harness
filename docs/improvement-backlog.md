@@ -2289,11 +2289,41 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 - **読み取りの費用**(高、Phase 3a): M1 の後も、guided はフォームを探すためにファイル全体を読む。
   局所化部品(失敗テスト → 呼ばれる記号 → `code-find` → `form_type`/`form_name` を view にピン止め)で
   直接フォームへ行かせる。
-- **散文の返答が 3 回続くと guided は終わる**(中): pr164 は 2 回のパッチ失敗の後に散文を 3 回返して F。
-  `obtain-action` の 3 回目の再試行で、view を短くした版(直前のエラーと次の一手の候補だけ)を出す余地。
+- ✅ **散文の返答が 3 回続くと guided は終わる**(高、P2b で 3/10 run): 返答は「次は〜を読む」と予告する
+  1〜2 文で、後ろに JSON は無い(寛容な parse では拾えない)。止まった prompt を event log から組み立て直して
+  標本を取ると、制約なしで 6/16、末尾に形式の一行を足して 5/8、`response_format: json_object` で 12/12 が
+  有効なアクションだった。step prompt の末尾に一行(b089e85)、bench に `--json-mode on`(d241cfd)。
+  **残り**: provider ごとのプロファイル(Phase 6 から前倒し)で JSON モードを既定にする。legacy にも同じ
+  症状(P2b で 37 回)。
 - **CL の知識の誤り**(中、Phase 6): scripted pr110 は `array-adjustable-p`・`vector-fill-pointer`(どちらも
   存在しない)と 2 次元配列の `length` で失敗し、「実行時の状態の問題」と結論した。プロジェクトのパッケージに
   intern された記号の UNDEFINED-FUNCTION には、名前の近い CL の記号(`adjustable-array-p`、`fill-pointer`)を
   添えられる。強いモデルへの昇格(Phase 6)も候補。
 - **scripted + hint は実課題では成り立たない**(記録): 読み取りの手が無く、ヒントは 7〜209 KB の全文。
   10 run 中 6 run が初回でパッチなしに諦めた(うち 2 run は診断が正しかった)。fixture 用の dial として残す。
+
+### P2b(2026-11-30、harness d21baec)由来
+
+- ✅ **G1 未解決のテスト名の run-tests を停止則が空回りと数える**(高、guided): pr25 は
+  基準実行 → 修飾なしのテスト名(verdict unresolved) → 基準実行、の 3 アクションで park した。view は 2 回目を
+  「破棄した」と伝え、モデルはそれに従って基準を取り直していた。F1 は台帳だけを直していて、governor は
+  `failed` の数だけを見ていた。0/0 の run も緑の run のように数を 0 に戻していた。台帳と governor が
+  `run-tests-no-signal-reason` を共有する(bcd98c4)。
+- **新しいトップレベルのフォームを足す手が分からない**(中、guided pr164): `defvar` を `lisp-patch-form` の
+  `new_text` に既存フォームと並べて書き(cl-mcp: "trailing content after form")、キーを欠いたパッチも 2 回出して
+  4 連続失敗で park。正しい道具は `lisp-edit-form` の `insert_after`。`action-error-hint` に
+  "trailing content after form" → insert_after の案内を足す。`new_text` が「old_text のフォーム + 新しい
+  トップレベルフォーム」なら insert_after に振り替える修復も可能。
+- **未定義関数を「古いイメージ」と誤読する**(中、guided pr110): `vector-length`(存在しない)を書き、ロード時の
+  style warning とテストのエラーの両方で cl-mcp が指摘したのに、40 アクションを worker の kill と再ロードに
+  使った。上の「CL の知識の誤り」と同じ部品(近い名前の CL 記号を添える)が効く。view が「この警告は
+  あなたの編集した関数の中」と結ぶ手もある。
+- **外部でない記号をパッケージ修飾で書く**(低、guided pr212): `cl-spec/src/resolve:unknown-spec`(import している
+  だけで export していない)。M2 で 4 回のミスは通るが、その後ロードで落ちる。`code-find` で記号の
+  ホームパッケージを view に出すと防げる(Phase 3a の局所化部品の副産物)。
+- **legacy は実課題でループする**(記録、Phase 3): 80 呼び出しでも編集 0 回(試走と合わせて 20 run)。呼び出しの
+  62% が以前と同一の呼び出しで、1 つの `clgrep-search` を 65 回、退化して伸び続ける正規表現、45 回の履歴圧縮の
+  後に同じ読み取りを 31 回。legacy には繰り返しの検出がない。実課題の parity の参照にはならない。
+- **読み取りが view を埋める**(中、Phase 3a): 1 回の読み取りは先頭 8000 文字まで view に出るので、2 回で
+  8000 トークンの予算がほぼ埋まる(散文で止まった 3 run の prompt は 33〜34K 文字)。予算を使い切った
+  8 run は 80 アクション中 71〜79 が読み取り。局所化部品と、編集なしで読み続けたときの収束の促しを 3a で。

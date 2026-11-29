@@ -40,8 +40,23 @@ verification calls, stop judgment, budget, environment)?
   - a legacy budget matched to the next governor, for real tasks (bench
     option).
 
-  P2b re-measures guided and legacy on the same tasks; its section is added
-  when it finishes.
+- **P2b** (the same 10 tasks after those fixes, § P2b):
+  - **Completions:** guided completed 0/10 and legacy 0/10. The sign test
+    against the pilot gives p = 0.5; at n=1 the sweep cannot separate a change
+    from sampling noise.
+  - **Mechanisms:** the fixes worked. guided's refused calls fell from 76 to
+    31, and its reads under 2000 characters from 233 to 9.
+  - **New failure point:** the runs ended earlier, in other layers: prose
+    replies (3), the stall rule (2, one of them a harness bug, G1) and
+    failed patches (2).
+  - **legacy:** with 80 calls it still made no edit. 62% of its calls
+    repeated an earlier call.
+- **Checkpoint** (§ Checkpoint):
+  - **Phase 3a's localization parts first:** in the 8 guided runs that used
+    all 80 actions, 71–79 of the actions were reads.
+  - **Output constraint, then Phase 4:** for reply format, the bench's JSON
+    mode is in now; the model-profile part of Phase 6 follows. Then Phase 4.
+  - P2c measures the fixed harness at n=4.
 
 ## Setup
 
@@ -214,12 +229,179 @@ The fix sizes are taken from the PRs:
 - **Reading cost:** after M1, guided still reads whole files to find a form.
   Phase 3's localization parts would send it there directly: failing test →
   the symbols it calls → `code-find` → the exact `form_type`/`form_name`.
-- **Prose replies:** 3 in a row end a guided run.
+- **Prose replies:** 3 in a row end a guided run. Addressed after P2b (§ P2b).
 - **CL knowledge:** an `UNDEFINED-FUNCTION` for a symbol interned in the
   project package could come with the CL symbols of a similar name. A stronger
   model would also help (Phase 6 escalation).
 - **scripted + hint on real tasks:** with no read step and whole-file hints of
   100–200 KB, the dial cannot work. It stays a fixture dial.
+
+## P2b: the same tasks after F7, M1 and the matched legacy budget
+
+- **Pins:** harness d21baec (F7, M1, `--legacy-budget matched`; not M2 or the
+  reply note), cl-mcp e22cf9e, cl-spec 358141c, n=1, sequential.
+- **Experiments:** `p2b-guided`, `p2b-legacy-matched`.
+
+| PR | guided, pilot | guided, P2b | ended by (P2b) | legacy, pilot | legacy matched, P2b |
+|---|---|---|---|---|---|
+| #25 | **D 288s** | P 20s | stall rule after 3 actions (G1, harness) | P 80s | P 358s |
+| #54 | P 632s | F 87s | 3 prose replies | P 89s | P 263s |
+| #110 | **D 240s** | P 1083s | stall rule (CL knowledge) | P 94s | P 433s |
+| #153 | P 711s | F 312s | 3 prose replies | P 115s | P 322s |
+| #164 | F 315s | P 302s | 4 failed patches | P 107s | P 294s |
+| #179 | P 558s | P 1028s | 80 actions | P 107s | P 320s |
+| #182 | P 560s | P 768s | 80 actions | P 112s | P 350s |
+| #201 | P 663s | P 767s | 80 actions | P 116s | P 345s |
+| #212 | P 559s | P 222s | 4 failed patches | P 115s | P 339s |
+| #215 | P 636s | F 184s | 3 prose replies | P 118s | P 345s |
+
+| | guided, pilot | guided, P2b | legacy, pilot | legacy matched, P2b |
+|---|---|---|---|---|
+| correct | 2/10 | 0/10 | 0/10 | 0/10 |
+| calls | 635 | 400 | 200 | 726 |
+| refused by cl-mcp | 76 (12%) | 31 (8%) | 51 (26%) | 0 |
+| `fs-read-file` calls (under 2000 chars) | 342 (233) | 132 (9) | 47 | 251 |
+| median `fs-read-file` shown | 305 chars | 4112 chars | | |
+| calls repeating an earlier identical call | 13% | 10% | 48% | 62% |
+| edits attempted | 16 | 15 | 0 | 0 |
+
+**guided:**
+- **Completions:** 2 → 0. The two tasks the pilot solved ended otherwise, and
+  nothing else changed outcome.
+  - Sign test: 0 better, 2 worse, p = 0.5.
+  - guided sends no temperature, so the server samples. A single run per task
+    cannot tell a change from noise.
+- **The fixes did what they were for:**
+  - no boolean was refused;
+  - no argument was refused for its JSON type (25 in the pilot; the
+    environment now rewrites the strings);
+  - reads are a sensible size;
+  - 3 runs used all 80 actions, against 5.
+
+  The 31 remaining refusals are model errors (`analyze.py refusals`):
+  - an invalid regex (10);
+  - a missing path, or one outside the root (7);
+  - patch `old_text` (6);
+  - unbalanced edit content (3);
+  - a patch with keys missing (2);
+  - 3 others.
+- **The runs ended earlier, in four other ways:**
+  - **Reply format (pr54, pr153, pr215):** three prose replies in a row.
+    - **The view was at its 8000-token budget:** the prompts were 33–34K
+      characters, mostly read excerpts. A read shows at most its first
+      8000 characters, and each view held one or two reads cut there (reads
+      of 8.6–35 KB).
+    - **What a prose reply is:** one or two sentences announcing a step,
+      such as "I need to read the test files ... Let me start by examining
+      the test helpers", with no JSON after it. A lenient parser has
+      nothing to recover.
+    - **Resampling:** the failing prompts were rebuilt from the event logs
+      and sampled against the same model (`tools/bench/prompt-probe.lisp`).
+      - As written, 6 of 16 samples on pr54's and pr215's last prompts
+        parsed (pr153's and the pilot's pr164's: 8 of 8).
+      - A closing "Reply now with EXACTLY ONE JSON action object" line:
+        pr54 4/4, pr215 1/4 (one more timed out).
+      - `response_format: json_object`: 12/12 valid actions, 109–1222
+        characters each.
+  - **Stall rule, a harness bug (pr25, G1):**
+    - **The sequence:** the baseline (red), `run-tests` with an unqualified
+      test name (verdict `unresolved`), the baseline again. The governor
+      parked it after these three actions.
+    - **The cause:** the view had called the unresolved run discarded (F1),
+      so the model re-ran the baseline. The governor still counted that
+      no-signal run as a stalled verify cycle.
+  - **Stall rule, CL knowledge (pr110):**
+    - **The edit:** the right form and the right idea (iterate to the fill
+      pointer, not `array-total-size`), but it used `vector-length`, which
+      does not exist (CL's is `length`).
+    - **cl-mcp said so twice:** a style warning on load ("undefined function
+      VECTOR-LENGTH") and the acceptance test's error.
+    - **The model's reading:** a stale image. Its last 40 actions were
+      spent reloading (12 `load-system`, 7 `pool-kill-worker`), re-reading
+      and re-running. Three red runs with no patch between them parked it.
+  - **Failed patches (pr212, pr164):**
+    - **pr212:** four `old_text` misses on the right form. M2 (578b3c5)
+      re-anchors all four. The patch would then not load: it names
+      `cl-spec/src/resolve:unknown-spec`, which that package imports but
+      does not export.
+    - **pr164:** the model tried to add a new top-level `defvar`:
+      - twice as part of a patch's `new_text` (cl-mcp: "trailing content
+        after form");
+      - once as a `lisp-edit-form` replace whose content had lost the body;
+      - twice as a patch without `form_type` and `form_name`.
+
+      The tool for a new form is `lisp-edit-form` `insert_after`; the error
+      hint does not say so.
+- **Budget (pr179, pr182, pr201):** 80 actions. In the 8 guided runs of
+  pilot and P2b that used all 80, 71–79 of the actions were reads and 0–2
+  were edits.
+
+**legacy with the matched budget:**
+- **No edit in any run:** 80 calls instead of 20 did not change that. The
+  pilot had none either, so that is 0 edits in 20 runs.
+- **The limit is looping, not the budget:**
+  - 62% of the calls repeat an earlier identical call (pilot: 48%);
+  - one `clgrep-search` ran 65 times;
+  - in pr25 the model regrew a degenerate regex
+    (`defclass.*collection-spec.*spec.*\).*\).*\)…`) on every call;
+  - in pr201 the history was compacted 45 times, and the same
+    `fs-read-file` ran 31 times.
+- **No repetition guard:** legacy has none. next's governor stops at 5
+  identical consecutive actions, and its view lists a re-read once.
+- **Prose replies:** legacy got 37, 32 of them in pr54.
+
+**Fixed after P2b:**
+- **G1 (bcd98c4):** a `run-tests` that verified nothing (cl-mcp's no-signal
+  verdicts, a 0/0 run, a "No test found" crash) no longer counts as a stalled
+  cycle.
+  - It no longer resets the count like a green run either: a 0/0 run on the
+    main system did.
+  - Nor does it use up the last patch's verification.
+  - The governor and the verification ledger share one predicate,
+    `run-tests-no-signal-reason`.
+- **Reply format (b089e85, d241cfd):**
+  - every step prompt ends with the reply format;
+  - `sweep.sh --json-mode on` sends `response_format: json_object` for the
+    guided and scripted dials. It is pinned in the manifest.
+
+## Checkpoint: the Phase 3–6 order
+
+**The layer that ended each failed guided run (pilot and P2b, 18 runs):**
+
+| layer | pilot | P2b | total | measure |
+|---|---|---|---|---|
+| budget: 80 actions, 71–79 of them reads | 5 | 3 | **8** | Phase 3a localization parts |
+| reply format: 3 prose replies | 1 | 3 | **4** | output constraint (bench JSON mode now; model profile in Phase 6) |
+| tool-call construction: 4 failed patches | 1 | 2 | 3 | M2; edit hints; 3a pins the exact form |
+| stall rule, harness bug | — | 1 | 1 | G1 (fixed) |
+| stall rule, multi-site fix half done | 1 | — | 1 | 3a; Phase 3b decomposition |
+| CL knowledge | — | 1 | 1 | Phase 6 escalation; a symbol-suggestion hint |
+
+**Decision:**
+1. **Phase 3a: localization parts.** This is the largest layer, and it is
+   not finding the file:
+   - the runs reach the fix's file (20/20) and often its form (13/20);
+   - the read-heavy runs end at 80 actions with no edit.
+
+   The parts follow the roadmap: failing test → the symbols it calls →
+   `code-find` → the exact `form_type`/`form_name`, pinned in the view. They
+   come with a convergence nudge when a run reads with no edit for many
+   actions.
+2. **The output constraint:**
+   - **Done:** the bench option, at Phase 2's end.
+   - **Moved up from Phase 6:** carrying it into a per-model profile, with
+     its JSON mode, thinking setting and `max_tokens`. It is small, and it
+     decides the second layer.
+3. **Phase 4 (mission spec and evidence report), then Phase 3b/3c, as
+   planned.** Phase 3's parity gate also needs a new definition:
+   - legacy cannot be the reference on real tasks (0 edits in 20 runs);
+   - parity on the July fixtures remains the regression bar;
+   - real tasks compare next dials with each other.
+4. **Phase 5, then the rest of Phase 6,** unchanged.
+
+**P2c** is the baseline that Phase 3a is compared against, paired:
+- harness d241cfd, guided, `--json-mode on`;
+- the same 10 tasks, n=4.
 
 ## Reproduce
 

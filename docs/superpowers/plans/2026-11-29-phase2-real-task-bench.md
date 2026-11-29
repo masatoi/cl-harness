@@ -74,8 +74,51 @@ cl-mcp `docs/superpowers/specs/2026-10-23-autonomous-development-benchmark-desig
   - F7 を修正(40b0bc0)。
   - tool 一覧に型・選択肢・単位を出す(M1、5a19bea)。
   - legacy の予算を next に揃える `--legacy-budget matched`(d21baec)。
-- **P2b(実行中):** 同じ 10 件・同じ cl-mcp と cl-spec の pin で、guided と legacy(matched)を
-  harness d21baec で再計測する。
+- **P2b(2026-11-30、harness d21baec、n=1):** 同じ 10 件・同じ pin で再計測した。
+  - **完遂:** guided 0/10(試走で解けた pr25・pr110 が別の止まり方をした。符号検定 p = 0.5)、
+    legacy(matched)0/10。guided は temperature を送らずサーバーがサンプリングするので、n=1 では
+    変化とノイズを分けられない。
+  - **修正の効果:**
+    - 拒否された呼び出しは 76 → 31 に減った。真偽値と JSON 型の拒否は 0 になった。
+    - 2000 文字未満の読み取りは 233 → 9。
+    - 80 アクションを使い切った run は 5 → 3。
+  - **止まり方が手前に移った:**
+    - 散文の返答 3 連続(3 run)。返答は「次は〜を読む」と予告する 1〜2 文で、後ろに JSON は無い。
+    - 停止則(2 run)。1 件は harness の不具合 G1(未解決のテスト名の run-tests を空回りと数えた)、
+      もう 1 件は存在しない関数 `vector-length` を書いた CL の知識の問題。
+    - パッチの連続失敗(2 run)。
+  - **legacy:** 80 呼び出しでも編集は 0 回(試走と合わせて 20 run で 0 回)。呼び出しの 62% が
+    以前と同一の呼び出しの繰り返しで、律速は予算ではなくループ。
+  - **追加の修正:**
+    - G1(bcd98c4)。
+    - step prompt の末尾に返答形式の一行を足した(b089e85)。
+    - `sweep.sh --json-mode on`(d241cfd、response_format json_object)。止まった prompt を event log から
+      組み立て直して標本を取ると、制約なしで 6/16、末尾の一行つきで 5/8、JSON モードで 12/12 が有効な
+      アクションだった(`tools/bench/prompt-probe.lisp`)。
+- **P2c(実行中):** harness d241cfd、guided、`--json-mode on`、同じ 10 件で n=4。Phase 3a と対で比べる基準値になる。
+
+### 0.3 チェックポイントの結論(2026-11-30)
+
+失敗した guided run 18 件(試走と P2b)を、止めた層で数えた:
+
+| 層 | 件数 | 施策 |
+|---|---|---|
+| 予算(80 アクション、うち 71〜79 が読み取り) | 8 | Phase 3a の局所化部品 |
+| 返答形式(散文 3 連続) | 4 | 出力の制約(bench の JSON モードは実装済み。モデル別プロファイルへ) |
+| tool-call 構築(パッチ 4 連続失敗) | 3 | M2、編集のヒント、3a のフォーム特定 |
+| 停止則(harness の不具合 G1 / 複数箇所の修正が半分 / CL の知識) | 1 / 1 / 1 | G1 修正済み / 3a・3b / Phase 6 の昇格 |
+
+**順位:**
+1. Phase 3a(局所化の部品)。
+2. 出力の制約をモデル別プロファイルへ。Phase 6 から一部を前倒しする。
+3. Phase 4。
+4. Phase 3b/3c。
+5. Phase 5。
+6. Phase 6 の残り。
+
+Phase 3 の parity の関門は定義し直す。legacy は実課題の参照にならない(20 run で編集 0 回)。
+そこで fixture での parity は回帰の基準として残し、実課題では next の dial どうしを比べる。
+詳細: `docs/benchmarks/results-2026-11-30-phase2-pilot.md` § Checkpoint。
 
 ## 1. 課題生成器 `tools/tasks/mine_pr.py`(実装済み 2026-11-29)
 
