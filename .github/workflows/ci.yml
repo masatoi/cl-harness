@@ -49,6 +49,9 @@ jobs:
         run: |
           ros config set dynamic-space-size 4096
           ros install rove
+          # compile-check.lisp loads with plain ASDF: fetch the Quicklisp
+          # dependencies of every system it rebuilds first.
+          ros run -e '(ql:quickload (list :cl-harness/tests :cl-harness-next/tests :cl-harness/compat) :silent t)' -q
       - name: Compile check
         run: ros run --load tools/ci/compile-check.lisp
 

@@ -67,6 +67,33 @@ subprocess."
       (bordeaux-threads:join-thread sender)
       (ok (eq :timeout outcome)))))
 
+(deftest an-early-wakeup-keeps-waiting-for-the-response
+  ;; CONDITION-WAIT may return before any response arrived (a spurious
+  ;; wakeup, or a signal handled in the waiting thread). Reading that as a
+  ;; timeout failed CI's compat-live job "after 600 s" within one second.
+  (let* ((transport (%make-test-transport :timeout 5))
+         (out (cons nil nil))
+         (sender (bordeaux-threads:make-thread
+                  (lambda ()
+                    (handler-case
+                        (setf (car out)
+                              (transport-send-request
+                               transport "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"x\"}"))
+                      (error (c) (setf (cdr out) c))))
+                  :name "stdio-test-early-wakeup")))
+    (sleep 0.1)
+    ;; wake the waiter with no response for it (internal access: the test
+    ;; plays the part of the runtime's spurious wakeup)
+    (bordeaux-threads:with-lock-held ((cl-harness/src/agent/mcp-stdio::stdio-lock transport))
+      (bordeaux-threads:condition-notify
+       (cl-harness/src/agent/mcp-stdio::%pending-cv
+        (gethash 5 (cl-harness/src/agent/mcp-stdio::stdio-pending transport)))))
+    (sleep 0.2)
+    (%route-response-line transport "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"value\":1}}")
+    (bordeaux-threads:join-thread sender)
+    (ok (null (cdr out)) (format nil "no error (got ~A)" (cdr out)))
+    (ok (search "\"value\":1" (or (car out) "")))))
+
 (deftest notification-writes-and-returns-empty
   (let ((transport (%make-test-transport)))
     (ok (equal "" (transport-send-request

@@ -204,6 +204,22 @@ TRANSPORT-CLOSE (or CLOSE-MCP-CLIENT) to terminate the subprocess."
     (start-reader-threads transport)
     transport))
 
+(defun %await-entry (tr entry)
+  "Wait, with TR's lock held, until ENTRY is done or TR's request timeout has
+passed. CONDITION-WAIT may return before any notification (a spurious wakeup,
+or a signal handled in this thread), so the wait loops on ENTRY's state with
+the time left. A single wait once read such an early return as a timeout the
+moment the request was sent (cl-harness CI, compat-live against cl-mcp 3.3.0)."
+  (let ((deadline (+ (get-internal-real-time)
+                     (* (stdio-request-timeout tr) internal-time-units-per-second))))
+    (loop until (%pending-done-p entry)
+          do (let ((remaining (/ (- deadline (get-internal-real-time))
+                                 internal-time-units-per-second)))
+               (when (<= remaining 0)
+                 (return))
+               (condition-wait (%pending-cv entry) (stdio-lock tr)
+                               :timeout (float remaining 1d0))))))
+
 (defmethod transport-send-request ((tr stdio-mcp-transport) body)
   (when (stdio-closed-p tr)
     (error 'stdio-mcp-error
@@ -223,9 +239,7 @@ TRANSPORT-CLOSE (or CLOSE-MCP-CLIENT) to terminate the subprocess."
          (write-line body out)
          (force-output out)
          (with-lock-held ((stdio-lock tr))
-           (unless (%pending-done-p entry)
-             (condition-wait (%pending-cv entry) (stdio-lock tr)
-                             :timeout (stdio-request-timeout tr)))
+           (%await-entry tr entry)
            (let ((done (%pending-done-p entry))
                  (result (%pending-result entry)))
              (remhash id (stdio-pending tr))
