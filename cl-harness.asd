@@ -104,6 +104,18 @@
                             (asdf:system-depends-on c))))
                       (uiop:symbol-call :rove :run test-packages))))
 
+(asdf:defsystem "cl-harness/compat"
+  :description "Live compat suite: the compat scenarios against a real cl-mcp
+subprocess, judged by the same expectations as the golden suite. Run
+standalone with tools/compat/run-live.lisp (cl-harness CI and cl-mcp CI)."
+  :class :package-inferred-system
+  :depends-on ("rove"
+               "cl-harness"
+               "cl-harness/tests/compat/live-test")
+  :perform (test-op (o c)
+                    (declare (ignore o c))
+                    (uiop:symbol-call :rove :run :cl-harness/tests/compat/live-test)))
+
 (asdf:defsystem "cl-harness/binary"
   :description "Build target that produces a `cl-harness` executable.
 ASDF:MAKE on this system invokes program-op with the cli-main entry

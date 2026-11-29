@@ -21,7 +21,7 @@
                 #:suite-environment
                 #:scenario-file-name
                 #:prepare-sandbox
-                #:run-suite
+                #:replay-suite
                 #:normalize-raw
                 #:golden-root)
   (:import-from #:cl-harness/src/agent/mcp-client
@@ -34,6 +34,12 @@
                 #:pinned-stdio-command))
 
 (in-package #:clh-capture-golden)
+
+(setf sb-ext:*invoke-debugger-hook*
+      (lambda (condition hook)
+        (declare (ignore hook))
+        (format *error-output* "~&capture-golden: fatal: ~A~%" condition)
+        (uiop:quit 3)))
 
 (defun env (name &optional (default nil default-p))
   (or (uiop:getenvp name)
@@ -87,7 +93,7 @@
                       :request-timeout 600)))
       (unwind-protect
            (let ((responses
-                   (run-suite suite
+                   (replay-suite suite
                               (lambda (method params)
                                 (transport-send-request
                                  transport (mcp-build-request (incf id) method :params params)))

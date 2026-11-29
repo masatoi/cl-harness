@@ -18,7 +18,7 @@
            #:scenario-name
            #:scenario-file-name
            #:prepare-sandbox
-           #:run-suite
+           #:replay-suite
            #:normalize-raw
            #:golden-root
            #:read-golden))
@@ -201,7 +201,7 @@ as a directory pathname."
           (list "name" (getf scenario :tool) "arguments" (%arguments scenario root))
           :test #'equal)))))
 
-(defun run-suite (suite send-fn root &key (settle 1.1) after-initialize)
+(defun replay-suite (suite send-fn root &key (settle 1.1) after-initialize)
   "Replay SUITE through SEND-FN, a function (METHOD PARAMS) → the raw
 JSON-RPC response string, with ROOT as the sandbox. After an edit the
 replay waits SETTLE seconds so a same-second FASL cannot hide the edit (a
