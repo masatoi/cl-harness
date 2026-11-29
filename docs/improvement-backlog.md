@@ -2260,3 +2260,40 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
   action-error-hint で「必須 4 引数」と例を返す余地)、(2) 同じ誤りが複数箇所にある修正の取りこぼし
   (003: import と 2 か所の呼び出し。修正後に旧記号を clgrep-search で数えて view に出せば気づける)、
   (3) 検証サイクルの停滞。どれも fixture 003 / 001 に集中しているので、n を増やして層ごとに数えてから着手。
+
+## 2026-11-30 Phase 2 試走(cl-spec の merge 済み PR 10 件)由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase2-pilot.md`。✅ は同日に修正済み。
+
+- ✅ **F7 モデルの `false` が `null` で届く**(高、全 dial): agent core の `parse-json`(t/nil 固定)も
+  legacy の `parse-action`(yason 既定)も、JSON の `false`・`null`・`[]` をどれも NIL に読む。yason は NIL を
+  `null` で書くので、`collapsed: false` が `collapsed: null` になる。7 月の cl-mcp は null を「指定なし」と
+  読んで隠していたが、cl-mcp af1e611(2026-11、e22cf9e に含まれる)以降は真偽値の null を拒否する。
+  試走で legacy の呼び出し 200 回中 51 回(26%)、guided 635 回中 26 回。S2/S3 の fixture でも legacy が
+  20/92、16/89 回拒否されていた(fixture が小さいので 12/12 は解けていた)。environment が tools/list の
+  型で引数を書き直す(真偽値の NIL → false、他の型の NIL → 省略、型を綴った文字列 → その値)。legacy は
+  `false` を `yason:false` で保つ。互換シナリオ 35 と E16(40b0bc0)。**教訓**: 互換スイートに
+  「モデルが書く値」(false・空配列・文字列の数値)を往復させるシナリオを入れる。
+- ✅ **M1 tool 一覧に型・選択肢・単位がない**(高、guided): `fs-read-file`(文字単位)と `lisp-read-file`
+  (行単位)が同じ `offset`/`limit` キーで並び、guided は .lisp を 60〜200 文字ずつ読んだ(342 回中 233 回が
+  2000 文字未満、中央値 300 文字)。80 アクションを使い切った 5 run の主因。各キーに型・enum・整数の単位を
+  出す(5a19bea、view あたり約 130 トークン増)。P2b で計測。
+- ✅ **legacy の予算が fixture 用のまま**(bench): 20 ターン・4000 トークンで圧縮。実課題では 10/10 が
+  最初の編集の前に切れた。`--legacy-budget matched`(80 回・16000 トークン、d21baec)。
+- ✅ **パッチの `old_text` が空白でずれる**(高、全 dial): 試走で 13 回(guided 7・scripted 6)、S4 で 11 回、
+  S5 で 7 回。guided pr212 は正しいフォームに 4 回連続で外して park(継続行の字下げを 22 と 19 で書いたが
+  実際は 18)。environment が、書かれたとおりには無いが空白の連なりを無視すると一意に一致する `old_text` を
+  ファイル自身のテキストに置き換える(一致が 0 か 2 以上、またはそのまま一致するなら触らない。578b3c5)。
+  試走の 13 件を課題ファイルで再生すると 7 件が再アンカーされる(pr212 の 4 件すべて)。P2b には入っていない。
+  cl-mcp 側の選択肢にもできる。
+- **読み取りの費用**(高、Phase 3a): M1 の後も、guided はフォームを探すためにファイル全体を読む。
+  局所化部品(失敗テスト → 呼ばれる記号 → `code-find` → `form_type`/`form_name` を view にピン止め)で
+  直接フォームへ行かせる。
+- **散文の返答が 3 回続くと guided は終わる**(中): pr164 は 2 回のパッチ失敗の後に散文を 3 回返して F。
+  `obtain-action` の 3 回目の再試行で、view を短くした版(直前のエラーと次の一手の候補だけ)を出す余地。
+- **CL の知識の誤り**(中、Phase 6): scripted pr110 は `array-adjustable-p`・`vector-fill-pointer`(どちらも
+  存在しない)と 2 次元配列の `length` で失敗し、「実行時の状態の問題」と結論した。プロジェクトのパッケージに
+  intern された記号の UNDEFINED-FUNCTION には、名前の近い CL の記号(`adjustable-array-p`、`fill-pointer`)を
+  添えられる。強いモデルへの昇格(Phase 6)も候補。
+- **scripted + hint は実課題では成り立たない**(記録): 読み取りの手が無く、ヒントは 7〜209 KB の全文。
+  10 run 中 6 run が初回でパッチなしに諦めた(うち 2 run は診断が正しかった)。fixture 用の dial として残す。

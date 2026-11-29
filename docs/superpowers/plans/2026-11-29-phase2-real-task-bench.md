@@ -46,9 +46,36 @@ cl-mcp `docs/superpowers/specs/2026-10-23-autonomous-development-benchmark-desig
   参照状態の 2 回の実行は全課題で一致した。校正は 1 課題あたり中央値 103 秒(新しいサーバー 3 回、全テスト 3 回)。
 - usable 30 件: #25 #50 #51 #54 #94 #106 #110 #121 #122 #141 #153 #161 #163 #164 #165 #177 #179 #180 #181 #182
   #187 #194 #196 #201 #205 #211 #212 #213 #214 #215。
-- 試走(キュー投入済み): PR 番号に沿って等間隔に 10 件(#25 #54 #110 #153 #164 #179 #182 #201 #212 #215)を、
-  legacy(blind)・guided(blind)・scripted + scope ヒントで各 1 回。律速の分類と 1 課題あたりの時間を見て、
-  n≥2 の本計測の対象と予算を決める。
+- 試走: PR 番号に沿って等間隔に 10 件(#25 #54 #110 #153 #164 #179 #182 #201 #212 #215)を、
+  legacy(blind)・guided(blind)・scripted + scope ヒントで各 1 回。
+
+### 0.2 試走の結果(2026-11-30、`docs/benchmarks/results-2026-11-30-phase2-pilot.md`)
+
+- **完遂:** guided 2/10。2 件とも採点は緑。legacy と scripted + hint は 0/10。静かな誤完了は 0、I3 違反も 0。
+- **局所化は律速ではなかった。** legacy と guided は 20 run すべてで修正対象のファイルを読み、
+  そのうち 13 run は修正するフォームを name_pattern で読んでいた。
+- **律速の上位 2 層:**
+  - **予算:** 失敗 28 run のうち 15 run を終わらせた。
+    - legacy は 7 月の上限(20 ターン)を、最初の編集の前に使い切った(10/10)。
+    - guided は 80 アクションのほとんどを読み取りに使った(5 run)。
+  - **tool-call 構築:** 予算を食った原因でもある。
+    - 単位: view の tool 一覧では `fs-read-file`(文字単位)と `lisp-read-file`(行単位)の
+      offset/limit が同じキーで、型も単位も出ていなかった。guided の `fs-read-file` 342 回のうち
+      233 回が 2000 文字未満で、中央値は 300 文字。
+    - 型: 整数や配列を文字列で書いた(25 回)。
+    - パッチ: `old_text` の空白ずれ(13 回、うち 1 run は park)。
+- **環境: harness の不具合 F7。** モデルの `false` を `null` で送っていた
+  (cl-mcp af1e611 以降は真偽値の null を拒否)。legacy の呼び出しの 26%、guided の 4% が拒否された。
+- **その他:**
+  - 停止判断: scripted + hint は 6/10 が初回で、パッチなしに諦めた。
+  - CL の知識: 存在しない関数名を使った(1 run)。
+  - 返答形式: 散文の返答が続いた(2 run)。
+- **対策(2026-11-30):**
+  - F7 を修正(40b0bc0)。
+  - tool 一覧に型・選択肢・単位を出す(M1、5a19bea)。
+  - legacy の予算を next に揃える `--legacy-budget matched`(d21baec)。
+- **P2b(実行中):** 同じ 10 件・同じ cl-mcp と cl-spec の pin で、guided と legacy(matched)を
+  harness d21baec で再計測する。
 
 ## 1. 課題生成器 `tools/tasks/mine_pr.py`(実装済み 2026-11-29)
 

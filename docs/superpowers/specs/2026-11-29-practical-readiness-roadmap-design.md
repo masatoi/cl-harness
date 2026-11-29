@@ -40,6 +40,7 @@
 | D5 | `passed`/`failed` の単位 | 全体実行はテスト数、スコープ実行はアサーション数(不一致) | 常にテスト数 | authoring の :coverage green-gate(`passed ≥ 著作数`)はテスト数でも成立。影響なし。 |
 | D6 | 同一秒 FASL | ハーネス側 `:clear-fasls` で回避 | cl-mcp が `same_second_fasls_deleted` で自前対処 | 改善。`:clear-fasls` は残してよい。 |
 | D7 | 固定(pin)の方法 | — | server に central-registry を足しても **pool の worker は local-projects の cl-mcp を読む**。`CL_SOURCE_REGISTRY` を環境変数で継承させると両方固定できる。 | ベンチ・CI で cl-mcp のバージョンを固定する手段が確定。 |
+| D8 | 真偽値の引数に `null`(2026-11-30 に Phase 2 試走で発見) | null を「指定なし」と読む | 線上の literal を見て拒否(`collapsed must be boolean`、af1e611) | harness は JSON の `false`・`null`・`[]` を NIL に読み、NIL を `null` で書く。モデルの `false` がすべて拒否された(試走で legacy の 26%、S2/S3 の legacy でも 20/92・16/89 回)。F7 で修正(40b0bc0、互換 E16)。 |
 
 ## 2. フェーズと順序
 

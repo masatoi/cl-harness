@@ -100,6 +100,16 @@ runs its own clean verify.
   destroyed the defun. Both cl-mcp versions accept such a replace, so this is not
   drift. The environment now refuses it and records the refusal as a failed patch
   (in S4).
+- **false sent as null (F7, found 2026-11-30 in the Phase 2 pilot):**
+  - **The bug:** both of the harness's JSON decoders read a model's `false` as
+    NIL, and yason writes NIL back as `null`.
+  - **The drift:** cl-mcp af1e611 (in e22cf9e) refuses a `null` for a boolean,
+    where July's cl-mcp read it as absent.
+  - **Effect here:**
+    - legacy: 0 calls were refused this way in S1, but 20 of 92 in S2 and 16
+      of 89 in S3. legacy still solved 12/12; the fixtures are small;
+    - guided: 5 of 596 calls in S3, 15 of 632 in S4.
+  - **Fix:** 40b0bc0, `docs/benchmarks/results-2026-11-30-phase2-pilot.md`.
 
 ## Why blind guided stops
 
