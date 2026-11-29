@@ -319,6 +319,23 @@
       (ok (search "(defun add (a b) (- a b))" view))
       (ok (search "(deftest add-works)" view)))))
 
+(deftest a-fixture-sized-read-reaches-the-view-whole
+  ;; S3 guided 008-macro-expansion: the 1.2 KB file's excerpt stopped at 480
+  ;; chars, right before the buggy expansion, so the agent re-read the file
+  ;; five times and was parked. The whole file must reach the view.
+  (let ((*seq* 0)
+        (world-model (make-standard-world-model))
+        (source (format nil "(defpackage #:demo (:use #:cl))~%(in-package #:demo)~%~
+(defmacro with-counter ((name init) &body body)~%  ~S~%  `(let ((,name ,init)) ,@body ,init))~%"
+                        (make-string 900 :initial-element #\d))))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "fs-read-file"
+                       :arguments (%hash "path" "src/main.lisp")
+                       :result (%hash "content" (list (%hash "type" "text" "text" source))))
+    (let ((view (compile-context world-model)))
+      (ok (search "`(let ((,name ,init)) ,@body ,init))" view))
+      (ng (search "truncated" view)))))
+
 (deftest discarded-run-tests-render-an-invocation-note
   ;; A mis-invoked run-tests (0 tests ran / test not found) is not a
   ;; verification result — but the model must SEE that its call was

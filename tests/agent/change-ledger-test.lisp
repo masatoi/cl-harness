@@ -106,18 +106,30 @@
   (- a b))")))))
     (let ((fact (first (source-facts ledger))))
       (ok (search "(- a b)" (source-fact-content fact)))))
-  ;; Long results are truncated at the capture boundary.
+  ;; A fixture-sized file is kept whole: at 480 chars the excerpt stopped
+  ;; before the buggy form and the agent re-read the same file until the
+  ;; governor parked it (S3 guided, 2026-11-29).
   (let ((ledger (make-instance 'change-ledger))
-        (long-text (make-string 2000 :initial-element #\x)))
+        (text (make-string 2000 :initial-element #\x)))
     (apply-interaction
-     ledger (%interaction "lisp-read-file"
+     ledger (%interaction "fs-read-file"
+                          :arguments (%hash "path" "src/main.lisp")
+                          :result (%hash "content" (list (%hash "type" "text" "text" text)))))
+    (ok (equal text (source-fact-content (first (source-facts ledger))))))
+  ;; A long read keeps its head and says how to read the rest.
+  (let ((ledger (make-instance 'change-ledger))
+        (long-text (make-string 20000 :initial-element #\x)))
+    (apply-interaction
+     ledger (%interaction "fs-read-file"
                           :arguments (%hash "path" "src/big.lisp")
                           :result (%hash "content"
                                          (list (%hash "type" "text"
                                                       "text" long-text)))))
     (let ((content (source-fact-content (first (source-facts ledger)))))
-      (ok (< (length content) 600))
-      (ok (search "truncated" content)))))
+      (ok (< (length content) 8400))
+      (ok (search "truncated: 8000 of 20000 chars" content))
+      (ok (search "lisp-read-file name_pattern" content))
+      (ok (search "fs-read-file offset 8000" content)))))
 
 (deftest read-tools-create-source-facts
   (let ((ledger (make-instance 'change-ledger)))
