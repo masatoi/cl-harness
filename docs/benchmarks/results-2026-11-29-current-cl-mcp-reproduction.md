@@ -118,6 +118,26 @@ Rebuilding the S3 008-r1 view from its event log at the start of the loop
 replay with a49dd79 shows the whole macro. The view was 390 tokens of an
 8000-token budget, so the budget was never the constraint.
 
+## S6: template with working restores
+
+The template restored a wrong edit by writing the file's pre-edit snapshot back
+with `fs-write-file`. cl-mcp refuses that for an existing `.lisp` file, so all
+28 restores in S3 failed silently. 2231a36 undoes an edit with its structural
+inverse instead. S6 = 2231a36, template, blind, fixtures 000–017, with the same
+runner as S3:
+
+| | r1 | r2 | mean, 18 fixtures | July 12 |
+|---|---|---|---|---|
+| S3 | 12 | 10 | 11.0 | 7.5 |
+| **S6** | 12 | 13 | **12.5** | 7.5 |
+
+Per fixture: 4 improved, 1 worsened, 13 unchanged (p = 0.375). The gains are on
+014–017 (missing import/export in src, new function, new method), where a
+retry has to start again from the original text. Every one of the 27 restores
+in S6 succeeded, against 0 of 28 in S3. On the July 12 the template stays at
+7.5. It still misses the same five fixtures there (004, 008, 009, 011, 013),
+which is the template vocabulary's locate layer, not the restore.
+
 ## Reproduce
 
 ```bash

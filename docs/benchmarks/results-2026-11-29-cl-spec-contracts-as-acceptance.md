@@ -123,11 +123,25 @@ an edit with its structural inverse instead (`undo-edit-arguments`). Against a
 real cl-mcp, the file ends byte-identical after three undone attempts. P15c
 re-measures template with it.
 
-## P15b and P15c
+## P15c: template with working restores (2231a36)
 
-Queued: guided contracts again on bca43bc (P15b: H-load, whole-file source facts,
-the contract re-check note), and template tests vs contracts with working restores
-(P15c, 2231a36). They are appended here when they finish.
+| acceptance | correct | silent wrong | F-B correct | LLM calls | restores that worked |
+|---|---|---|---|---|---|
+| tests (P15t → P15c) | 9 → 9 | **0 → 3** | 4/6 → 3/6 | 2.8 | 0/10 → 9/9 |
+| contracts (P15t → P15c) | 11 → 11 | 0 → 0 | 6/6 → 6/6 | 1.2 | 0/3 → 3/3 |
+
+Under tests acceptance, the working restore turns two of the old failures into
+silent wrong completions (022 ×2, plus 023 r2). Before, a parked wrong edit
+left `src/` broken, so the run failed. Now the restore puts back the
+original code, which carries the contract bug but passes the tests, and the
+tests-only gate accepts it. Under contracts acceptance nothing changed: 11/12
+correct and every F-B task solved. A sound restore exposes the tests-only gate
+further; it does not weaken the contracts.
+
+## P15b
+
+Queued: guided contracts again on bca43bc (H-load, whole-file source facts, the
+contract re-check note). Appended here when it finishes.
 
 ## Reproduce
 
