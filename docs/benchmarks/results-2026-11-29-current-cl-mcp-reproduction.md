@@ -12,9 +12,10 @@ template 7.5/12 on the July 12 (July 5.0). The response-format drift (D1–D3) n
 schema drift did show up: in 39% of its calls, guided filled in the `agent_id`
 argument that cl-mcp 3.3 added to every tool. That was fixed (F6), and now 0
 calls fill it in. No DONE was ever reached without a green clean-image gate (I3: 0 violations in 156
-next runs). Blind guided still stops mainly when it repeats the same action. The two
-causes found here (re-reading a file whose view excerpt stops at 480 chars,
-and reloading after a patch) are fixed and measured in S4/S5 below.
+next runs). Blind guided stopped mainly when it repeated the same action. Two causes were
+found and fixed. One was reloading after a patch: fixing it raised blind guided
+from 7.75 to **11.00/12** (S4, n=4, paired sign test p = 0.016). The other was
+re-reading a file whose view excerpt stops at 480 chars; S5 measures that fix.
 
 ## Setup
 
@@ -37,7 +38,7 @@ and reloading after a patch) are fixed and measured in S4/S5 below.
 | S1 | e4ab6ff | db9f5fa (cl-mcp at the July runs) | 358141c | baseline on the old server |
 | S2 | e4ab6ff | e22cf9e (3.3) | 358141c | the server only |
 | S3 | d17967b | e22cf9e | 358141c | the compat fixes F1–F6 |
-| S4 | d17697c | e22cf9e | 358141c | S3 + N-1, refusals counted, H-load (queued) |
+| S4 | d17697c | e22cf9e | 358141c | S3 + N-1, refusals counted, H-load |
 | S5 | a49dd79 | e22cf9e | 358141c | S4 + whole-file source facts (queued) |
 
 ## Results
@@ -122,6 +123,44 @@ python3 tools/bench/aggregate.py ~/.local/share/cl-harness/bench/p1-s3-guided \
   --compare ~/.local/share/cl-harness/bench/p1-s2-guided
 ```
 
-## S4 / S5
+## S4: the reload loop and the body-only replace
 
-Queued after Phase 1.5; appended here when they finish.
+S4 = d17697c = S3 + N-1 + H-load:
+
+- **N-1** (eba5eb1, a8aaf43): a body-only `lisp-edit-form` replace is refused and
+  recorded as a failed patch.
+- **H-load** (d17697c): the load line names its seq, says "after the latest
+  patch", and gives the next step (run-tests).
+
+Guided, blind, n=4, with the same runner (`b775e6fc01`) and pins as S3:
+
+| | r1 | r2 | r3 | r4 | mean (sd) |
+|---|---|---|---|---|---|
+| S3 | 7 | 9 | 8 | 7 | 7.75 (0.96) |
+| **S4** | 11 | 12 | 11 | 10 | **11.00 (0.82)** |
+
+Per fixture, S4 vs S3: 7 improved, 0 worsened, 5 unchanged (sign test p = 0.016).
+The improved fixtures were 002, 003, 004, 005, 007, 008 and 011 (for example, 011
+went from 1/4 to 4/4). Cost was the same: 35 s and 11.1 LLM calls per run. I3
+had 0 violations in 48 runs. N-1 refused one write.
+
+Blind guided is now at the level of the dials that are told where the bug is
+(scripted+hint 10.5) and of legacy (12).
+
+| non-DONE reason | S3 | S4 |
+|---|---|---|
+| identical actions: `load-system` | 6 | 0 |
+| identical actions: `fs-read-file` | 7 | 4 |
+| identical actions: `lisp-read-file` | 1 | 0 |
+| consecutive failed patches | 2 | 0 |
+| stalled verify cycles | 1 | 0 |
+
+The four parks left are all re-read loops on 008 (r4) and 009 (r1, r3, r4). In
+both fixtures the file is about 550 bytes and the buggy form starts after char
+480. In 009 the agent wrote that "the truncated view showed the bug" but it
+needed the exact text for `old_text`. This is the excerpt bound that S5 removes.
+
+## S5
+
+Queued after Phase 1.5's template runs: S4 + whole-file source facts (a49dd79), the same
+runner, n=4. Appended here when it finishes.
