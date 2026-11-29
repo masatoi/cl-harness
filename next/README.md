@@ -189,22 +189,22 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 (defparameter *test-system* "clh-demo/tests")
 
 ;;; --- 1. LLM プロバイダ -----------------------------------------------------
-;;; enable_thinking:false は Qwen3 の thinking を止め、completion 予算を隠れた
-;;; 推論で食い潰させないための指定（実機実験 III/IV の知見）。
-(defun thinking-off-extra-body ()
-  (let ((ctk (make-hash-table :test 'equal))
-        (top (make-hash-table :test 'equal)))
-    (setf (gethash "enable_thinking" ctk) 'yason:false)
-    (setf (gethash "chat_template_kwargs" top) ctk)
-    top))
+;;; make-profiled-provider はモデル ID からプロファイル（*model-profiles*）を選ぶ。
+;;; Qwen3 系なら enable_thinking:false（隠れた推論に completion 予算を食い潰させない。
+;;; 実機実験 III/IV）と、返答をアクションとして読む呼び出しでの
+;;; response_format json_object（「次は〜を読む」と散文で予告して止まるのを防ぐ。
+;;; 2026-11-30 Phase 2）を付ける。返答が Lisp コードの呼び出し（template の
+;;; snippet、authoring の author-fn）には JSON モードを付けない :purpose :code の
+;;; provider を別に作る。
+(defun provider (purpose)
+  (make-profiled-provider
+   :base-url (env-or-die "CL_HARNESS_LLM_BASE_URL")
+   :api-key  (env-or-die "CL_HARNESS_LLM_API_KEY")
+   :model    (env-or-die "CL_HARNESS_LLM_MODEL")
+   :purpose  purpose))
 
-(defparameter *provider*
-  (make-openai-provider
-   :base-url   (env-or-die "CL_HARNESS_LLM_BASE_URL")
-   :api-key    (env-or-die "CL_HARNESS_LLM_API_KEY")
-   :model      (env-or-die "CL_HARNESS_LLM_MODEL")
-   :max-tokens 8192
-   :extra-body (thinking-off-extra-body)))
+(defparameter *provider* (provider :action))       ; scripted / guided / review
+(defparameter *code-provider* (provider :code))    ; template snippet / author-fn
 
 ;;; --- 2. system prompt ------------------------------------------------------
 ;;; 注: 現行版では診断ビューに **パッチツールの引数スキーマが自動注入** され
@@ -297,6 +297,7 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 | 部品 | 関数 / クラス | 役割 |
 |------|---------------|------|
 | LLM プロバイダ | `make-openai-provider` | `base-url` / `api-key` / `model` は必須。`max-tokens`（既定 8192）、`extra-body`、`reasoning-effort` は任意。 |
+| モデル別の既定値 | `make-profiled-provider` | `make-openai-provider` と同じ必須キーに `:purpose`（`:action` / `:code`）。`find-model-profile` が選んだプロファイル（`*model-profiles*`）の thinking・JSON モード・max-tokens を付ける。 |
 | diagnose-fn | `make-judge-fn` | `provider` と `:system-prompt` から「文字列→文字列」関数を作る。scripted の `:diagnose-fn` 契約に一致。 |
 | environment | `make-cl-mcp-environment` | `:command` 省略で既定 stdio cl-mcp を spawn。`:condition` で許可ツール集合を選ぶ（`:file-only` / `:generic-mcp` / `:runtime-native`）。`:event-log` で記録。 |
 | policy | `scripted-fix-policy` | 必須 `:system` `:test-system` `:diagnose-fn`。`:clear-fasls t` は両検証オラクルに伝播。 |
@@ -415,7 +416,7 @@ grep clean-verification /tmp/clh-next-*.jsonl
    :source-file "src/main.lisp" :test-file "tests/main-test.lisp"
    :test-package "clh-demo/tests/main-test"
    :author-fn (make-judge-fn
-               *provider*
+               *code-provider*
                :system-prompt cl-harness-next/src/authoring-policy:+test-author-system-prompt+)
    :reviewer (make-instance 'cl-harness-next/src/review-oracle:review-oracle
               :judge-fn (make-judge-fn *provider*)
@@ -424,7 +425,7 @@ grep clean-verification /tmp/clh-next-*.jsonl
    :fix-policy (make-instance 'cl-harness-next/src/template-policy:template-fix-policy
                 :system "clh-demo" :test-system "clh-demo/tests"
                 :snippet-fn (make-judge-fn
-                             *provider*
+                             *code-provider*
                              :system-prompt cl-harness-next/src/template-policy:+template-snippet-system-prompt+)
                 :source-files (list "src/main.lisp") :clear-fasls t :k 3)
    :clear-fasls t :k 3))
@@ -474,7 +475,7 @@ scripted でも「修正フォームを正しく組み立てる」エージェ�
 ;; LLM は「メソッド本体だけ」を返す body オラクル。専用 system prompt を使う。
 (defparameter *snippet-fn*
   (make-judge-fn
-   *provider*
+   *code-provider*
    :system-prompt cl-harness-next/src/template-policy:+template-snippet-system-prompt+))
 
 (defun policy-factory (mission)
@@ -643,7 +644,12 @@ cl-spec 1.0 系と `cl-spec/check-it` が ASDF から見えること。cl-mcp �
   **必ず standalone プロセス**（`ros run --load`）から走らせてください。
 - **thinking 暴走 / `content` 空**: 推論モデル（Qwen3 系・gpt-oss・o1）は thinking で
   completion 予算を使い切り `content=""`（`:empty-content`）を返すことがあります。
-  §5 の `enable_thinking:false`、`:max-tokens` を上げる、診断ビューを薄くしすぎない、で緩和します。
+  §5 の `make-profiled-provider`（Qwen3 プロファイルの `enable_thinking:false`）、`:max-tokens` を
+  上げる、診断ビューを薄くしすぎない、で緩和します。
+- **散文で答えて止まる**: アクションを読む呼び出しで「次は〜を読む」とだけ返し、JSON を出さない
+  ことがあります（3 回続くと guided は終了）。`make-profiled-provider` の `:purpose :action` が
+  `response_format: json_object` を付けて防ぎます（サーバーが対応していること。vLLM・llama.cpp・
+  OpenAI は対応）。
 - **`file_path` が解決しない / パッチが当たらない**: `MCP_PROJECT_ROOT` を対象プロジェクトの
   絶対パスに設定し、パッチの `file_path` も絶対パスにします（§4・§5）。
 

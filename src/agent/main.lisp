@@ -181,6 +181,13 @@
                 #:action-parse-error-message)
   (:import-from #:cl-harness/src/agent/judge
                 #:make-judge-fn)
+  (:import-from #:cl-harness/src/agent/model-profile
+                #:model-profile
+                #:make-model-profile
+                #:*model-profiles*
+                #:find-model-profile
+                #:profile-extra-body
+                #:make-profiled-provider)
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
@@ -373,6 +380,12 @@
    #:make-kernel
    #:make-mcp-client
    #:make-openai-provider
+   #:make-profiled-provider
+   #:make-model-profile
+   #:model-profile
+   #:*model-profiles*
+   #:find-model-profile
+   #:profile-extra-body
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-verdict

@@ -126,6 +126,8 @@
                 #:make-kernel
                 #:make-mcp-client
                 #:make-openai-provider
+                #:make-profiled-provider
+                #:find-model-profile
                 #:make-standard-world-model
                 #:make-stdio-mcp-client
                 #:make-verdict
@@ -404,6 +406,8 @@
    #:make-kernel
    #:make-mcp-client
    #:make-openai-provider
+   #:make-profiled-provider
+   #:find-model-profile
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-subgoal

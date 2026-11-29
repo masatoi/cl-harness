@@ -81,6 +81,7 @@
                "cl-harness/tests/agent/mission-test"
                "cl-harness/tests/agent/mission-runner-test"
                "cl-harness/tests/agent/model-test"
+               "cl-harness/tests/agent/model-profile-test"
                "cl-harness/tests/agent/oracle-test"
                "cl-harness/tests/agent/projection-test"
                "cl-harness/tests/agent/review-oracle-test"
