@@ -90,11 +90,44 @@ which an oracle cannot fix:
 - 022 r2: the model read `(floor 1 2)` as 1/2.
 - 021 r2: the diagnosis was correct, but the model stopped without a patch.
 
-## Template (P15t) and the not-finished fixes (P15b)
+## Template (P15t, harness 48eb8cf)
 
-Queued: template under tests vs contracts on 018–023, with its contract targets
-(48eb8cf), and guided contracts again on bca43bc (P15b). They are appended here
-when they finish.
+With contracts acceptance, a template run that finds no stub takes its
+targets from the failing function contracts. Each target is judged by its
+own contract (54b5091). Runs out of 12:
+
+| acceptance | correct | silent wrong | unsolved | F-A correct | F-B correct | s/run | LLM calls |
+|---|---|---|---|---|---|---|---|
+| tests | 9 | 0 | 3 | 5/6 | 4/6 | 12 | 2.8 |
+| contracts | **11** | 0 | 1 | 5/6 | **6/6** | 12 | **1.2** |
+
+- With contract targets, template is the most accurate and the cheapest
+  configuration on these fixtures: 11/12 correct, every F-B task solved, with
+  one snippet call per run. That compares with guided under contracts (7/12 at
+  12 calls) and scripted+hint (8/12).
+- The contract names the function to fix, so the dispatcher's LLM round is
+  skipped.
+- Paired with tests acceptance: 3 better, 1 worse (p = 0.625).
+- Under tests acceptance template had no silent wrong completion either. On F-B
+  its dispatcher picks the function from the issue text, and the body it
+  writes from the issue happened to be right in 4 of 6 runs.
+
+These runs had a bug found here: **the template's restore never worked**. It
+wrote the pre-edit snapshot back with `fs-write-file`, and cl-mcp refuses to
+overwrite an existing `.lisp` file (it has done so since 2026-02, so in July as
+well). The template does not inspect the result, so all 13 restores in P15t (and
+all 28 in Phase 1 S3) failed silently. Retries were anchored on edited text, and
+a park left the wrong edit on disk. In tests 022 r1 the parked edit
+`(rational a b)` did not compile, so the final gate's load failed. 2231a36 undoes
+an edit with its structural inverse instead (`undo-edit-arguments`). Against a
+real cl-mcp, the file ends byte-identical after three undone attempts. P15c
+re-measures template with it.
+
+## P15b and P15c
+
+Queued: guided contracts again on bca43bc (P15b: H-load, whole-file source facts,
+the contract re-check note), and template tests vs contracts with working restores
+(P15c, 2231a36). They are appended here when they finish.
 
 ## Reproduce
 

@@ -2249,3 +2249,9 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 - **実リポジトリでの全文ヒントと dispatcher**(高、Phase 2/3): cl-spec の PR が触るファイルは中央値 96KB。
   scripted+hint の全文ヒントと template の dispatcher(全ソース引用)は成り立たない。局所化部品
   (Phase 3a)が前提。
+- ✅ **template の restore が一度も効いていなかった**(高): 誤った編集を戻すのに snapshot を fs-write-file で
+  書き戻していたが、cl-mcp は既存の .lisp の上書きを拒否する(2026-02 から、7 月の server でも)。結果を見ない
+  設計だったので全件が黙って失敗(S3 で 28/28、P15t で 13/13)。再試行は編集後のテキストに当たり、PARK は
+  壊れた編集を残した(作業ツリーを傷める)。テスト用 transport が上書きを受理していたので気づけなかった。
+  編集の構造的な逆操作で戻す(`undo-edit-arguments`、2231a36)。transport も実 server どおり拒否するように。
+  **教訓**: mock の寛容さが実 server の拒否を隠す。互換ゴールデンに「harness 自身が出す操作」も入れる。
