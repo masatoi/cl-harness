@@ -138,10 +138,27 @@ tests-only gate accepts it. Under contracts acceptance nothing changed: 11/12
 correct and every F-B task solved. A sound restore exposes the tests-only gate
 further; it does not weaken the contracts.
 
-## P15b
+## P15b: guided after the not-finished fixes (bca43bc)
 
-Queued: guided contracts again on bca43bc (H-load, whole-file source facts, the
-contract re-check note). Appended here when it finishes.
+Guided, contracts acceptance, n=2, same runner as P15. Harness bca43bc adds
+H-load, whole-file source facts and the contract line's re-check note:
+
+| | correct | silent wrong | fixed, not finished | unsolved | F-B correct | s/run | LLM calls |
+|---|---|---|---|---|---|---|---|
+| P15 (de07114) | 7/12 | 0 | 3 | 2 | 3/6 | 48 | 12.0 |
+| **P15b (bca43bc)** | **11/12** | 0 | **0** | 1 | **6/6** | 61 | 14.9 |
+
+- **Paired by run:** 4 better, 0 worse (sign test p = 0.125). By fixture: 3
+  better, 0 worse.
+- **The "fixed but not finished" layer is gone.** With contracts acceptance,
+  guided now matches template (11/12, F-B 6/6), at about 12× template's LLM
+  calls.
+- **The one run left (020 r1):** a patch broke a `LOOP`. The view's load line
+  said only "COMPILE-FILE-ERROR while compiling …". The cause ("A compound
+  form was expected, but :RETURN found. current LOOP context: :FINALLY :RETURN
+  RESULT") sat in the result's `compiler_output`. The agent re-read the file
+  and reloaded about sixty times without editing again, until it was parked.
+  fa42c54 puts the compiler's caught block into the load line.
 
 ## Reproduce
 
