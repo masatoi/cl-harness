@@ -31,6 +31,15 @@
 
 (in-package #:clh-bench-run)
 
+;; A standalone run must never wait in the debugger: an error outside the
+;; mission's own handler would otherwise hang until the sweep's wall-clock
+;; limit (sweep.sh then records the run as a runner crash).
+(setf sb-ext:*invoke-debugger-hook*
+      (lambda (condition hook)
+        (declare (ignore hook))
+        (format *error-output* "~&run-fixture: fatal: ~A~%" condition)
+        (uiop:quit 2)))
+
 (defun env (name &optional (default nil default-p))
   "The non-empty value of environment variable NAME, DEFAULT, or a usage exit."
   (or (uiop:getenvp name)
@@ -204,15 +213,15 @@ hint for scripted, whose loop has no read step)."
 
 (defun run-next ()
   "Run the mission under a next dial. Returns (values status reason)."
-  (let* ((provider (next-provider (if (string= *dial* "template") 2048 8192)))
-         (mission (make-instance 'cl-harness-next:mission
+  (let ((provider (next-provider (if (string= *dial* "template") 2048 8192)))
+        (mission (make-instance 'cl-harness-next:mission
                                  :id (format nil "~A-~A-r~A" (task "id") *dial*
                                              (env "CLH_BENCH_REPETITION" "1"))
                                  :goal (task "issue")
                                  :acceptance-criteria
                                  (list (format nil "~A is green" (task "test-system")))
                                  :log-path (merge-pathnames "events.jsonl" *run-dir*)))
-         (queue (make-instance 'cl-harness-next:mission-queue)))
+        (queue (make-instance 'cl-harness-next:mission-queue)))
     (cl-harness-next:enqueue-mission queue mission)
     (cl-harness-next:run-mission
      mission queue
@@ -232,19 +241,19 @@ hint for scripted, whose loop has no read step)."
 (defun run-legacy ()
   "Run the legacy fix loop (generic-mcp, the May/July protocol). Returns
 (values status reason)."
-  (let* ((provider (cl-harness:make-openai-provider
+  (let ((provider (cl-harness:make-openai-provider
                     :base-url (env "CL_HARNESS_LLM_BASE_URL")
                     :api-key (env "CL_HARNESS_LLM_API_KEY")
                     :model (env "CL_HARNESS_LLM_MODEL")
                     :temperature 0.0 :max-tokens 4096 :extra-body (thinking-off)))
-         (client (cl-harness/src/mcp-resolve:resolve-and-build-mcp-client
+        (client (cl-harness/src/mcp-resolve:resolve-and-build-mcp-client
                   :mcp-command (mcp-command) :client-name "cl-harness-bench"
                   :client-version "0.4.0"))
-         (config (cl-harness:make-run-config
+        (config (cl-harness:make-run-config
                   :project-root *sandbox* :system (task "system")
                   :test-system (task "test-system") :issue (task "issue")
                   :condition :generic-mcp))
-         (logger (cl-harness:open-run-logger (merge-pathnames "transcript.jsonl" *run-dir*))))
+        (logger (cl-harness:open-run-logger (merge-pathnames "transcript.jsonl" *run-dir*))))
     (unwind-protect
          (let ((state (cl-harness:run-agent config provider client
                                             (cl-harness:make-tool-policy :generic-mcp)
@@ -266,7 +275,8 @@ hint for scripted, whose loop has no read step)."
       (with-open-file (in path)
         (loop for line = (read-line in nil nil)
               while line
-              do (let* ((event (ignore-errors (cl-harness/src/agent/json:parse-json line)))
+              do (let* ((event (handler-case (cl-harness/src/agent/json:parse-json line)
+                                (error () nil)))
                         (type (and (hash-table-p event) (gethash "type" event)))
                         (payload (and (hash-table-p event) (gethash "payload" event))))
                    (cond
@@ -322,8 +332,8 @@ hint for scripted, whose loop has no read step)."
     (let ((elapsed (float (/ (- (get-internal-real-time) t0)
                              internal-time-units-per-second))))
       (multiple-value-bind (actions clean-green clean-reason) (scan-events)
-        (let* ((done (member status '(:done :passed)))
-               (legacy (string= *dial* "legacy")))
+        (let ((done (member status '(:done :passed)))
+              (legacy (string= *dial* "legacy")))
           (write-metadata
            (list "fixture" (task "id") "dial" *dial* "hint" (if *hint-p* t 'yason:false)
                  "repetition" (parse-integer (env "CLH_BENCH_REPETITION" "1"))
