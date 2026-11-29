@@ -76,7 +76,10 @@ contract fixture tests/compat/fixtures/clamp.")
     (:name "read-collapsed" :tool "lisp-read-file" :args (("path" . (:path "src/add.lisp"))))
     (:name "clgrep" :tool "clgrep-search" :args (("pattern" . "defun add")))
     (:name "list-dir" :tool "fs-list-directory" :args (("path" . :root)))
-    (:name "project-info" :tool "fs-get-project-info" :args ()))
+    (:name "project-info" :tool "fs-get-project-info" :args ())
+    ;; the base server runs without MCP_ENABLE_TOOL_GROUPS: the refusal a
+    ;; spec oracle must turn into an actionable reason
+    (:name "spec-tools-disabled" :tool "spec-list" :args ()))
   "Agent-loop shapes on the smoke fixture, in state order: red → broken
 edits (undefined variable, reader error) → fix → clean image → error shapes.")
 

@@ -1,1 +1,1 @@
-{"jsonrpc":"2.0","id":5,"result":{"system":"smoke","status":"loaded","duration_ms":51,"forced":true,"clear_fasls":null,"warnings":0,"content":[{"type":"text","text":"System smoke loaded successfully in 51ms"}]}}
+{"jsonrpc":"2.0","id":5,"result":{"system":"smoke","status":"loaded","duration_ms":50,"forced":true,"clear_fasls":null,"warnings":0,"content":[{"type":"text","text":"System smoke loaded successfully in 50ms"}]}}
