@@ -74,19 +74,64 @@ agent re-read the same file until the governor parked it (S3 guided,
 head and says how to read the rest; the view's token budget still bounds
 what is rendered (newest facts first).")
 
+(defun %outline-summary (line)
+  "LINE cut to its line number, operator and name when it is the one-line summary
+of a collapsed top-level form in a lisp-read-file outline (\"  98: (defparameter
+*base-size* 10 ... ;; doc\" becomes \"  98: (defparameter *base-size* ...)\");
+any other LINE (a line of an expanded form) as it is."
+  (let ((colon (search ": (" line))
+        (marker (or (search " ...)" line) (search " ... ;;" line))))
+    (if (and colon marker (< colon marker)
+             (find-if #'digit-char-p line :end colon)
+             (every (lambda (char) (or (digit-char-p char) (char= char #\Space)))
+                    (subseq line 0 colon)))
+        (let* ((start (+ colon 3))
+               (operator-end (position #\Space line :start start))
+               (name-start (and operator-end
+                                (position #\Space line :start operator-end :test-not #'char=)))
+               (name-end (and name-start
+                              (if (char= #\( (char line name-start))
+                                  ;; (defun (setf name) ...)
+                                  (let ((close (position #\) line :start name-start)))
+                                    (and close (1+ close)))
+                                  (position-if (lambda (char) (member char '(#\Space #\( #\))))
+                                               line :start name-start)))))
+          (if (and name-end (<= name-end marker))
+              (format nil "~A: (~A ~A ...)" (subseq line 0 colon)
+                      (subseq line start operator-end) (subseq line name-start name-end))
+              line))
+        line)))
+
+(defun %shorten-outline (text)
+  "TEXT, a lisp-read-file result, with each collapsed form's summary line cut to
+its line number, operator and name (%OUTLINE-SUMMARY); expanded forms stay
+whole."
+  (format nil "~{~A~^~%~}"
+          (mapcar #'%outline-summary (uiop:split-string text :separator '(#\Newline)))))
+
 (defun %result-excerpt (interaction)
   "Excerpt of INTERACTION's result content text, or NIL: the whole text up
 to +SOURCE-FACT-CONTENT-LIMIT+ chars, else its head and a marker naming the
 size and how to read the rest. (RESULT-TEXT's own default 200-char limit once
-capped every fact silently — blind-guided re-read loop, 2026-07-12.)"
+capped every fact silently — blind-guided re-read loop, 2026-07-12.)
+
+A lisp-read-file result over the limit first has its outline shortened
+(%SHORTEN-OUTLINE): with a name_pattern it is the file's whole collapsed outline
+with the matching forms expanded in place, and on a large file the outline alone
+passed the limit, so the asked-for form was cut (P2c, 2026-11-30: the runs that
+never edited read such files again and again)."
   (let ((text (result-text interaction :limit array-dimension-limit)))
     (when (and (stringp text) (plusp (length text)))
-      (if (<= (length text) +source-fact-content-limit+)
-          text
-          (format nil "~A …[truncated: ~D of ~D chars shown; read one form with ~
+      (let ((text (if (and (> (length text) +source-fact-content-limit+)
+                           (equal "lisp-read-file" (interaction-tool interaction)))
+                      (%shorten-outline text)
+                      text)))
+        (if (<= (length text) +source-fact-content-limit+)
+            text
+            (format nil "~A …[truncated: ~D of ~D chars shown; read one form with ~
 lisp-read-file name_pattern, or the rest with fs-read-file offset ~D]"
-                  (subseq text 0 +source-fact-content-limit+)
-                  +source-fact-content-limit+ (length text) +source-fact-content-limit+)))))
+                    (subseq text 0 +source-fact-content-limit+)
+                    +source-fact-content-limit+ (length text) +source-fact-content-limit+))))))
 
 (defmethod apply-interaction ((ledger change-ledger) interaction)
   (let ((tool (interaction-tool interaction)))
