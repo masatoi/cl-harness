@@ -91,6 +91,31 @@ reference before a fixture is trusted.
 `CLH_BENCH_DRY_RUN=1` replaces the model (claim a fix, then give up) to
 exercise the plumbing without touching the endpoint.
 
+## Mined PR tasks (Phase 2)
+
+`tools/tasks/mine_pr.py` turns one merged PR into a revert-the-fix task: the
+fixture is the merge commit with every non-test file the PR changed put back
+to the first parent (added files removed), the acceptance tests are the
+deftests the PR added or changed, `reference/` holds the PR's versions of the
+reverted files, and `task.json` records the PR, merge, parent, scope and the
+linked issue's text. Tasks live outside the repository
+(`~/.local/share/cl-harness/tasks/<repo>-pr<N>/`); they are regenerated from git.
+
+```bash
+python3 tools/tasks/mine_pr.py --repo ~/.roswell/local-projects/cl-spec --gh masatoi/cl-spec \
+  --pr 214 --system cl-spec --test-system cl-spec/tests --out ~/.local/share/cl-harness/tasks
+CLH_CALIBRATE_FIXTURES="$HOME/.local/share/cl-harness/tasks/cl-spec-pr214" \
+CLH_CALIBRATE_OUT=calibration.jsonl CLH_CL_MCP_DIR=... CLH_CL_SPEC_DIR=... \
+  nice -n 19 ros run --load tools/bench/calibrate.lisp
+```
+
+`calibrate.lisp` runs the acceptance tests (scoped) and the whole suite on the
+start and twice on the reference, and classifies the task (`usable`,
+`reference-red`, `nondeterministic`, `start-green`, `load-red`, `collateral`;
+see the file header). Only `usable` tasks count. Calibration is CPU-only; run
+it under `nice` while a sweep is measuring time. `run-fixture.lisp` does not
+run mined tasks yet (Phase 2, after the task-source decision U2).
+
 ## Outcome codes
 
 `D` done (next: clean gate green) / passed (legacy) · `P` parked or limit ·
