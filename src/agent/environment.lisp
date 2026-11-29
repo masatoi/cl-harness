@@ -93,7 +93,12 @@ must not reach cl-mcp as null); the :action event lists both changes."))
                     :reader environment-protected-paths
                     :documentation "Directories (relative to PROJECT-ROOT, or
 absolute) no patch tool may write under: the frozen oracles of a fix
-mission, e.g. its contract (spec) files."))
+mission, e.g. its contract (spec) files.")
+   (allowed-paths :initarg :allowed-paths :initform nil
+                  :reader environment-allowed-paths
+                  :documentation "Globs (relative to PROJECT-ROOT; * within one
+directory, ** across any number, a trailing / for everything under) a patch tool
+may write to: a mission spec's scope. NIL allows every path not protected."))
   (:documentation "L1 environment over a live cl-mcp client."))
 
 (defun %tool-descriptor-name (descriptor)
@@ -334,6 +339,59 @@ path lies under one of ENV's protected directories, else NIL."
                 when (uiop:subpathp target directory)
                   return (cons path protected)))))))
 
+(defun %segment-match-p (pattern segment)
+  "True when one path SEGMENT matches PATTERN, where * is any run of characters
+and ? is one."
+  (let ((plen (length pattern)) (slen (length segment)))
+    (labels ((match (p s)
+               (cond ((= p plen) (= s slen))
+                     ((char= #\* (char pattern p))
+                      (loop for next from s to slen thereis (match (1+ p) next)))
+                     ((= s slen) nil)
+                     ((or (char= #\? (char pattern p)) (char= (char pattern p) (char segment s)))
+                      (match (1+ p) (1+ s)))
+                     (t nil))))
+      (match 0 0))))
+
+(defun %glob-match-p (glob relative)
+  "True when RELATIVE (a path under the project, with / separators) matches
+GLOB: ** stands for any number of directories, a trailing / for everything
+under that directory."
+  (let ((patterns (uiop:split-string (if (and (plusp (length glob))
+                                              (char= #\/ (char glob (1- (length glob)))))
+                                         (concatenate 'string glob "**")
+                                         glob)
+                                     :separator "/"))
+        (segments (uiop:split-string relative :separator "/")))
+    (labels ((match (patterns segments)
+               (cond ((null patterns) (null segments))
+                     ((string= "**" (first patterns))
+                      ;; ** takes none, one, ... or all of the remaining segments
+                      (loop for tail = segments then (rest tail)
+                            thereis (match (rest patterns) tail)
+                            while tail))
+                     ((null segments) nil)
+                     ((%segment-match-p (first patterns) (first segments))
+                      (match (rest patterns) (rest segments)))
+                     (t nil))))
+      (match patterns segments))))
+
+(defun %out-of-scope-target (env tool-name arguments)
+  "The target path when TOOL-NAME is a patch tool writing outside every glob of
+ENV's allowed paths, else NIL (also when ENV allows every path)."
+  (when (and (environment-allowed-paths env)
+             (member tool-name +patch-tool-names+ :test #'string=))
+    (let ((path (or (gethash "file_path" arguments) (gethash "path" arguments))))
+      (when (stringp path)
+        (let* ((root (uiop:ensure-directory-pathname (environment-project-root env)))
+               (target (%resolve-under path root))
+               (relative (and (uiop:subpathp target root)
+                              (uiop:native-namestring (uiop:enough-pathname target root)))))
+          (unless (and relative
+                       (some (lambda (glob) (%glob-match-p glob relative))
+                             (environment-allowed-paths env)))
+            path))))))
+
 (defun %first-form-start (text)
   "Index of the first character of TEXT outside whitespace and ; comments."
   (let ((index 0)
@@ -387,7 +445,8 @@ with (~A ...)~]" wanted (gethash "form_name" arguments) head)))))))
                                      (condition :runtime-native)
                                      rules event-log
                                      (request-timeout 60)
-                                     tool-groups project-root protected-paths)
+                                     tool-groups project-root protected-paths
+                                     allowed-paths)
   "Build a CL-MCP-ENVIRONMENT.
 
 CLIENT, when supplied, is an already-constructed MCP-CLIENT (tests
@@ -400,7 +459,8 @@ CONDITION's built-in rules — or explicit RULES, e.g. a policy pack's
 cl-mcp's opt-in tool groups to enable in the spawned server (\"cl-spec\" for
 the contract tools). PROTECTED-PATHS lists directories (relative to
 PROJECT-ROOT, or absolute) that patch tools are refused under, before
-dispatch."
+dispatch; ALLOWED-PATHS, globs relative to PROJECT-ROOT, are the only places
+patch tools may write when given (a mission spec's scope)."
   (let ((client (or client (make-stdio-mcp-client
                             :command (%spawn-command
                                       (or command *default-stdio-command*)
@@ -418,7 +478,8 @@ dispatch."
                      :tools tools
                      :event-log event-log
                      :project-root project-root
-                     :protected-paths protected-paths))))
+                     :protected-paths protected-paths
+                     :allowed-paths allowed-paths))))
 
 (defmethod environment-action-space ((env cl-mcp-environment))
   (remove-if-not (lambda (descriptor)
@@ -432,12 +493,17 @@ dispatch."
 
 (defun %write-refusal (env tool-name arguments)
   "Why a patch tool's call must not reach cl-mcp, or NIL: a write under a
-protected path, or a body-only replace that would destroy a definition."
-  (let ((protected (%protected-target env tool-name arguments)))
-    (if protected
-        (format nil "~A is under a protected path (~A): the files this mission ~
-is judged by are frozen" (car protected) (cdr protected))
-        (%body-only-replace tool-name arguments))))
+protected path or outside the mission's scope, or a body-only replace that would
+destroy a definition."
+  (let ((protected (%protected-target env tool-name arguments))
+        (outside (%out-of-scope-target env tool-name arguments)))
+    (cond (protected
+           (format nil "~A is under a protected path (~A): the files this mission ~
+is judged by are frozen" (car protected) (cdr protected)))
+          (outside
+           (format nil "~A is outside this mission's scope (~{~A~^, ~}): edit only the ~
+files it allows" outside (environment-allowed-paths env)))
+          (t (%body-only-replace tool-name arguments)))))
 
 (defmethod perform-action ((env cl-mcp-environment) tool-name arguments)
   (check-type tool-name string)

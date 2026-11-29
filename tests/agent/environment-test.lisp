@@ -142,6 +142,33 @@ splices the scripted fragment for the request's method."))
         (ng (refused-p "src/main.lisp"))
         (ng (refused-p "/proj/specsheet.lisp") "a prefix match is by directory, not text")))))
 
+(deftest a-write-outside-the-scope-is-refused-before-dispatch
+  ;; A mission spec's scope (Phase 4 design §2): patch tools may write only
+  ;; where the globs allow; * stays in one directory, ** spans any number.
+  (with-log-path (path)
+    (let* ((log (open-event-log path))
+           (env (make-cl-mcp-environment
+                 :client (make-mcp-client (make-instance 'scripted-transport
+                                                         :script *base-script*))
+                 :event-log log :project-root "/proj/"
+                 :allowed-paths '("src/cache.lisp" "src/lru/**" "src/*-util.lisp"))))
+      (flet ((refusal (file)
+               (handler-case
+                   (progn (perform-action env "lisp-edit-form"
+                                          (alexandria:plist-hash-table
+                                           (list "file_path" file) :test #'equal))
+                          nil)
+                 (action-not-allowed (c) (princ-to-string c)))))
+        (ng (refusal "src/cache.lisp"))
+        (ng (refusal "/proj/src/cache.lisp"))
+        (ng (refusal "src/lru/list.lisp"))
+        (ng (refusal "src/lru/deep/node.lisp"))
+        (ng (refusal "src/string-util.lisp"))
+        (ok (search "outside this mission's scope" (refusal "src/other.lisp")))
+        (ok (search "src/lru/**" (refusal "src/other.lisp")) "the refusal names the scope")
+        (ok (refusal "src/sub/string-util.lisp") "* does not cross a directory")
+        (ok (refusal "/elsewhere/src/cache.lisp") "outside the project is outside the scope")))))
+
 (deftest tool-groups-ride-the-spawn-command
   (let ((with (cl-harness/src/agent/environment::%spawn-command '("ros" "run") '("cl-spec")))
         (without (cl-harness/src/agent/environment::%spawn-command '("ros" "run") nil)))
