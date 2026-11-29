@@ -18,6 +18,7 @@
                 #:interaction-error-message
                 #:interaction-observation-seq
                 #:result-text
+                #:result-status-error-message
                 #:+patch-tool-names+)
   (:export #:verification-ledger
            #:last-load
@@ -45,6 +46,44 @@
 
 (defstruct (load-result (:conc-name load-result-))
   ok-p summary seq)
+
+(defun %compiler-error-detail (result)
+  "The compiler's first caught ERROR or WARNING block in a failed load-system
+RESULT's compiler_output, with the form it was in, on one line (bounded), or
+NIL. That block is the cause; the status message only says that compile-file
+failed (P15b 020: the agent reloaded ~60 times on \"COMPILE-FILE-ERROR while
+compiling\" alone)."
+  (let ((output (and (hash-table-p result) (gethash "compiler_output" result))))
+    (when (stringp output)
+      (let* ((lines (mapcar (lambda (line) (string-trim '(#\; #\Space #\Tab #\Return) line))
+                            (uiop:split-string output :separator '(#\Newline))))
+             (at (position-if (lambda (line)
+                                (member line '("caught ERROR:" "caught WARNING:") :test #'string=))
+                              lines)))
+        (when at
+          (let* ((in (find-if (lambda (line) (uiop:string-prefix-p "in: " line))
+                              lines :end at :from-end t))
+                 (body (loop for line in (nthcdr (1+ at) lines)
+                             until (or (uiop:string-prefix-p "caught " line)
+                                       (uiop:string-prefix-p "compilation unit" line))
+                             unless (zerop (length line)) collect line))
+                 (text (format nil "~@[~A: ~]~{~A~^ ~}" in body)))
+            (if (> (length text) 400)
+                (concatenate 'string (subseq text 0 400) " …")
+                text)))))))
+
+(defun %load-summary (interaction)
+  "The view's summary of a failed load-system INTERACTION: the error or
+status message on one line, then the compiler's caught block when the result
+carries one."
+  (let* ((result (interaction-result interaction))
+         (message (or (interaction-error-message interaction)
+                      (result-status-error-message result)
+                      (result-text interaction)))
+         (detail (%compiler-error-detail result)))
+    (format nil "~@[~A~]~@[ — ~A~]"
+            (and message (substitute #\Space #\Newline message))
+            detail)))
 
 (defstruct (test-run (:conc-name test-run-))
   passed failed clean-p seq)
@@ -237,7 +276,7 @@ July text no longer appears and a mis-scoped call read as a real red
              (make-load-result
               :ok-p ok
               :summary (or (interaction-error-message interaction)
-                           (unless ok (result-text interaction)))
+                           (unless ok (%load-summary interaction)))
               :seq seq))
        (when ok (setf (%load-seq ledger) seq)))
       ((string= tool "run-tests")
