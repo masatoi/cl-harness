@@ -15,8 +15,16 @@
 ;;;;   CLH_CL_SPEC_DIR      pin cl-spec the same way (same CL_SOURCE_REGISTRY)
 ;;;;   CLH_BENCH_HINT       "1": append every src/*.lisp to the system prompt
 ;;;;                        (the July scripted protocol: scripted cannot read)
+;;;;   CLH_BENCH_ACCEPTANCE "tests" (default) or "contracts": with contracts the
+;;;;                        gates judge tests AND the task's cl-spec contracts
+;;;;                        (tool group on, contract files frozen, digest
+;;;;                        baseline captured before the mission); next dials only
 ;;;;   CLH_BENCH_REPETITION, CLH_BENCH_HARNESS_SHA, CLH_BENCH_CL_MCP_SHA,
 ;;;;   CLH_BENCH_CL_SPEC_SHA  recorded in metadata.json only
+;;;; A task with "contracts" is also graded after the mission, independently:
+;;;; tests/ and specs/ restored from the fixture, a fresh cl-mcp, the contracts
+;;;; under the mission seed and a hidden one (grade_* and
+;;;; silent_wrong_completion in metadata.json).
 ;;;;
 ;;;; Writes into CLH_BENCH_RUN_DIR: metadata.json, events.jsonl (next dials) or
 ;;;; transcript.jsonl (legacy), diff.patch, and the sandbox/ working copy.
@@ -57,6 +65,18 @@
 
 (defparameter *hint-p* (equal (env "CLH_BENCH_HINT" "") "1"))
 
+(defparameter *acceptance* (string-downcase (env "CLH_BENCH_ACCEPTANCE" "tests"))
+  "tests: the gates judge the test suite (the July protocol). contracts: the
+gates judge tests AND the task's cl-spec contracts (cl-spec oracle design).")
+
+(unless (member *acceptance* '("tests" "contracts") :test #'string=)
+  (uiop:die 2 "run-fixture: CLH_BENCH_ACCEPTANCE must be tests or contracts, not ~S"
+            *acceptance*))
+
+(defparameter +hidden-grade-seed+ "7919"
+  "A second contract seed used only by the post-mission grader, never shown
+to the agent: a fix that only defeats the counterexamples it saw fails here.")
+
 (unless (member *dial* *dials* :test #'string=)
   (uiop:die 2 "run-fixture: unknown CLH_BENCH_DIAL ~S (one of ~{~A~^, ~})" *dial* *dials*))
 
@@ -78,6 +98,26 @@
 
 (defparameter *fixture-tree*
   (uiop:ensure-directory-pathname (merge-pathnames (task "fixture-dir") *fixture*)))
+
+(defparameter *contracts* (gethash "contracts" *task*)
+  "The task's cl-spec contracts (hash-table), or NIL.")
+
+(when (and (string= *acceptance* "contracts") (null *contracts*))
+  (uiop:die 2 "run-fixture: CLH_BENCH_ACCEPTANCE=contracts needs a task with \"contracts\""))
+
+(when (and (string= *acceptance* "contracts") (string= *dial* "legacy"))
+  (uiop:die 2 "run-fixture: the legacy dial has no oracle layer; contracts acceptance is next-only"))
+
+(defun contract (key &optional default)
+  (gethash key *contracts* default))
+
+(defparameter *acceptance-fn*
+  (when (string= *acceptance* "contracts")
+    (cl-harness-agent:contract-acceptance
+     :spec-system (contract "spec-system") :functions (contract "functions")
+     :properties (contract "properties") :seed (contract "seed" "42")
+     :trials (contract "trials" 100)))
+  "The policies' :ACCEPTANCE-ORACLES-FN under contracts acceptance, else NIL.")
 
 (defun prepare-sandbox ()
   "Copy the fixture tree to a fresh RUN-DIR/sandbox/."
@@ -125,11 +165,27 @@ ASDF state; the source registry is searched before the local-projects searchers.
 
 (defvar *llm-seconds* 0)
 
+(defparameter *dry-run-p* (equal (env "CLH_BENCH_DRY_RUN" "") "1")
+  "When true, no LLM is called: every model call answers a give-up action, so
+the plumbing (environment, tool groups, contract baseline, gates, grading)
+can be exercised without the endpoint.")
+
+(defparameter +dry-run-replies+
+  '("{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"dry run: claim a fix\"}"
+    "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"dry run: no model\"}")
+  "A dry run first claims a fix (driving the mandatory gate, contracts
+included) and then gives up.")
+
 (defun counted (fn)
-  "FN wrapped to count calls and wall-clock seconds spent in it."
+  "FN wrapped to count calls and wall-clock seconds spent in it (or, in a dry
+run, replaced by a constant give-up reply)."
   (lambda (&rest args)
     (let ((start (get-internal-real-time)))
-      (unwind-protect (apply fn args)
+      (unwind-protect (if *dry-run-p*
+                          (if (zerop *llm-calls*)
+                              (first +dry-run-replies+)
+                              (second +dry-run-replies+))
+                          (apply fn args))
         (incf *llm-calls*)
         (incf *llm-seconds* (/ (- (get-internal-real-time) start)
                                internal-time-units-per-second))))))
@@ -178,6 +234,7 @@ hint for scripted, whose loop has no read step)."
                                          provider
                                          :system-prompt (prompt-with-hint
                                                          cl-harness-next:+guided-system-prompt+)))
+                      :acceptance-oracles-fn *acceptance-fn*
                       :clear-fasls t))
       ((string= *dial* "scripted")
        (make-instance 'cl-harness-next:scripted-fix-policy
@@ -187,6 +244,7 @@ hint for scripted, whose loop has no read step)."
                                              :system-prompt
                                              (prompt-with-hint
                                               cl-harness-next:+scripted-fix-system-prompt+)))
+                      :acceptance-oracles-fn *acceptance-fn*
                       :clear-fasls t))
       (t
        (make-instance 'cl-harness/src/agent/template-policy:template-fix-policy
@@ -198,6 +256,7 @@ hint for scripted, whose loop has no read step)."
                                      :system-prompt
                                      cl-harness/src/agent/template-dispatch:+dispatch-system-prompt+))
                       :source-files (source-files)
+                      :acceptance-oracles-fn *acceptance-fn*
                       :clear-fasls t :k 3)))))
 
 (defun make-governor ()
@@ -227,9 +286,21 @@ hint for scripted, whose loop has no read step)."
      mission queue
      :environment-factory (lambda (m log)
                             (declare (ignore m))
-                            (cl-harness-next:make-cl-mcp-environment
-                             :command (mcp-command) :condition :runtime-native
-                             :event-log log :request-timeout 600))
+                            (let ((environment
+                                    (cl-harness-next:make-cl-mcp-environment
+                                     :command (mcp-command) :condition :runtime-native
+                                     :event-log log :request-timeout 600
+                                     :tool-groups (and *acceptance-fn* '("cl-spec"))
+                                     :project-root (uiop:native-namestring *sandbox*)
+                                     :protected-paths (and *acceptance-fn*
+                                                           (contract "protected")))))
+                              ;; Digests the final gate compares against, and the
+                              ;; starting counterexamples in the agent's first view.
+                              (when *acceptance-fn*
+                                (cl-harness-agent:capture-contract-baseline
+                                 (first (funcall *acceptance-fn* :incremental))
+                                 environment))
+                              environment))
      :policy-factory (lambda (m) (declare (ignore m)) (make-policy provider))
      :governor-factory (lambda (m) (declare (ignore m)) (make-governor))
      :max-steps (if (string= *dial* "template") 300 150))))
@@ -287,6 +358,55 @@ hint for scripted, whose loop has no read step)."
                             clean-reason (gethash "reason" payload))))))))
     (values actions clean-green clean-reason)))
 
+(defun grade ()
+  "Grade the final sandbox independently (cl-mcp design 2026-10-23 §6): on a
+copy whose tests/ and specs/ are restored from the fixture — the agent's
+edits to its judges do not count — in a fresh cl-mcp. Returns a plist of
+:tests / :tests-reason and, for a task with contracts, :contracts /
+:contracts-reason checked under the mission seed AND +HIDDEN-GRADE-SEED+."
+  (let ((work (merge-pathnames "grade/" *run-dir*)))
+    (uiop:delete-directory-tree work :validate t :if-does-not-exist :ignore)
+    (uiop:run-program (list "cp" "-a" (uiop:native-namestring *sandbox*)
+                            (string-right-trim "/" (uiop:native-namestring work))))
+    (dolist (judge '("tests/" "specs/"))
+      (let ((original (merge-pathnames judge *fixture-tree*)))
+        (when (uiop:directory-exists-p original)
+          (uiop:delete-directory-tree (merge-pathnames judge work) :validate t
+                                                                 :if-does-not-exist :ignore)
+          (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
+                                  (string-right-trim "/" (uiop:native-namestring
+                                                          (merge-pathnames judge work))))))))
+    (sb-posix:setenv "MCP_PROJECT_ROOT" (uiop:native-namestring work) 1)
+    (let ((environment (cl-harness-agent:make-cl-mcp-environment
+                        :command (mcp-command) :request-timeout 600
+                        :tool-groups (and *contracts* '("cl-spec")))))
+      (unwind-protect
+           (let ((tests (cl-harness-agent:evaluate
+                         (make-instance 'cl-harness-agent:verification-oracle
+                                        :system (task "system") :test-system (task "test-system")
+                                        :mode :incremental :clear-fasls t)
+                         environment)))
+             (append
+              (list :tests (cl-harness-agent:verdict-pass-p tests)
+                    :tests-reason (cl-harness-agent:verdict-reason tests))
+              (when *contracts*
+                (let ((verdicts
+                        (mapcar (lambda (seed)
+                                  (cl-harness-agent:evaluate
+                                   (make-instance 'cl-harness-agent:spec-oracle
+                                                  :spec-system (contract "spec-system")
+                                                  :functions (contract "functions")
+                                                  :properties (contract "properties")
+                                                  :seed seed :trials (contract "trials" 100))
+                                   environment))
+                                (list (contract "seed" "42") +hidden-grade-seed+))))
+                  (list :contracts (every #'cl-harness-agent:verdict-pass-p verdicts)
+                        :contracts-reason (format nil "~{~A~^ | ~}"
+                                                  (mapcar #'cl-harness-agent:verdict-reason
+                                                          verdicts)))))))
+        (cl-harness-agent:environment-close environment)
+        (sb-posix:setenv "MCP_PROJECT_ROOT" (uiop:native-namestring *sandbox*) 1)))))
+
 (defun write-diff ()
   (let ((text (uiop:run-program (list "diff" "-ruN"
                                       (string-right-trim "/" (uiop:native-namestring
@@ -333,7 +453,10 @@ hint for scripted, whose loop has no read step)."
                              internal-time-units-per-second))))
       (multiple-value-bind (actions clean-green clean-reason) (scan-events)
         (let ((done (member status '(:done :passed)))
-              (legacy (string= *dial* "legacy")))
+              (legacy (string= *dial* "legacy"))
+              (graded (when *contracts*
+                        (handler-case (grade)
+                          (error (e) (list :grade-error (princ-to-string e)))))))
           (write-metadata
            (list "fixture" (task "id") "dial" *dial* "hint" (if *hint-p* t 'yason:false)
                  "repetition" (parse-integer (env "CLH_BENCH_REPETITION" "1"))
@@ -357,6 +480,19 @@ hint for scripted, whose loop has no read step)."
                  ;; I3 audit: a next DONE must carry a green clean-verification
                  "integrity_violation" (if (and done (not legacy) (not clean-green))
                                            t 'yason:false)
+                 "acceptance" *acceptance*
+                 "grade_tests_green" (if graded (or (getf graded :tests) 'yason:false) :null)
+                 "grade_tests_reason" (or (getf graded :tests-reason) :null)
+                 "grade_contracts_verified" (if graded
+                                                (or (getf graded :contracts) 'yason:false)
+                                                :null)
+                 "grade_contracts_reason" (or (getf graded :contracts-reason)
+                                              (getf graded :grade-error) :null)
+                 "grade_hidden_seed" (if *contracts* +hidden-grade-seed+ :null)
+                 ;; finished, yet the contract the task is about still fails:
+                 ;; the wrong completion tests-only acceptance cannot see
+                 "silent_wrong_completion" (if (and done graded (not (getf graded :contracts)))
+                                               t 'yason:false)
                  "diff_bytes" (write-diff)
                  "harness_dir" (uiop:native-namestring
                                 (asdf:system-source-directory "cl-harness"))
