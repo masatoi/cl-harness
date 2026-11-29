@@ -63,8 +63,9 @@ def report(exp_dir, base_dir=None):
     out.append(f"## {title}\n")
     if manifest:
         out.append(
-            "- dial `{}`{}; harness `{}`; cl-mcp `{}`; cl-spec `{}`; model `{}`".format(
+            "- dial `{}`{}; acceptance `{}`; harness `{}`; cl-mcp `{}`; cl-spec `{}`; model `{}`".format(
                 manifest.get("dial"), " + hint" if manifest.get("hint") else "",
+                manifest.get("acceptance", "tests"),
                 manifest.get("harness", {}).get("sha", "?")[:9],
                 manifest.get("cl_mcp", {}).get("sha", "?")[:9],
                 manifest.get("cl_spec", {}).get("sha", "?")[:9],
@@ -94,6 +95,16 @@ def report(exp_dir, base_dir=None):
                    f"max {max(elapsed):.0f} s; LLM calls per run: "
                    f"{statistics.mean(calls):.1f}" if calls else "")
     violations = [m for m in done_runs if m.get("integrity_violation") is True]
+    graded = [m for m in runs.values() if m.get("grade_contracts_verified") is not None]
+    if graded:
+        verified = sum(1 for m in graded if m.get("grade_contracts_verified") is True)
+        silent = [m for m in graded if m.get("silent_wrong_completion") is True]
+        out.append(f"- independent grade: contracts verified in {verified}/{len(graded)} runs "
+                   f"(mission seed and hidden seed); tests green in "
+                   f"{sum(1 for m in graded if m.get('grade_tests_green') is True)}/{len(graded)}")
+        out.append(f"- silent wrong completions (DONE, contract still failing): {len(silent)}"
+                   + ("" if not silent else ": " + ", ".join(
+                       f"{m['fixture']} r{m['repetition']}" for m in silent)))
     out.append(f"- integrity (I3): {len(violations)} DONE without a green clean gate"
                + ("" if not violations else ": " + ", ".join(
                    f"{m['fixture']} r{m['repetition']}" for m in violations)))

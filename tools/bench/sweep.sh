@@ -12,15 +12,20 @@
 # Usage:
 #   tools/bench/sweep.sh --exp ID --dial legacy|scripted|guided|template \
 #       --harness REV --cl-mcp REV --cl-spec REV [--n N] [--hint] \
-#       [--fixtures "000 001 ..."] [--timeout SECS]
+#       [--fixtures "000 001 ..."] [--timeout SECS] [--acceptance tests|contracts]
 # Env: CL_HARNESS_LLM_BASE_URL / _API_KEY / _MODEL (required),
 #      CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench),
 #      CLH_CL_MCP_REPO, CLH_CL_SPEC_REPO (default the local-projects checkouts).
 set -uo pipefail
 
+# The whole driver lives in a function that is called on the last line, so
+# bash has parsed all of it before running any: editing this file while a
+# sweep runs cannot make the running sweep read shifted text.
+sweep_main() {
+
 die() { echo "sweep.sh: $*" >&2; exit 2; }
 
-exp="" dial="" n=1 hint=0 harness="" clmcp="" clspec="" timeout_s=1800
+exp="" dial="" n=1 hint=0 harness="" clmcp="" clspec="" timeout_s=1800 acceptance=tests
 fixtures="000 001 002 003 004 005 006 007 008 009 010 011"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,6 +38,7 @@ while [ $# -gt 0 ]; do
     --cl-mcp) clmcp=$2; shift 2 ;;
     --cl-spec) clspec=$2; shift 2 ;;
     --timeout) timeout_s=$2; shift 2 ;;
+    --acceptance) acceptance=$2; shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -76,7 +82,8 @@ python3 - "$exp_dir/manifest.json" <<PY || exit 2
 import json, os, socket, sys, datetime
 path = sys.argv[1]
 want = {
-  "experiment": "$exp", "dial": "$dial", "hint": bool($hint), "repetitions": int("$n"),
+  "experiment": "$exp", "dial": "$dial", "hint": bool($hint), "acceptance": "$acceptance",
+  "repetitions": int("$n"),
   "fixtures": "$fixtures".split(), "timeout_s": int("$timeout_s"),
   "harness": {"rev": "$harness", "sha": "$clh_sha", "dir": "$clh_dir"},
   "cl_mcp": {"rev": "$clmcp", "sha": "$mcp_sha", "dir": "$mcp_dir"},
@@ -84,10 +91,11 @@ want = {
   "model": "$CL_HARNESS_LLM_MODEL", "endpoint": "$CL_HARNESS_LLM_BASE_URL",
   "runner_blob": "$runner_sha",
 }
-pinned = ["dial", "hint", "fixtures", "harness", "cl_mcp", "cl_spec", "model", "runner_blob"]
+pinned = ["dial", "hint", "acceptance", "fixtures", "harness", "cl_mcp", "cl_spec", "model", "runner_blob"]
 if os.path.exists(path):
     have = json.load(open(path))
-    bad = [k for k in pinned if have.get(k) != want[k]]
+    defaults = {"acceptance": "tests"}  # manifests written before the field existed
+    bad = [k for k in pinned if have.get(k, defaults.get(k)) != want[k]]
     if bad:
         sys.exit("manifest mismatch on %s: refusing to resume a different experiment" % bad)
     have["repetitions"] = max(have.get("repetitions", 0), want["repetitions"])
@@ -111,7 +119,7 @@ for r in $(seq 1 "$n"); do
     rm -rf "$run_dir"; mkdir -p "$run_dir"
     env CL_SOURCE_REGISTRY="(:source-registry (:directory \"$clh_dir/\") :inherit-configuration)" \
         CLH_BENCH_FIXTURE="$fixture" CLH_BENCH_DIAL="$dial" CLH_BENCH_RUN_DIR="$run_dir/" \
-        CLH_BENCH_HINT="$hint" CLH_BENCH_REPETITION="$r" \
+        CLH_BENCH_HINT="$hint" CLH_BENCH_REPETITION="$r" CLH_BENCH_ACCEPTANCE="$acceptance" \
         CLH_CL_MCP_DIR="$mcp_dir" CLH_CL_SPEC_DIR="$spec_dir" \
         CLH_BENCH_HARNESS_SHA="$clh_sha" CLH_BENCH_CL_MCP_SHA="$mcp_sha" CLH_BENCH_CL_SPEC_SHA="$spec_sha" \
         timeout --kill-after=60 "$timeout_s" ros run --load "$exp_dir/run-fixture.lisp" \
@@ -143,3 +151,7 @@ PY
   done
 done
 echo "[$(date +%T)] $exp complete"
+}
+
+sweep_main "$@"
+exit $?
