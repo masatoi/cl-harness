@@ -361,3 +361,25 @@
     (%feed-interaction world-model "run-tests"
                        :result (%hash "passed" 1 "failed" 0 "verdict" "pass"))
     (ng (search "Contracts" (compile-context world-model)))))
+
+(deftest a-load-after-the-patch-points-at-the-next-verify
+  ;; 2026-11-29 S1/S2 sweeps: 10 of 16 guided parks were load-system repeated
+  ;; five times after a patch — the view's bare "load-system: OK" never said
+  ;; the patched code was already loaded.
+  (let ((*seq* 0) (world-model (make-standard-world-model)))
+    (%feed world-model :run-start "goal" "g" "acceptance_criteria" (list "a"))
+    (%feed-interaction world-model "run-tests"
+                       :result (%hash "passed" 0 "failed" 1 "verdict" "fail"))
+    (%feed-interaction world-model "lisp-edit-form"
+                       :arguments (%hash "file_path" "src/a.lisp" "form_type" "defun"
+                                         "form_name" "f" "operation" "replace"
+                                         "content" "(defun f () 1)"))
+    (%feed-interaction world-model "load-system"
+                       :result (%hash "status" "loaded"))
+    (let ((view (compile-context world-model)))
+      (ok (search "after the latest patch" view))
+      (ok (search "loading again changes nothing" view)))
+    ;; once the post-patch run exists the hint is gone
+    (%feed-interaction world-model "run-tests"
+                       :result (%hash "passed" 1 "failed" 0 "verdict" "pass"))
+    (ng (search "loading again" (compile-context world-model)))))

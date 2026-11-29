@@ -51,6 +51,7 @@
                 #:last-test
                 #:load-result-ok-p
                 #:load-result-summary
+                #:load-result-seq
                 #:test-run-passed
                 #:test-run-failed
                 #:test-run-clean-p
@@ -189,12 +190,21 @@ source instead of re-running the tests (guided live run 3,
   (when verification
     (let ((lines '())
           (patch-seq (%latest-successful-patch-seq changes)))
-      (let ((load (last-load verification)))
+      (let ((load (last-load verification))
+            (run (last-test verification)))
         (when load
-          (push (format nil "load-system: ~A~@[ (~A)~]"
-                        (if (load-result-ok-p load) "OK" "FAILED")
-                        (load-result-summary load))
-                lines)))
+          (let ((after-patch (and patch-seq (> (load-result-seq load) patch-seq)))
+                (untested (or (null run) (< (test-run-seq run) (load-result-seq load)))))
+            ;; 2026-11-29 sweeps: most guided parks were load-system repeated
+            ;; after a patch; say which code is loaded and what comes next.
+            (push (format nil "load-system: ~A (seq ~A~:[~;, after the latest patch~])~@[ (~A)~]~@[~A~]"
+                          (if (load-result-ok-p load) "OK" "FAILED")
+                          (load-result-seq load)
+                          after-patch
+                          (load-result-summary load)
+                          (when (and (load-result-ok-p load) after-patch untested)
+                            " — the patched code is loaded; run the canonical run-tests command next (loading again changes nothing)"))
+                  lines))))
       (let ((run (last-test verification)))
         (when run
           (push (format nil "run-tests: passed ~A, failed ~A (~A)~@[~A~]"
