@@ -220,6 +220,91 @@ out as it came."
         (values copy changes)
         (values arguments nil))))
 
+(alexandria:define-constant +whitespace-characters+
+    '(#\Space #\Tab #\Newline #\Return #\Page)
+  :test #'equal
+  :documentation "What %REANCHORED-OLD-TEXT treats as whitespace.")
+
+(defun %collapse-whitespace (text)
+  "(values COLLAPSED ORIGINS): TEXT with each run of whitespace written as one
+space, and a vector giving, for each character of COLLAPSED, the index in TEXT
+it comes from (for a run, its first character)."
+  (let ((collapsed (make-string-output-stream))
+        (origins (make-array (length text) :fill-pointer 0))
+        (in-run nil))
+    (loop for char across text
+          for index from 0
+          do (cond ((not (member char +whitespace-characters+))
+                    (write-char char collapsed)
+                    (vector-push index origins)
+                    (setf in-run nil))
+                   ((not in-run)
+                    (write-char #\Space collapsed)
+                    (vector-push index origins)
+                    (setf in-run t))))
+    (values (get-output-stream-string collapsed) origins)))
+
+(defun %reanchored-old-text (file-text old-text)
+  "The span of FILE-TEXT that OLD-TEXT names when the two differ only in
+whitespace: OLD-TEXT without its leading and trailing whitespace, matched with
+every run of whitespace standing for any run, exactly once. NIL when OLD-TEXT
+occurs in FILE-TEXT as written, or matches no span or more than one."
+  (let ((core (string-trim +whitespace-characters+ old-text)))
+    (when (and (plusp (length core)) (not (search old-text file-text)))
+      (multiple-value-bind (collapsed origins) (%collapse-whitespace file-text)
+        (let* ((needle (%collapse-whitespace core))
+               (first (search needle collapsed)))
+          (when (and first (not (search needle collapsed :start2 (1+ first))))
+            (subseq file-text
+                    (aref origins first)
+                    (1+ (aref origins (+ first (length needle) -1))))))))))
+
+(defun %shared-edge (edge-of old new)
+  "NEW without the whitespace EDGE-OF (:leading or :trailing) it shares with
+OLD, or NEW itself."
+  (let* ((trimmed (if (eq edge-of :leading)
+                      (string-left-trim +whitespace-characters+ old)
+                      (string-right-trim +whitespace-characters+ old)))
+         (edge (if (eq edge-of :leading)
+                   (subseq old 0 (- (length old) (length trimmed)))
+                   (subseq old (length trimmed)))))
+    (cond ((zerop (length edge)) new)
+          ((and (eq edge-of :leading) (alexandria:starts-with-subseq edge new))
+           (subseq new (length edge)))
+          ((and (eq edge-of :trailing) (alexandria:ends-with-subseq edge new))
+           (subseq new 0 (- (length new) (length edge))))
+          (t new))))
+
+(defun %reanchor-patch (env tool-name arguments)
+  "(values ARGUMENTS CHANGES) for a lisp-patch-form call. cl-mcp matches
+old_text exactly, and a model copying a form often gets the indentation of its
+continuation lines wrong (2026-11-29 Phase 2 pilot: 13 refusals, one run parked
+after four in a row on the right form). When old_text differs from the file
+only in whitespace (%REANCHORED-OLD-TEXT), it is replaced by the file's own
+text, and new_text loses the whitespace at either edge it shares with the
+old_text written. CHANGES (NIL when nothing changed; ARGUMENTS is then
+returned EQ) records the rewrite."
+  (let ((old (gethash "old_text" arguments))
+        (new (gethash "new_text" arguments))
+        (path (gethash "file_path" arguments)))
+    (when (and (string= tool-name "lisp-patch-form") (stringp old) (stringp new) (stringp path))
+      (let* ((file (%resolve-under path (environment-project-root env)))
+             (text (and (uiop:absolute-pathname-p file)
+                        (handler-case (uiop:read-file-string file)
+                          (file-error () nil))))
+             (anchored (and text (%reanchored-old-text text old))))
+        (when anchored
+          (let ((copy (alexandria:copy-hash-table arguments))
+                (changes (make-hash-table :test #'equal))
+                (trimmed (%shared-edge :trailing old (%shared-edge :leading old new))))
+            (setf (gethash "old_text" copy) anchored
+                  (gethash "old_text" changes) "re-anchored on the file's text (whitespace differed)")
+            (unless (string= trimmed new)
+              (setf (gethash "new_text" copy) trimmed
+                    (gethash "new_text" changes) "whitespace shared with old_text's edges dropped"))
+            (return-from %reanchor-patch (values copy changes))))))
+    (values arguments nil)))
+
 (defun %spawn-command (command tool-groups)
   "COMMAND with cl-mcp's opt-in TOOL-GROUPS enabled through the environment
 the server (and its pool workers) inherit."
@@ -365,7 +450,16 @@ is judged by are frozen" (car protected) (cdr protected))
              :mode (action-space-mode space)))
     (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
       (multiple-value-bind (wire normalized)
-          (%normalize-wire-arguments stripped (%tool-property-types env tool-name))
+          (multiple-value-bind (typed retyped)
+              (%normalize-wire-arguments stripped (%tool-property-types env tool-name))
+            (multiple-value-bind (anchored reanchored) (%reanchor-patch env tool-name typed)
+              (values anchored
+                      (if (and retyped reanchored)
+                          (progn (maphash (lambda (key change)
+                                            (setf (gethash key retyped) change))
+                                          reanchored)
+                                 retyped)
+                          (or retyped reanchored)))))
         (setf arguments wire)
         (%emit env :action (let ((payload (alexandria:plist-hash-table
                                            (list "tool" tool-name "arguments" arguments)

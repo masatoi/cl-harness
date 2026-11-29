@@ -243,6 +243,83 @@ false kept apart from null."
       (ng (nth-value 1 (gethash "form_types" (%sent-arguments transport)))
           "an empty array (read as NIL) is left out: cl-mcp's default applies"))))
 
+(defmacro with-project-file ((root relative-path content) &body body)
+  "Run BODY with ROOT bound to a fresh temporary project directory holding
+RELATIVE-PATH with CONTENT; the directory is removed afterwards."
+  (let ((file (gensym "FILE")))
+    `(let* ((,root (uiop:ensure-directory-pathname
+                    (merge-pathnames (format nil "clh-env-test-~36R/" (random (expt 36 8)))
+                                     (uiop:temporary-directory))))
+            (,file (merge-pathnames ,relative-path ,root)))
+       (unwind-protect
+            (progn
+              (ensure-directories-exist ,file)
+              (with-open-file (out ,file :direction :output :if-exists :supersede)
+                (write-string ,content out))
+              ,@body)
+         (uiop:delete-directory-tree ,root :validate t :if-does-not-exist :ignore)))))
+
+(defparameter *patch-tools-script*
+  (list (cons "initialize" "\"result\":{\"protocolVersion\":\"2025-06-18\"}")
+        (cons "tools/list"
+              (concatenate
+               'string
+               "\"result\":{\"tools\":[{\"name\":\"lisp-patch-form\",\"inputSchema\":"
+               "{\"type\":\"object\",\"properties\":{\"file_path\":{\"type\":\"string\"},"
+               "\"form_type\":{\"type\":\"string\"},\"form_name\":{\"type\":\"string\"},"
+               "\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"}}}}]}"))
+        (cons "tools/call"
+              "\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"patched\"}]}"))
+  "cl-mcp's tools/list with lisp-patch-form only.")
+
+(deftest a-patch-off-by-whitespace-is-re-anchored-on-the-files-text
+  ;; cl-mcp matches old_text exactly. Guided wrote a continuation line's indent
+  ;; as 22 and then 19 columns where the file has 18, four times in a row, and
+  ;; was parked on the right form (2026-11-29 Phase 2 pilot, pr212; 13 such
+  ;; refusals in the pilot, 11 in S4, 7 in S5).
+  (with-project-file (root "src/a.lisp" "(defun f (x)
+  (cond ((typep x 'a)
+         (walk x
+               1))
+        ((typep x 'b) (list 1 2) (list 1
+                                       2))
+        (t x)))
+")
+    (with-log-path (path)
+      (let* ((log (open-event-log path))
+             (transport (make-instance 'recording-transport :script *patch-tools-script*))
+             (env (make-cl-mcp-environment :client (make-mcp-client transport)
+                                           :event-log log :project-root root)))
+        (flet ((patch (old new)
+                 (perform-action env "lisp-patch-form"
+                                 (alexandria:plist-hash-table
+                                  (list "file_path" "src/a.lisp" "form_type" "defun"
+                                        "form_name" "f" "old_text" old "new_text" new)
+                                  :test #'equal))
+                 (%sent-arguments transport)))
+          (let ((sent (patch "((typep x 'a)
+           (walk x
+                 1))" "((typep x 'a) x)")))
+            (ok (equal "((typep x 'a)
+         (walk x
+               1))" (gethash "old_text" sent)) "the file's own text goes out")
+            (ok (equal "((typep x 'a) x)" (gethash "new_text" sent))))
+          (ok (equal "old_text"
+                     (first (alexandria:hash-table-keys
+                             (gethash "normalized_arguments"
+                                      (event-payload (first (read-events path))))))))
+          (let ((sent (patch "   (walk x 1))" "   (walk y 1))")))
+            (ok (equal "(walk x
+               1))" (gethash "old_text" sent)))
+            (ok (equal "(walk y 1))" (gethash "new_text" sent))
+                "the leading whitespace old_text and new_text share goes too"))
+          (ok (equal "(t x)" (gethash "old_text" (patch "(t x)" "(t nil)")))
+              "an exact match is left to cl-mcp")
+          (ok (equal "(list  1 2)" (gethash "old_text" (patch "(list  1 2)" "(list 2)")))
+              "two matches ignoring whitespace: ambiguous, left as written")
+          (ok (equal "(no such form)" (gethash "old_text" (patch "(no such form)" "x")))
+              "no match: cl-mcp reports it"))))))
+
 (deftest a-body-only-replace-is-refused-before-it-destroys-a-definition
   ;; cl-mcp (every version measured) accepts a lisp-edit-form replace whose
   ;; content is a bare body such as (format nil ...) and puts it in place of
