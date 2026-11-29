@@ -1,6 +1,7 @@
 # Phase 2 — 実課題ベンチ(リポジトリ履歴由来) Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans. 着手前にユーザー判断 U2(課題元)を確認すること。
+> **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans. U2(課題元)は 2026-11-29 に
+> 決定済み: cl-spec を主な課題元、cl-harness 自身の履歴を補助、cl-mcp は見送り(§0)。
 
 **Goal:** 1 ファイル 1 バグの fixture ではなく、merge 済み PR から作った「修正を戻して回帰テストだけ残す」課題で、
 各 dial の完遂率・時間・費用と**律速**を測る。結果で Phase 3〜6 の優先順位を決める。
@@ -28,30 +29,41 @@ cl-mcp `docs/superpowers/specs/2026-10-23-autonomous-development-benchmark-desig
 推奨(U2): **cl-spec を主な課題元にする。** cl-harness 自身の履歴を補助に使う。cl-mcp は別プロセス検証モードを
 作るまで見送る。
 
-## 1. 課題生成器 `tools/tasks/mine-prs.sh` + `tools/tasks/build-task.lisp`
+## 1. 課題生成器 `tools/tasks/mine_pr.py`(実装済み 2026-11-29)
 
-PR ごとに:
-1. `gh pr view N --json mergeCommit,files,title,body,closingIssuesReferences`。
-2. 参照状態 = merge コミット。開始状態 = merge コミットから、`tests/` 以外の変更ファイルを第 1 親の内容に戻したもの
-   (追加ファイルは削除)。`tests/` の変更は残す = 受入テスト。
-3. 受入テスト名 = PR が追加・変更した deftest(`clgrep-search` で差分の deftest を列挙)。
-4. 課題文 = リンクされた issue の本文。無ければ PR タイトル + 本文の「問題の説明」部分(解法・差分の記述は除く)。
-5. `benchmarks-real/<repo>-pr<N>/task.json`(system、test-system、受入テスト名、変更してよい範囲 =
-   PR が触った src ファイル、課題文、開始/参照の sha)。ソースはスナップショットから展開する(リポジトリ内に
-   コピーしない。サイズと著作権の両面で)。
+PR ごとに(LLM も Lisp も使わない):
+1. `gh pr view N --json number,title,body,mergeCommit,closingIssuesReferences`。
+2. 参照状態 = merge コミット。開始状態 = merge コミットから、**判定側以外**の変更 Lisp ファイル(.lisp/.asd)を
+   第 1 親の内容に戻したもの(追加ファイルは削除)。判定側 = `tests/` `test/` `t/` `specs/` 配下と、ルート直下の
+   `tests.lisp` `specs.lisp` `*-test(s)/-spec(s)/-fixture(s).lisp`。判定側の変更は PR の版のまま残す = 受入テスト。
+   (cl-spec はテストパッケージをルートの `tests.lisp` に登録し、自前の契約を `specs.lisp` に置く。初版はこれを
+   修正側として戻したため、PR が足したテストファイルが読み込まれず、開始状態が「受入テスト不在の緑」になった。)
+3. 受入テスト名 = PR が追加・変更した deftest(判定側 .lisp の差分をフォーム単位で比較)。
+4. 課題文 = リンクされた issue の題と本文(先頭 2000 字)。無ければ PR タイトル。PR 本文(解法を含みうる)は使わない。
+5. `~/.local/share/cl-harness/tasks/<repo>-pr<N>/`:`task.json`(system、test-system、受入テスト名、
+   scope = PR が触った修正側ファイル、judge-paths = 採点前に戻す判定側、issue、source = pr/merge/parent)、
+   `fixture/`(`git archive` の展開)、`reference/`(PR の版、sandbox には入れない)。リポジトリ内には置かない
+   (サイズと著作権の両面で)。git から再生成できる。
 
-## 2. 校正器(`tools/bench/calibrate.lisp` の拡張)
+## 2. 校正器(`tools/bench/calibrate.lisp` の拡張、実装済み)
 
-- 参照状態: 受入テスト緑、全テスト緑、(cl-spec なら)`cl-spec/specs` の契約 verified。
-- 開始状態: 受入テストの少なくとも 1 件が赤、それ以外は参照と同じ結果。
-- 決定性: 参照状態を 2 回実行して同じ結果。所要時間の上限(採点のタイムアウト)を校正。
-- 失格: いずれかを満たさない PR は理由つきで除外し、件数を報告する。
+新しい pinned cl-mcp で、開始状態 1 回・参照状態 2 回、受入テスト(スコープ実行)と全テストを走らせて分類する
+(`CLH_CALIBRATE_OUT` に 1 課題 1 行の JSON)。
+- `usable`: 開始状態でスイートが走り、落ちるのは受入テストだけ(全体の失敗数 = 受入の失敗数、テスト総数が参照と同じ)。
+  参照状態は全緑で 2 回とも同じ。
+- 除外: `reference-red`(参照が緑でない)、`nondeterministic`(参照 2 回が違う)、`start-green`(修正前から受入が緑)、
+  `collateral`(受入以外も落ちる)。
+- `load-red`(開始状態がロードできない = 修正がテストのコンパイルに要る API を足す)は別枠で数える。
+- 未実装: cl-spec 自前の契約(`cl-spec/specs`)の verified 確認、所要時間からの採点タイムアウトの校正。
 
-## 3. 実行と採点
+## 3. 実行と採点(実装済み)
 
-- 既存の `sweep.sh` / `run-fixture.lisp`(task.json の形式を共通化)。課題ごとに専用 sandbox、新しい cl-mcp。
-- 採点は Phase 1.5 と同じ独立採点(受入テストと全テストを fixture 原本に戻したコピーで、新しい cl-mcp で)。
-  cl-spec 課題では契約も(mission の seed と非公開 seed)。
+- `sweep.sh --task-root ~/.local/share/cl-harness/tasks --fixtures "cl-spec-pr214 ..."`(task root は manifest に固定)。
+  課題ごとに専用 sandbox、新しい cl-mcp。cl-spec 課題では cl-spec ツールグループは使わない(修理対象が cl-spec 自身)。
+- 採点: 判定側(tests/ と judge-paths)を fixture 原本に戻したコピーで、新しい cl-mcp で全テストと受入テスト
+  (スコープ実行)。`grade_acceptance_*`、`task_kind: "pr"`。静かな誤完了 = DONE かつ採点が赤。
+- `--hint` は PR の scope ファイルを見せる。ただし scope は中央値 96KB(最大 292KB)あり、全文ヒントは
+  実リポジトリでは現実的でない。template の dispatcher(全ソースを引用)も同じ理由で対象外。
 - 停止理由は 10/23 §7 の分類(finished / time_limit / agent_error / tool_setup_error /
   infrastructure_error)を metadata に追加。
 

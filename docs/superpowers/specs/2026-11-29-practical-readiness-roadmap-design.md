@@ -178,8 +178,8 @@ worker は LLM が書いたコードをそのまま実行する。自分のマ�
 
 | ID | 判断 | 既定(判断が出るまで) |
 |---|---|---|
-| U1 | リモートへの push と PR(cl-harness の CI、cl-mcp への互換ジョブ) | ローカルのブランチにコミットまで。push / PR は承認後。 |
-| U2 | Phase 2 の課題元(cl-mcp 自己衝突の実測結果を見て) | まず実測。衝突したら代替案を提示。 |
+| U1 | リモートへの push と PR(cl-harness の CI、cl-mcp への互換ジョブ) | **決定 2026-11-29: PR 作成可。** masatoi/cl-harness#14、cl-ai-project/cl-mcp#494(draft。#14 のマージ後に)。 |
+| U2 | Phase 2 の課題元(cl-mcp 自己衝突の実測結果を見て) | **決定 2026-11-29: 推奨どおり。** cl-spec の merge 済み PR を主な課題元に、cl-harness 自身の履歴を補助に。cl-mcp は別プロセス検証モードができるまで見送り。 |
 | U3 | 有料 provider の利用と費用上限(Phase 6) | 有料呼び出しはしない。アダプターは偽 transport でテスト。 |
 | U4 | コンテナ実行方式(Phase 5) | docker。 |
 | U5 | legacy CLI の非推奨化の時期(Phase 3) | parity 確認まで据え置き。 |
