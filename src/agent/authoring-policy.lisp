@@ -8,6 +8,8 @@
   (:use #:cl)
   (:import-from #:cl-harness/src/agent/action
                 #:strip-code-fence)
+  (:import-from #:cl-harness/src/agent/projection
+                #:result-status-error-message)
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
@@ -379,9 +381,9 @@ says \"error,\" or NIL when RESULT looks like a clean load. A load-system
 call can fail WITHOUT tripping KERNEL-LAST-ACTION-ERROR: the tool call
 succeeds at the MCP layer and reports the compile failure via this
 status/message shape instead of a protocol-level isError (same shape as
-template-policy's %LOAD-STATUS-ERROR-MESSAGE)."
-  (when (and (hash-table-p result) (equal (gethash "status" result) "error"))
-    (or (gethash "message" result) (%result-text result) "load failed")))
+template-policy's %LOAD-STATUS-ERROR-MESSAGE). Delegates to the shared
+RESULT-STATUS-ERROR-MESSAGE."
+  (result-status-error-message result))
 
 (defun %author-loaded (policy kernel)
   "After loading the authored tests: on a load error regenerate; else run

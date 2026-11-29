@@ -18,6 +18,8 @@
                 #:perform-action)
   (:import-from #:cl-harness/src/agent/oracle
                 #:consult)
+  (:import-from #:cl-harness/src/agent/projection
+                #:result-status-error-message)
   (:import-from #:cl-harness/src/agent/governor
                 #:governor-intervention
                 #:intervention-reason
@@ -130,20 +132,22 @@ counters then rebuild from the same log on resume)."
                :test #'equal)))
 
 (defun %result-error-text (result)
-  "Failure text of an isError tool RESULT, or NIL for success. A
-tool-level failure must reach the policy's next prompt like a
-transport error does (guided live run 6: an invisible failed read sent
-the model into a thinking runaway)."
-  (when (and (hash-table-p result)
-             (multiple-value-bind (value present-p)
-                 (gethash "isError" result)
-               (and present-p value)))
-    (let ((content (gethash "content" result)))
-      (or (when (and content (plusp (length content)))
-            (let ((entry (elt content 0)))
-              (when (hash-table-p entry)
-                (gethash "text" entry))))
-          "tool reported an error"))))
+  "Failure text of a tool RESULT that reported failure, or NIL for success:
+an isError result, or a status:\"error\" one (a load-system compile
+failure, RESULT-STATUS-ERROR-MESSAGE). A tool-level failure must reach the
+policy's next prompt like a transport error does (guided live run 6: an
+invisible failed read sent the model into a thinking runaway)."
+  (or (when (and (hash-table-p result)
+                 (multiple-value-bind (value present-p)
+                     (gethash "isError" result)
+                   (and present-p value)))
+        (let ((content (gethash "content" result)))
+          (or (when (and content (plusp (length content)))
+                (let ((entry (elt content 0)))
+                  (when (hash-table-p entry)
+                    (gethash "text" entry))))
+              "tool reported an error")))
+      (result-status-error-message result)))
 
 (defun %governor-gate (kernel)
   "Run CHECK-GOVERNOR, letting the policy choose the restart via

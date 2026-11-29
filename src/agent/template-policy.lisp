@@ -19,6 +19,8 @@
                 #:kernel-last-verdict)
   (:import-from #:cl-harness/src/agent/oracle
                 #:verdict-pass-p)
+  (:import-from #:cl-harness/src/agent/projection
+                #:result-status-error-message)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
   (:import-from #:cl-harness/src/agent/template-protocol
@@ -514,9 +516,11 @@ cost up to K² snippet calls before parking."
 says \"error\", or NIL when RESULT looks like a clean load. A load-system
 call can fail WITHOUT tripping KERNEL-LAST-ACTION-ERROR: the tool call
 succeeds at the MCP layer and reports the compile failure via this
-status/message shape instead of a protocol-level isError."
-  (when (and (hash-table-p result) (equal (gethash "status" result) "error"))
-    (or (gethash "message" result) (%result-text result) "load failed")))
+status/message shape instead of a protocol-level isError. Delegates to the
+shared RESULT-STATUS-ERROR-MESSAGE (the kernel now also surfaces this shape
+as KERNEL-LAST-ACTION-ERROR; the check stays for results a policy reads
+directly)."
+  (result-status-error-message result))
 
 (defun %verify (policy kernel)
   "After the reload: if load-system errored, the patched body did not build —
