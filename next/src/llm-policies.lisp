@@ -32,7 +32,13 @@
                 #:compile-context
                 #:render-tool-schemas)
   (:import-from #:cl-harness/src/agent/environment
-                #:environment-action-space)
+                #:environment-action-space
+                #:cl-mcp-environment
+                #:environment-project-root)
+  (:import-from #:cl-harness/src/agent/localization
+                #:spectrum-probe-arguments
+                #:failure-mentions
+                #:ledger-probe-seq)
   (:import-from #:cl-harness/src/agent/action
                 #:obtain-action
                 #:action-error-hint
@@ -52,7 +58,10 @@
                 #:last-test
                 #:test-run-failed
                 #:test-run-passed
-                #:clean-verified-p)
+                #:clean-verified-p
+                #:active-failures
+                #:failure-record-test-name
+                #:failure-record-reason)
   (:import-from #:cl-harness/src/agent/change-ledger
                 #:patches
                 #:patch-entry-ok-p
@@ -260,6 +269,13 @@ via %PREEMPT-FINISH-P.  Default no-op.")
   (:method ((policy llm-step-policy))
     nil))
 
+(defgeneric %harness-step (policy kernel)
+  (:documentation "A step the harness takes itself before the agent's next one
+(a decision), or NIL to let the agent choose.")
+  (:method ((policy llm-step-policy) kernel)
+    (declare (ignore kernel))
+    nil))
+
 (defmethod decide ((policy llm-step-policy) kernel)
   (ecase (%policy-state policy)
     (:stepping
@@ -270,7 +286,8 @@ via %PREEMPT-FINISH-P.  Default no-op.")
            (make-decision :kind :consult
                           :oracle (%clean-oracle policy)
                           :reason "green-stop: tests green, mandatory clean gate"))
-         (%llm-step policy kernel)))
+         (or (%harness-step policy kernel)
+             (%llm-step policy kernel))))
     (:clean-gate
      (let ((verdict (kernel-last-verdict kernel)))
        (if (and verdict (verdict-pass-p verdict))
@@ -333,6 +350,12 @@ the observed bottleneck-4 vandalism is a model chasing a phantom red
 by weakening the acceptance mid-fix. Test-scaffold fixes BEFORE any
 source patch (003-missing-import's legitimate flow) stay allowed.
 Pass :protect-test-files nil to opt out.")
+   (localize :initarg :localize :initform t :reader policy-localize-p
+             :documentation "When true (the DEFAULT), the harness runs the
+spectrum probe once, after the red baseline and before the agent's first
+step: the functions the failing tests ran that the passing tests rarely ran
+become the view's Suspects (Phase 3a). It needs the environment's project
+root and rove tests. Pass :localize nil to opt out.")
    (green-stop-spent :initform nil :accessor %green-stop-spent
                      :documentation "Guards green-stop to fire at most
 once per mission: set on the first fire and never cleared.  This both
@@ -431,6 +454,36 @@ mission once a source patch is applied — the failing test defines the ~
 acceptance. Rejected ~A on ~A before dispatch. If the tests look wrong, ~
 re-run them with the canonical run-tests command instead of editing them."
                     tool path)))))))
+
+(defun %project-root (kernel)
+  "The kernel environment's project root as a directory namestring, or NIL."
+  (let ((environment (kernel-environment kernel)))
+    (when (typep environment 'cl-mcp-environment)
+      (let ((root (environment-project-root environment)))
+        (when (and root (plusp (length (namestring root))))
+          (uiop:native-namestring (uiop:ensure-directory-pathname root)))))))
+
+(defmethod %harness-step ((policy guided-policy) kernel)
+  "The spectrum probe, once (Phase 3a): when the tests have failed and no probe
+has run, the harness asks the worker which functions the failing tests ran and
+the passing tests rarely did, and the view lists them as Suspects. Whether it
+ran is read from the world model, so a resumed mission does not run it again."
+  (let* ((world-model (kernel-world-model kernel))
+         (verification (world-model-projection world-model :verification))
+         (localization (world-model-projection world-model :localization))
+         (failures (and verification (active-failures verification)))
+         (names (remove-duplicates (remove nil (mapcar #'failure-record-test-name failures))
+                                   :test #'string-equal))
+         (root (and (policy-localize-p policy) (%project-root kernel))))
+    (when (and root names localization (null (ledger-probe-seq localization)))
+      (make-decision
+       :kind :act
+       :tool "repl-eval"
+       :arguments (spectrum-probe-arguments
+                   :root root
+                   :failing-tests names
+                   :mentions (failure-mentions (mapcar #'failure-record-reason failures)))
+       :reason "localize: the functions the failing tests ran (spectrum probe)"))))
 
 ;; --- Self-directed dial -----------------------------------------------------
 

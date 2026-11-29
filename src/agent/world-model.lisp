@@ -28,6 +28,8 @@
                 #:verification-ledger)
   (:import-from #:cl-harness/src/agent/spec-ledger
                 #:spec-ledger)
+  (:import-from #:cl-harness/src/agent/localization
+                #:localization-ledger)
   (:export #:world-model
            #:make-world-model
            #:make-standard-world-model
@@ -53,8 +55,9 @@
 
 (defun make-standard-world-model (&key extra-projections)
   "World model with the standard projections (:goal, :exploration,
-:changes, :verification, and :spec for cl-spec contract results — empty,
-and invisible in the view, unless a mission runs spec tools).
+:changes, :verification, :spec for cl-spec contract results, and
+:localization for the spectrum probe's suspects — the last two empty, and
+invisible in the view, unless a mission runs spec tools or the probe).
 EXTRA-PROJECTIONS, a plist of key → projection, is prepended — e.g.
 (:governor g) so the governor's counters are folded from the same replayed
 events."
@@ -65,7 +68,8 @@ events."
                  :exploration (make-instance 'exploration-ledger)
                  :changes (make-instance 'change-ledger)
                  :verification (make-instance 'verification-ledger)
-                 :spec (make-instance 'spec-ledger)))))
+                 :spec (make-instance 'spec-ledger)
+                 :localization (make-instance 'localization-ledger)))))
 
 (defun world-model-projection (world-model key)
   "Return the projection registered under KEY, or NIL."

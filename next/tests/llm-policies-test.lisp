@@ -51,6 +51,11 @@
                  :reader dial-edit-fails-p)
    (fixed-p :initarg :fixed-p :initform nil :accessor dial-fixed-p)
    (no-counts-p :initarg :no-counts-p :initform nil :reader dial-no-counts-p)
+   (probe-report :initarg :probe-report :initform nil :reader dial-probe-report
+                 :documentation "When set, tools/list offers repl-eval and a
+repl-eval answers this text on stdout (the spectrum probe's report).")
+   (probe-codes :initform nil :accessor dial-probe-codes
+                :documentation "The code of every repl-eval, newest first.")
    (kill-count :initform 0 :accessor dial-kill-count)))
 
 (defmethod transport-send-request ((transport dial-transport) body)
@@ -69,6 +74,7 @@
                             "{\"name\":\"load-system\"},"
                             "{\"name\":\"run-tests\"},"
                             "{\"name\":\"lisp-edit-form\"},"
+                            (if (dial-probe-report transport) "{\"name\":\"repl-eval\"}," "")
                             "{\"name\":\"lisp-patch-form\"}]}")))
       ((equal method "tools/call")
        (let ((tool (gethash "name" (gethash "params" parsed))))
@@ -97,6 +103,14 @@
                                       "{\"passed\":2,\"failed\":1,"
                                       "\"failed_tests\":[{\"test_name\":"
                                       "\"t-x\",\"reason\":\"boom\"}]}"))))
+                   ((equal tool "repl-eval")
+                    (push (gethash "code" (gethash "arguments" (gethash "params" parsed)))
+                          (dial-probe-codes transport))
+                    (with-output-to-string (out)
+                      (yason:encode (alexandria:plist-hash-table
+                                     (list "stdout" (or (dial-probe-report transport) ""))
+                                     :test #'equal)
+                                    out)))
                    ((equal tool "pool-kill-worker")
                     (incf (dial-kill-count transport))
                     (when (dial-kill-resets-p transport)
@@ -144,6 +158,7 @@
                                          responses prompts-box
                                          transport-var
                                          (transport-args 'nil)
+                                         (environment-args 'nil)
                                          policy-extra-args)
                             &body body)
   (let ((transport (or transport-var (gensym "TRANSPORT"))))
@@ -152,10 +167,11 @@
        (let* ((,transport (apply #'make-instance 'dial-transport
                                  ,transport-args))
               (log (open-event-log log-path))
-              (environment (make-cl-mcp-environment
-                            :client (make-mcp-client ,transport)
-                            :condition :runtime-native
-                            :event-log log))
+              (environment (apply #'make-cl-mcp-environment
+                                  :client (make-mcp-client ,transport)
+                                  :condition :runtime-native
+                                  :event-log log
+                                  ,environment-args))
               (,kernel (make-kernel
                         :environment environment
                         :event-log log
@@ -343,6 +359,49 @@
         (let ((end (- (length prompt) (length +reply-format-line+))))
           (ok (and (plusp end) (string= +reply-format-line+ prompt :start2 end)))))
       (ok (search "Last action error" (first (car prompts)))))))
+
+(defparameter *spectrum-report*
+  (concatenate
+   'string
+   "{\"spectrum\":1,\"failing\":1,\"passing\":2,\"functions\":3,\"ran\":1,"
+   "\"suspects\":[{\"name\":\"S::F\",\"file\":\"src/a.lisp\",\"line\":4,"
+   "\"head\":\"(defun f (x)\",\"ef\":1,\"ep\":0,\"score\":1.0}],\"mentions\":[]}"))
+
+(deftest guided-runs-the-spectrum-probe-once-after-a-red-baseline
+  (let ((prompts (list nil)))
+    (with-dial-kernel (kernel :responses (list *run-tests-json* *finding-json* *give-up-json*)
+                              :transport-args (list :probe-report *spectrum-report*)
+                              :environment-args (list :project-root "/tmp/project")
+                              :prompts-box prompts
+                              :transport-var transport)
+      (ok (eq :given-up (run-kernel kernel)))
+      ;; once, after the red run, with the failing test's name and the root
+      (ok (= 1 (length (dial-probe-codes transport))))
+      (ok (search "(\"t-x\")" (first (dial-probe-codes transport))))
+      (ok (search "\"/tmp/project/\"" (first (dial-probe-codes transport))))
+      ;; the agent's first prompt had no suspects, the later ones list them
+      (let ((in-order (reverse (car prompts))))
+        (ok (= 3 (length in-order)))
+        (ok (not (search "## Suspects" (first in-order))))
+        (ok (search "- src/a.lisp:4 (defun f (x) — run by 1/1 failing, 0/2 passing"
+                    (second in-order)))
+        (ok (search "## Suspects" (third in-order)))))))
+
+(deftest guided-localization-can-be-opted-out
+  (with-dial-kernel (kernel :responses (list *run-tests-json* *give-up-json*)
+                            :transport-args (list :probe-report *spectrum-report*)
+                            :environment-args (list :project-root "/tmp/project")
+                            :policy-extra-args (list :localize nil)
+                            :transport-var transport)
+    (ok (eq :given-up (run-kernel kernel)))
+    (ok (null (dial-probe-codes transport)))))
+
+(deftest guided-localization-needs-a-project-root
+  (with-dial-kernel (kernel :responses (list *run-tests-json* *give-up-json*)
+                            :transport-args (list :probe-report *spectrum-report*)
+                            :transport-var transport)
+    (ok (eq :given-up (run-kernel kernel)))
+    (ok (null (dial-probe-codes transport)))))
 
 (deftest self-directed-happy-path
   (with-dial-kernel (kernel :policy-class 'self-directed-policy

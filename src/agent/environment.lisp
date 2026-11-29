@@ -37,7 +37,8 @@
            #:environment-close
            #:cl-mcp-environment
            #:make-cl-mcp-environment
-           #:environment-event-log))
+           #:environment-event-log
+           #:environment-project-root))
 
 (in-package #:cl-harness/src/agent/environment)
 

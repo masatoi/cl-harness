@@ -79,6 +79,9 @@
                 #:contract-result-failure-reason
                 #:contract-result-replay
                 #:contract-result-seq)
+  (:import-from #:cl-harness/src/agent/localization
+                #:ledger-spectrum
+                #:ledger-probe-error)
   (:export #:compile-context
            #:estimate-tokens
            #:render-tool-schemas))
@@ -304,6 +307,41 @@ invocation was wrong, not the code; use the canonical run-tests command"
                           +pre-patch-note+)))
               (active-failures verification)))))
 
+(defconstant +suspect-limit+ 8
+  "Suspects the view lists from the spectrum probe's report.")
+
+(defun %suspect-lines (localization)
+  "The spectrum probe's report (Phase 3a): the functions the failing tests ran,
+those the passing tests ran least first, then the forms that mention a name a
+failure says is missing. One line when the probe found nothing."
+  (when localization
+    (let ((report (ledger-spectrum localization))
+          (error-text (ledger-probe-error localization)))
+      (cond
+        (error-text
+         (list (format nil "(the spectrum probe found no suspects: ~A)" error-text)))
+        (report
+         (let ((suspects (%take +suspect-limit+ (gethash "suspects" report)))
+               (failing (gethash "failing" report))
+               (passing (gethash "passing" report)))
+           (append
+            (when suspects
+              (cons (format nil "Functions the failing tests ran, those the ~D passing tests ran ~
+least first. Read these forms first, by name:" passing)
+                    (mapcar (lambda (suspect)
+                              (format nil "- ~A:~A ~A — run by ~A/~A failing, ~A/~A passing"
+                                      (gethash "file" suspect) (gethash "line" suspect)
+                                      (gethash "head" suspect)
+                                      (gethash "ef" suspect) failing
+                                      (gethash "ep" suspect) passing))
+                            suspects)))
+            (loop for mention in (gethash "mentions" report)
+                  append (mapcar (lambda (form)
+                                   (format nil "- ~A is missing; ~A:~A mentions it: ~A"
+                                           (gethash "name" mention) (gethash "file" form)
+                                           (gethash "line" form) (gethash "head" form)))
+                                 (gethash "forms" mention))))))))))
+
 (defun %decision-lines (goal)
   (when goal
     (mapcar (lambda (decision)
@@ -501,11 +539,13 @@ never ran a spec tool."
         (exploration (world-model-projection world-model :exploration))
         (changes (world-model-projection world-model :changes))
         (verification (world-model-projection world-model :verification))
-        (spec (world-model-projection world-model :spec)))
+        (spec (world-model-projection world-model :spec))
+        (localization (world-model-projection world-model :localization)))
     (list (cons "Goal" (%goal-lines goal))
           (cons "Verification" (%verification-lines verification changes))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
+          (cons "Suspects" (%suspect-lines localization))
           (cons "Contracts" (%contract-lines spec changes))
           (cons "Decisions" (%decision-lines goal))
           (cons "Findings" (%finding-lines exploration))
@@ -522,10 +562,12 @@ patches; fresh probes only; explicit next-step guidance."
         (exploration (world-model-projection world-model :exploration))
         (changes (world-model-projection world-model :changes))
         (verification (world-model-projection world-model :verification))
-        (spec (world-model-projection world-model :spec)))
+        (spec (world-model-projection world-model :spec))
+        (localization (world-model-projection world-model :localization)))
     (list (cons "Goal" (%take 1 (%goal-lines goal)))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
+          (cons "Suspects" (%suspect-lines localization))
           (cons "Contracts" (%contract-lines spec changes))
           (cons "Recent patches" (%patch-lines changes))
           (cons "Verification"

@@ -75,6 +75,7 @@
                "cl-harness/tests/agent/json-test"
                "cl-harness/tests/agent/judge-test"
                "cl-harness/tests/agent/kernel-test"
+               "cl-harness/tests/agent/localization-test"
                "cl-harness/tests/agent/mcp-client-test"
                "cl-harness/tests/agent/mcp-stdio-test"
                "cl-harness/tests/agent/mission-test"

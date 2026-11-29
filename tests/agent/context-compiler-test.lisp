@@ -445,6 +445,35 @@
                        :result (%hash "passed" 1 "failed" 0 "verdict" "pass"))
     (ng (search "Contracts" (compile-context world-model)))))
 
+(defparameter +spectrum-report+
+  (concatenate
+   'string
+   "{\"spectrum\":1,\"failing\":1,\"passing\":1149,\"functions\":984,\"ran\":28,"
+   "\"suspects\":[{\"name\":\"APP::COMPARED-COMPONENTS\",\"file\":\"src/field-spec.lisp\","
+   "\"line\":254,\"head\":\"(defun compared-components (object test)\",\"ef\":1,\"ep\":3,"
+   "\"score\":0.5}],"
+   "\"mentions\":[{\"name\":\"LAYOUT\",\"forms\":[{\"file\":\"src/call-schema.lisp\","
+   "\"line\":30,\"head\":\"(defclass call-arguments-spec ()\"}]}]}"))
+
+(deftest the-spectrum-probe-report-is-the-suspects-section
+  (let ((*seq* 0)
+        (world-model (make-standard-world-model)))
+    (%feed-interaction world-model "repl-eval"
+                       :arguments (%hash "code" (format nil "~A~%(progn)"
+                                                        cl-harness/src/agent/localization:+spectrum-probe-marker+))
+                       :result (%hash "stdout" (format nil "~A~%" +spectrum-report+)))
+    (let ((view (compile-context world-model)))
+      (ok (search "## Suspects" view))
+      (ok (search "- src/field-spec.lisp:254 (defun compared-components (object test) — run by 1/1 failing, 3/1149 passing"
+                  view))
+      (ok (search "- LAYOUT is missing; src/call-schema.lisp:30 mentions it: (defclass call-arguments-spec ()"
+                  view))
+      ;; the probe is not listed as one of the agent's runtime probes
+      (ok (not (search "## Runtime probes" view))))))
+
+(deftest a-mission-without-the-probe-has-no-suspects-section
+  (ok (not (search "## Suspects" (compile-context (%sample-world-model))))))
+
 (deftest a-load-after-the-patch-points-at-the-next-verify
   ;; 2026-11-29 S1/S2 sweeps: 10 of 16 guided parks were load-system repeated
   ;; five times after a patch — the view's bare "load-system: OK" never said
