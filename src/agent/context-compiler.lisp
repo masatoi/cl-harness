@@ -82,6 +82,10 @@
   (:import-from #:cl-harness/src/agent/localization
                 #:ledger-spectrum
                 #:ledger-probe-error)
+  (:import-from #:cl-harness/src/agent/governor
+                #:governor-max-actions
+                #:governor-action-count
+                #:governor-quiet-run)
   (:export #:compile-context
            #:estimate-tokens
            #:render-tool-schemas))
@@ -342,6 +346,29 @@ least first. Read these forms first, by name:" passing)
                                            (gethash "line" form) (gethash "head" form)))
                                  (gethash "forms" mention))))))))))
 
+(defconstant +quiet-warning-threshold+ 30
+  "Actions since the last edit or test run from which the Budget section warns.
+The completed Phase 2 guided runs read 6 to 46 actions before their first edit,
+most of them under 30; the runs that never edited read until the budget ended
+(74 to 79 actions; 2026-11-30-budget-view-design.md §1).")
+
+(defun %budget-lines (governor)
+  "The Budget section (2026-11-30-budget-view-design.md §2): when GOVERNOR has an
+action budget, the actions used and left, and, once the actions since the last
+edit or test run reach +QUIET-WARNING-THRESHOLD+, a warning that more reading
+will not fix the failure."
+  (when (and governor (governor-max-actions governor))
+    (let ((max-actions (governor-max-actions governor))
+          (used (governor-action-count governor))
+          (quiet (governor-quiet-run governor)))
+      (cons (format nil "- Actions: ~D of ~D used; ~D left."
+                    used max-actions (max 0 (- max-actions used)))
+            (when (>= quiet +quiet-warning-threshold+)
+              (list (format nil "- ~D actions since the last edit or test run. More reading ~
+will not fix the failure: make the edit you believe fixes it (the Suspects and your ~
+findings say where), or give up with a summary of what blocks you."
+                            quiet)))))))
+
 (defun %decision-lines (goal)
   (when goal
     (mapcar (lambda (decision)
@@ -540,8 +567,10 @@ never ran a spec tool."
         (changes (world-model-projection world-model :changes))
         (verification (world-model-projection world-model :verification))
         (spec (world-model-projection world-model :spec))
-        (localization (world-model-projection world-model :localization)))
+        (localization (world-model-projection world-model :localization))
+        (governor (world-model-projection world-model :governor)))
     (list (cons "Goal" (%goal-lines goal))
+          (cons "Budget" (%budget-lines governor))
           (cons "Verification" (%verification-lines verification changes))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
@@ -563,8 +592,10 @@ patches; fresh probes only; explicit next-step guidance."
         (changes (world-model-projection world-model :changes))
         (verification (world-model-projection world-model :verification))
         (spec (world-model-projection world-model :spec))
-        (localization (world-model-projection world-model :localization)))
+        (localization (world-model-projection world-model :localization))
+        (governor (world-model-projection world-model :governor)))
     (list (cons "Goal" (%take 1 (%goal-lines goal)))
+          (cons "Budget" (%budget-lines governor))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
           (cons "Suspects" (%suspect-lines localization))

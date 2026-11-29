@@ -13,6 +13,8 @@
                 #:update-world-model)
   (:import-from #:cl-harness/tests/compat/scenarios
                 #:read-golden)
+  (:import-from #:cl-harness/src/agent/governor
+                #:governor)
   (:import-from #:cl-harness/src/agent/context-compiler
                 #:compile-context
                 #:estimate-tokens
@@ -473,6 +475,34 @@
 
 (deftest a-mission-without-the-probe-has-no-suspects-section
   (ok (not (search "## Suspects" (compile-context (%sample-world-model))))))
+
+(deftest the-budget-section-says-what-is-left-and-warns-of-a-long-quiet-run
+  ;; 2026-11-30-budget-view-design.md §2
+  (let* ((*seq* 0)
+         (governor (make-instance 'governor :max-actions 80))
+         (world-model (make-standard-world-model :extra-projections (list :governor governor))))
+    (dotimes (i 3)
+      (%feed-interaction world-model "lisp-read-file"
+                         :arguments (%hash "path" (format nil "src/f~D.lisp" i))))
+    (let ((view (compile-context world-model)))
+      (ok (search "## Budget" view))
+      (ok (search "- Actions: 3 of 80 used; 77 left." view))
+      (ok (not (search "since the last edit or test run" view))))
+    (dotimes (i 27)
+      (%feed-interaction world-model "clgrep-search"
+                         :arguments (%hash "pattern" (format nil "p~D" i))))
+    (let ((view (compile-context world-model)))
+      (ok (search "- Actions: 30 of 80 used; 50 left." view))
+      (ok (search "- 30 actions since the last edit or test run. More reading will not fix the failure"
+                  view)))
+    (testing "an edit ends the quiet run"
+      (%feed-interaction world-model "lisp-edit-form"
+                         :arguments (%hash "file_path" "src/f0.lisp" "form_type" "defun"
+                                           "form_name" "f" "operation" "replace"
+                                           "content" "(defun f () 1)"))
+      (ok (not (search "since the last edit or test run" (compile-context world-model))))))
+  (testing "without a governor's action budget there is no Budget section"
+    (ok (not (search "## Budget" (compile-context (%sample-world-model)))))))
 
 (deftest a-load-after-the-patch-points-at-the-next-verify
   ;; 2026-11-29 S1/S2 sweeps: 10 of 16 guided parks were load-system repeated

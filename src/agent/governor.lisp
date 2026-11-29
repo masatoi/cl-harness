@@ -45,6 +45,8 @@
            #:governor-max-usd
            #:governor-spent-usd
            #:governor-reserve-usd
+           #:governor-quiet-run
+           #:governor-max-actions
            #:check-governor
            #:reset-governor-progress
            #:governor-intervention
@@ -109,6 +111,11 @@ stalled-verify counters. NIL disables.")
 consecutive actions (1 = no repetition yet).")
    (last-action-signature
     :initform nil :accessor %last-action-signature)
+   (quiet-run
+    :initform 0 :accessor governor-quiet-run
+    :documentation "Actions since the last edit attempt (a patch tool) or test
+run: what the view's Budget section warns about when it grows long
+(2026-11-30-budget-view-design.md).")
    (patched-since-last-verify
     :initform nil :accessor %patched-since-last-verify))
   (:documentation "Progress oracle + budget governor (spec §7/§11)."))
@@ -153,6 +160,10 @@ action for repetition detection."
         (setf (governor-identical-action-run governor) 1
               (%last-action-signature governor) signature)))
   (let ((tool (interaction-tool interaction)))
+    (if (or (member tool +patch-tool-names+ :test #'string=)
+            (string= tool "run-tests"))
+        (setf (governor-quiet-run governor) 0)
+        (incf (governor-quiet-run governor)))
     (cond
       ((member tool +patch-tool-names+ :test #'string=)
        (incf (governor-patch-count governor))

@@ -27,6 +27,7 @@
                 #:governor-breaches
                 #:governor-started
                 #:governor-spent-usd
+                #:governor-quiet-run
                 #:check-governor
                 #:reset-governor-progress
                 #:progress-stalled
@@ -214,6 +215,20 @@
                                                        "usd" 50d0 "reserve_usd" 1d0)
                                                 :seq 1))
       (ok (null (governor-breaches governor))))))
+
+(deftest the-quiet-run-counts-actions-since-an-edit-or-a-test-run
+  ;; 2026-11-30-budget-view-design.md §2
+  (let ((governor (make-instance 'governor)))
+    (dotimes (i 3)
+      (apply-interaction governor (%interaction "lisp-read-file" :seq (+ 2 i)
+                                                :arguments (%hash "name_pattern" (format nil "f~D" i)))))
+    (ok (= 3 (governor-quiet-run governor)))
+    (apply-interaction governor (%interaction "lisp-edit-form" :seq 10))
+    (ok (zerop (governor-quiet-run governor)) "an edit ends the run")
+    (apply-interaction governor (%interaction "clgrep-search" :seq 11))
+    (ok (= 1 (governor-quiet-run governor)))
+    (apply-interaction governor (%interaction "run-tests" :seq 12 :result (%hash "failed" 1)))
+    (ok (zerop (governor-quiet-run governor)) "so does a test run")))
 
 (deftest evaluate-reports-breaches
   (let ((governor (make-instance 'governor
