@@ -146,6 +146,55 @@ path lies under one of ENV's protected directories, else NIL."
                 when (uiop:subpathp target directory)
                   return (cons path protected)))))))
 
+(defun %first-form-start (text)
+  "Index of the first character of TEXT outside whitespace and ; comments."
+  (let ((index 0)
+        (length (length text)))
+    (loop
+      (cond ((>= index length) (return index))
+            ((member (char text index) '(#\Space #\Tab #\Newline #\Return #\Page))
+             (incf index))
+            ((char= (char text index) #\;)
+             (let ((newline (position #\Newline text :start index)))
+               (setf index (if newline (1+ newline) length))))
+            (t (return index))))))
+
+(defun %head-operator (text)
+  "The operator of the first form in TEXT, lower-cased and without a package
+qualifier, or NIL when TEXT does not start with a list."
+  (let ((start (%first-form-start text)))
+    (when (and (< start (length text)) (char= (char text start) #\())
+      (let* ((token-start (1+ start))
+             (token-end (or (position-if (lambda (c)
+                                           (member c '(#\Space #\Tab #\Newline #\Return
+                                                       #\( #\) #\")))
+                                         text :start token-start)
+                            (length text)))
+             (token (string-downcase (subseq text token-start token-end)))
+             (colon (position #\: token :from-end t)))
+        (if colon (subseq token (1+ colon)) token)))))
+
+(defun %body-only-replace (tool-name arguments)
+  "Refusal reason when ARGUMENTS ask lisp-edit-form to REPLACE a definition
+with content that is not a definition of the same kind — typically a bare
+body — else NIL. cl-mcp accepts such a call and puts the content in place of
+the whole definition, so the definition vanishes from the file while the
+image keeps the old one (2026-11-29 S2 sweep). A rename (another name, same
+kind of definition) is allowed."
+  (when (string= tool-name "lisp-edit-form")
+    (let ((operation (gethash "operation" arguments))
+          (form-type (gethash "form_type" arguments))
+          (content (gethash "content" arguments)))
+      (when (and (equal operation "replace") (stringp form-type) (stringp content)
+                 (uiop:string-prefix-p "def" (string-downcase form-type)))
+        (let ((head (%head-operator content))
+              (wanted (let ((type (string-downcase form-type)))
+                        (subseq type (1+ (or (position #\: type :from-end t) -1))))))
+          (unless (equal head wanted)
+            (format nil "content must be the complete (~A ~A ...) form: a replace puts ~
+content in place of the whole definition, and this content ~:[is not a form~;~:*starts ~
+with (~A ...)~]" wanted (gethash "form_name" arguments) head)))))))
+
 (defun make-cl-mcp-environment (&key client command
                                      (condition :runtime-native)
                                      rules event-log
@@ -207,7 +256,11 @@ dispatch."
                :tool tool-name
                :mode (action-space-mode space)
                :reason (format nil "~A is under a protected path (~A): the files ~
-this mission is judged by are frozen" (car protected) (cdr protected))))))
+this mission is judged by are frozen" (car protected) (cdr protected)))))
+    (let ((body-only (%body-only-replace tool-name arguments)))
+      (when body-only
+        (error 'action-not-allowed :tool tool-name :mode (action-space-mode space)
+                                   :reason body-only))))
   (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
     (setf arguments stripped)
     (%emit env :action (let ((payload (alexandria:plist-hash-table

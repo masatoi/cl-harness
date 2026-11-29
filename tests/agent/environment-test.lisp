@@ -166,6 +166,35 @@ splices the scripted fragment for the request's method."))
         (ng (nth-value 1 (gethash "allow_unparseable_overwrite" arguments)))
         (ok (member "agent_id" (gethash "dropped_arguments" action) :test #'equal))))))
 
+(deftest a-body-only-replace-is-refused-before-it-destroys-a-definition
+  ;; cl-mcp (every version measured) accepts a lisp-edit-form replace whose
+  ;; content is a bare body such as (format nil ...) and puts it in place of
+  ;; the whole defun; the definition is gone from the file while the image
+  ;; keeps the old one (2026-11-29 S2 sweep, 006). Refuse it with a reason.
+  (let ((env (%make-scripted-env)))
+    (flet ((refusal (operation content &optional (form-type "defun"))
+             (handler-case
+                 (progn (perform-action env "lisp-edit-form"
+                                        (alexandria:plist-hash-table
+                                         (list "file_path" "src/main.lisp"
+                                               "form_type" form-type
+                                               "form_name" "describe-pair"
+                                               "operation" operation
+                                               "content" content)
+                                         :test #'equal))
+                        nil)
+               (action-not-allowed (c) (princ-to-string c)))))
+      (let ((reason (refusal "replace" "(format nil \"(~A and ~A)\" a b)")))
+        (ok (search "complete" reason))
+        (ok (search "defun" reason)))
+      (ok (refusal "replace" "  ;; note
+ (format nil \"x\")"))
+      (ng (refusal "replace" "(defun describe-pair (a b) (format nil \"(~A and ~A)\" a b))"))
+      (ng (refusal "replace" "(DEFUN describe-pair (a b) b)") "case-insensitive head")
+      (ng (refusal "replace" "(defmethod area ((s square)) 1)" "defmethod"))
+      (ng (refusal "insert_after" "(format nil \"x\")") "inserts may add any form")
+      (ng (refusal "replace" "(cl:defun describe-pair (a b) b)") "a qualified head is fine"))))
+
 (deftest mcp-error-is-recorded-then-resignaled
   (with-log-path (path)
     (let* ((log (open-event-log path))
