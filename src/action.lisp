@@ -112,6 +112,23 @@ is also dropped. TEXT without fences is returned unchanged."
               (subseq inner (1+ nl))
               inner)))))
 
+(defun %parse-keeping-false (json)
+  "JSON parsed by yason, with true read as T and false as YASON:FALSE.
+yason's default reads false as NIL and writes NIL back as null, which cl-mcp
+rejects for a boolean argument (since af1e611, 2026-11): a model's false must
+reach cl-mcp as false. Every reader of a parsed action tests strings, never a
+boolean argument, so YASON:FALSE stays on the wire."
+  (labels ((walk (value)
+             (cond ((eq value 'yason:true) t)
+                   ((hash-table-p value)
+                    (maphash (lambda (key item) (setf (gethash key value) (walk item))) value)
+                    value)
+                   ((consp value) (mapcar #'walk value))
+                   ((and (vectorp value) (not (stringp value))) (map 'vector #'walk value))
+                   (t value))))
+    (walk (let ((yason:*parse-json-booleans-as-symbols* t))
+            (yason:parse json)))))
+
 (defparameter +envelope-keys+
   '("type" "tool" "thought" "arguments" "status" "summary"
     "hypothesis" "probe" "finding" "decision"
@@ -139,7 +156,7 @@ declares an unknown TYPE, or is missing a required field for its variant."
   (check-type text string)
   (let* ((stripped (strip-code-fence text))
          (parsed
-          (handler-case (yason:parse stripped)
+          (handler-case (%parse-keeping-false stripped)
             (error (c)
               (error 'action-parse-error
                      :message (format nil "JSON decode failed: ~A" c)

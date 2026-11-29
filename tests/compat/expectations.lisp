@@ -264,7 +264,27 @@ delete undoes an insert" label)
             (result-error-p (%interaction provider "overwrite-lisp-refused" "fs-write-file")))
         "fs-write-file over an existing .lisp file is refused (a JSON-RPC error up to 3.3)")
     (ng (result-error-p (%interaction provider "insert-form" "lisp-edit-form")))
-    (ng (result-error-p (%interaction provider "delete-form" "lisp-edit-form")))))
+    (ng (result-error-p (%interaction provider "delete-form" "lisp-edit-form"))))
+  (testing (format nil "[~A] E16 a model's false reaches cl-mcp as false" label)
+    ;; PARSE-JSON reads JSON false, null and [] alike as NIL and yason writes
+    ;; NIL as null, which cl-mcp refuses for a boolean since af1e611 (2026-11):
+    ;; the environment rewrites each argument by the type tools/list declares
+    ;; (2026-11-29 Phase 2 pilot: a quarter of legacy's calls were refused).
+    (let* ((tools (coerce (gethash "tools" (%result provider "tools-list")) 'list))
+           (read-file (find "lisp-read-file" tools
+                            :key (lambda (d) (gethash "name" d)) :test #'equal))
+           (types (cl-harness/src/agent/environment::%descriptor-property-types read-file))
+           (wire (cl-harness/src/agent/environment::%normalize-wire-arguments
+                  (cl-harness/src/agent/json:parse-json
+                   "{\"path\":\"src/add.lisp\",\"collapsed\":false}")
+                  types)))
+      (ok (equal "boolean" (and types (gethash "collapsed" types)))
+          "lisp-read-file declares collapsed a boolean")
+      (ok (eq 'yason:false (gethash "collapsed" wire)) "the model's false goes out as false"))
+    (when (%response provider "read-collapsed-false") ; captured for this label
+      (ng (%error-message provider "read-collapsed-false"))
+      (ng (result-error-p (%interaction provider "read-collapsed-false" "lisp-read-file"))
+          "cl-mcp reads a file with collapsed false"))))
 
 ;;; --- spec suite ---------------------------------------------------------------------
 

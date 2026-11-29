@@ -26,6 +26,8 @@
                 #:action-space-mode)
   (:import-from #:cl-harness/src/agent/event-log
                 #:emit-event)
+  (:import-from #:cl-harness/src/agent/json
+                #:parse-json)
   (:export #:action-not-allowed
            #:action-not-allowed-tool
            #:action-not-allowed-mode
@@ -69,7 +71,9 @@ may invoke — the policy-filtered action space."))
    "Invoke TOOL-NAME with ARGUMENTS (a hash-table) in ENV and return
 the tools/call result hash-table. Signals ACTION-NOT-ALLOWED when the
 action space denies TOOL-NAME. Records :action and :observation events
-when ENV carries an event log."))
+when ENV carries an event log. Harness-owned arguments are dropped and the
+rest go out with the JSON types the tool's schema declares (a model's false
+must not reach cl-mcp as null); the :action event lists both changes."))
 
 (defgeneric environment-close (env)
   (:documentation "Release ENV's resources (subprocess, streams)."))
@@ -116,6 +120,104 @@ is returned unchanged (EQ) when nothing is dropped."
                        (setf (gethash key copy) value)))
                    arguments)
           (values copy dropped))
+        (values arguments nil))))
+
+(defun %descriptor-property-types (descriptor)
+  "Hash-table from each property of tools/list DESCRIPTOR's input schema to
+its declared JSON type (\"boolean\", \"integer\", ...), or NIL when DESCRIPTOR
+has no schema. A property whose type is not a single string is left out."
+  (let* ((schema (and (hash-table-p descriptor) (gethash "inputSchema" descriptor)))
+         (properties (and (hash-table-p schema) (gethash "properties" schema))))
+    (when (hash-table-p properties)
+      (let ((types (make-hash-table :test #'equal)))
+        (maphash (lambda (name property)
+                   (let ((type (and (hash-table-p property) (gethash "type" property))))
+                     (when (stringp type)
+                       (setf (gethash name types) type))))
+                 properties)
+        types))))
+
+(defun %tool-property-types (env tool-name)
+  "%DESCRIPTOR-PROPERTY-TYPES of TOOL-NAME's descriptor in ENV's tools/list."
+  (%descriptor-property-types (find tool-name (environment-tools env)
+                                    :key #'%tool-descriptor-name :test #'equal)))
+
+(defun %integer-literal (string)
+  "The integer STRING spells (an optional sign and decimal digits, spaces
+around them allowed), or NIL."
+  (let* ((text (string-trim '(#\Space #\Tab) string))
+         (digits (if (and (plusp (length text)) (find (char text 0) "+-"))
+                     (subseq text 1)
+                     text)))
+    (when (and (plusp (length digits)) (every #'digit-char-p digits))
+      (parse-integer text))))
+
+(defun %json-array-literal (string)
+  "(values ITEMS T) when STRING is a JSON array (its items as a list), else NIL."
+  (when (eql 0 (position #\[ (string-left-trim '(#\Space #\Tab) string)))
+    (handler-case
+        (let ((items (parse-json string)))
+          (when (listp items)
+            (values items t)))
+      (error () nil))))
+
+(defun %wire-value (value type)
+  "(values WIRE-VALUE CHANGE) for an argument VALUE whose schema declares TYPE.
+CHANGE is NIL when VALUE goes out as it is, :OMIT when the argument must be
+left out, or a short note on the rewrite."
+  (cond
+    ((null type) (values value nil))
+    ((null value)
+     (if (equal type "boolean")
+         (values 'yason:false "nil -> false")
+         (values nil :omit)))
+    ((not (stringp value)) (values value nil))
+    ((equal type "integer")
+     (let ((integer (%integer-literal value)))
+       (if integer
+           (values integer "string -> integer")
+           (values value nil))))
+    ((equal type "boolean")
+     (cond ((string-equal value "true") (values t "string -> boolean"))
+           ((string-equal value "false") (values 'yason:false "string -> boolean"))
+           (t (values value nil))))
+    ((equal type "array")
+     (multiple-value-bind (items array-p) (%json-array-literal value)
+       (cond ((not array-p) (values value nil))
+             (items (values items "string -> array"))
+             (t (values nil :omit)))))
+    (t (values value nil))))
+
+(defun %normalize-wire-arguments (arguments types)
+  "(values WIRE-ARGUMENTS CHANGES): ARGUMENTS as cl-mcp must receive them, given
+TYPES (see %TOOL-PROPERTY-TYPES), and a hash-table of the rewritten keys (NIL
+when nothing changed; ARGUMENTS is then returned EQ).
+
+A model's arguments are decoded by PARSE-JSON, which reads JSON false, null and
+[] alike as NIL, and yason writes NIL back as null. cl-mcp rejects null for a
+boolean (since af1e611, 2026-11), so a NIL under a boolean property goes out
+as false. Under any other declared type a NIL is left out, so cl-mcp's default
+applies, as it did when cl-mcp still read a null as an absent argument. A
+string that spells the declared integer, boolean or array (\"40\", \"true\",
+\"[\\\"defun\\\"]\") is sent as that value. A key the schema does not declare goes
+out as it came."
+  (let ((copy nil)
+        (changes nil))
+    (when types
+      (maphash (lambda (key value)
+                 (multiple-value-bind (wire change) (%wire-value value (gethash key types))
+                   (when change
+                     (unless copy
+                       (setf copy (alexandria:copy-hash-table arguments)
+                             changes (make-hash-table :test #'equal)))
+                     (if (eq change :omit)
+                         (progn (remhash key copy)
+                                (setf (gethash key changes) "nil -> omitted"))
+                         (setf (gethash key copy) wire
+                               (gethash key changes) change)))))
+               arguments))
+    (if copy
+        (values copy changes)
         (values arguments nil))))
 
 (defun %spawn-command (command tool-groups)
@@ -262,13 +364,17 @@ is judged by are frozen" (car protected) (cdr protected))
              :tool tool-name
              :mode (action-space-mode space)))
     (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
-      (setf arguments stripped)
-      (%emit env :action (let ((payload (alexandria:plist-hash-table
-                                         (list "tool" tool-name "arguments" arguments)
-                                         :test #'equal)))
-                           (when dropped
-                             (setf (gethash "dropped_arguments" payload) dropped))
-                           payload)))
+      (multiple-value-bind (wire normalized)
+          (%normalize-wire-arguments stripped (%tool-property-types env tool-name))
+        (setf arguments wire)
+        (%emit env :action (let ((payload (alexandria:plist-hash-table
+                                           (list "tool" tool-name "arguments" arguments)
+                                           :test #'equal)))
+                             (when dropped
+                               (setf (gethash "dropped_arguments" payload) dropped))
+                             (when normalized
+                               (setf (gethash "normalized_arguments" payload) normalized))
+                             payload))))
     ;; A refused write IS an attempted patch that failed: recorded as an
     ;; error observation, so the governor counts it (a model repeating it
     ;; stalls and is parked or demoted) and the log shows the attempt.

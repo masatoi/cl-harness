@@ -171,6 +171,78 @@ splices the scripted fragment for the request's method."))
         (ng (nth-value 1 (gethash "allow_unparseable_overwrite" arguments)))
         (ok (member "agent_id" (gethash "dropped_arguments" action) :test #'equal))))))
 
+(defclass recording-transport (scripted-transport)
+  ((bodies :initform nil :accessor recorded-bodies
+           :documentation "Request bodies, most recent first."))
+  (:documentation "A scripted transport that keeps every request it is sent."))
+
+(defmethod transport-send-request :before ((transport recording-transport) body)
+  (push body (recorded-bodies transport)))
+
+(defparameter *typed-tools-script*
+  (list (cons "initialize" "\"result\":{\"protocolVersion\":\"2025-06-18\"}")
+        (cons "tools/list"
+              (concatenate
+               'string
+               "\"result\":{\"tools\":["
+               "{\"name\":\"lisp-read-file\",\"inputSchema\":{\"type\":\"object\","
+               "\"properties\":{\"path\":{\"type\":\"string\"},"
+               "\"collapsed\":{\"type\":\"boolean\"},\"offset\":{\"type\":\"integer\"},"
+               "\"name_pattern\":{\"type\":\"string\"}}}},"
+               "{\"name\":\"clgrep-search\",\"inputSchema\":{\"type\":\"object\","
+               "\"properties\":{\"pattern\":{\"type\":\"string\"},"
+               "\"recursive\":{\"type\":\"boolean\"},\"form_types\":{\"type\":\"array\"}}}}]}"))
+        (cons "tools/call"
+              "\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"))
+  "cl-mcp's tools/list with input schemas: the types the wire values must have.")
+
+(defun %sent-arguments (transport)
+  "The arguments of the last tools/call TRANSPORT was sent, read with JSON
+false kept apart from null."
+  (let ((request (yason:parse (first (recorded-bodies transport))
+                              :json-booleans-as-symbols t)))
+    (gethash "arguments" (gethash "params" request))))
+
+(deftest a-models-false-reaches-cl-mcp-as-false
+  ;; PARSE-JSON reads JSON false, null and [] alike as NIL, and yason writes NIL
+  ;; back as null. cl-mcp reads null for a boolean as an error since af1e611
+  ;; (2026-11: "collapsed must be boolean"), so a model's collapsed:false
+  ;; failed outright (2026-11-29 Phase 2 pilot: 51 of legacy's 200 calls and
+  ;; 26 of guided's 635). The schema of the tool says which NIL is which.
+  (with-log-path (path)
+    (let* ((log (open-event-log path))
+           (transport (make-instance 'recording-transport :script *typed-tools-script*))
+           (env (make-cl-mcp-environment :client (make-mcp-client transport)
+                                         :event-log log)))
+      (perform-action env "lisp-read-file"
+                      (cl-harness/src/agent/json:parse-json
+                       "{\"path\":\"src/a.lisp\",\"collapsed\":false,\"name_pattern\":null,
+                         \"offset\":\"40\",\"invented\":null}"))
+      (let ((sent (%sent-arguments transport)))
+        (ok (eq 'yason:false (gethash "collapsed" sent)) "a boolean NIL is sent as false")
+        (ng (nth-value 1 (gethash "name_pattern" sent)) "a null string is left out")
+        (ok (eql 40 (gethash "offset" sent)) "an integer written as a string is an integer")
+        (ok (equal "src/a.lisp" (gethash "path" sent)))
+        (ok (nth-value 1 (gethash "invented" sent))
+            "a key the schema does not declare is passed on as it came"))
+      (let ((normalized (gethash "normalized_arguments"
+                                 (event-payload (first (read-events path))))))
+        (ok (hash-table-p normalized) "the action event records every rewrite")
+        (ok (equal '("collapsed" "name_pattern" "offset")
+                   (sort (alexandria:hash-table-keys normalized) #'string<))))
+      (perform-action env "clgrep-search"
+                      (cl-harness/src/agent/json:parse-json
+                       "{\"pattern\":\"x\",\"recursive\":true,\"form_types\":\"[\\\"defun\\\"]\"}"))
+      (let ((sent (%sent-arguments transport)))
+        (ok (eq 'yason:true (gethash "recursive" sent)))
+        (ok (equalp #("defun") (coerce (gethash "form_types" sent) 'vector))
+            "an array written as a JSON string is an array"))
+      (perform-action env "clgrep-search"
+                      (cl-harness/src/agent/json:parse-json
+                       "{\"pattern\":\"x\",\"form_types\":[]}"))
+      (ng (nth-value 1 (gethash "form_types" (%sent-arguments transport)))
+          "an empty array (read as NIL) is left out: cl-mcp's default applies"))))
+
 (deftest a-body-only-replace-is-refused-before-it-destroys-a-definition
   ;; cl-mcp (every version measured) accepts a lisp-edit-form replace whose
   ;; content is a bare body such as (format nil ...) and puts it in place of

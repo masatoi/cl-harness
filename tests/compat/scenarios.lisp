@@ -90,7 +90,10 @@ contract fixture tests/compat/fixtures/clamp.")
             ("operation" . "insert_after") ("content" . "(defun clh-compat-probe () :probe)")))
     (:name "delete-form" :tool "lisp-edit-form" :settle t
      :args (("file_path" . (:path "src/add.lisp")) ("form_type" . "defun")
-            ("form_name" . "clh-compat-probe") ("operation" . "delete"))))
+            ("form_name" . "clh-compat-probe") ("operation" . "delete")))
+    ;; a boolean false as the harness sends a model's false (E16)
+    (:name "read-collapsed-false" :tool "lisp-read-file"
+     :args (("path" . (:path "src/add.lisp")) ("collapsed" . yason:false))))
   "Agent-loop shapes on the smoke fixture, in state order: red → broken
 edits (undefined variable, reader error) → fix → clean image → error shapes.")
 
