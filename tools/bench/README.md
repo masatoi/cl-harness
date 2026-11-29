@@ -61,7 +61,33 @@ extends an experiment. Alternate two experiments one repetition at a time
 | `template` | blind: stub discovery over `src/*.lisp`, then the diagnosis dispatcher | 300 actions, no stall limits (the FSM's K=3 + park bounds futility) | max_tokens 2048 |
 
 The issue text is each fixture's `task.json` `issue`, verbatim. Every next
-mission runs `:runtime-native`; the cl-spec tool group is not enabled.
+mission runs `:runtime-native`; with `--acceptance tests` (the default) the
+cl-spec tool group is not enabled.
+
+## Contracts (fixtures 018–023)
+
+A `task.json` with a `"contracts"` object names a cl-spec spec system, the
+function specs / properties that must verify, a seed, a trial budget and the
+directories to freeze. Two families:
+
+- **F-A** (018 clamp, 019 percent, 020 dedupe): a Rove test and the contract
+  both catch the bug.
+- **F-B** (021 max-of, 022 safe-div, 023 sum-positive): the example tests pass;
+  only the contract catches the bug. Under tests-only acceptance a DONE here
+  is a *silent wrong completion*.
+
+`--acceptance contracts` (next dials only) enables the tool group, freezes the
+contract files, captures the digest baseline before the mission and ANDs the
+contracts into every gate. Whatever the acceptance, a contract task is graded
+after the mission on a copy whose `tests/` and `specs/` are restored from the
+fixture, in a fresh cl-mcp, under the mission seed and a hidden seed
+(`grade_*`, `silent_wrong_completion` in `metadata.json`). Reference solutions
+live in each fixture's `reference/` (never copied into a sandbox);
+`tools/bench/calibrate.lisp` re-checks every family's start state and
+reference before a fixture is trusted.
+
+`CLH_BENCH_DRY_RUN=1` replaces the model (claim a fix, then give up) to
+exercise the plumbing without touching the endpoint.
 
 ## Outcome codes
 

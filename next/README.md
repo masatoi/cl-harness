@@ -570,6 +570,59 @@ scripted）が give-up した時に自動でここへ落ちます（§1 の demo
 
 ---
 
+## 8.5 cl-spec の契約を受入条件にする（2026-11-29〜）
+
+テストに加えて、[cl-spec](https://github.com/masatoi/cl-spec) の契約
+（`defspec-function` = 1 関数の入出力の約束、`defproperty` = 法則）を mission の
+受入条件にできます。ゲートは「同じ fresh image でテストが緑 **かつ** 契約が verified」
+になり、失敗した契約は**縮小済みの反例**（例: `NUMBERS=(-1)`）と seed つきで
+モデルの view に出ます。設計: [`../docs/superpowers/specs/2026-11-29-cl-spec-oracle-design.md`](../docs/superpowers/specs/2026-11-29-cl-spec-oracle-design.md)。
+
+前提: 契約は別システム（慣習として `<system>/specs`、`specs/` 以下）に置き、
+cl-spec 1.0 系と `cl-spec/check-it` が ASDF から見えること。cl-mcp の spec ツールは
+**オプションのツールグループ**なので、サーバーを `MCP_ENABLE_TOOL_GROUPS=cl-spec` で
+起動します（`make-cl-mcp-environment :tool-groups '("cl-spec")` が付けます）。
+
+```lisp
+;; 1. 受入条件: どの契約が verified でなければならないか（seed は固定して記録）
+(defparameter *acceptance*
+  (cl-harness-agent:contract-acceptance
+   :spec-system "my-app/specs"
+   :functions '("my-app/src/main::max-of")
+   :properties '()
+   :seed "42" :trials 200))
+
+;; 2. environment: ツールグループ有効化、契約ファイルを凍結、開始前に baseline
+(defun environment-factory (mission log)
+  (declare (ignore mission))
+  (let ((env (make-cl-mcp-environment
+              :condition :runtime-native :event-log log
+              :tool-groups '("cl-spec")
+              :project-root *project-root*
+              :protected-paths '("specs/"))))   ; 契約を書き換えるパッチは dispatch 前に拒否
+    ;; 契約の definition_digest を記録（最終ゲートで一致を要求 = 弱めた契約は不合格）。
+    ;; このイベントで開始時点の反例が最初の view に載る。
+    (cl-harness-agent:capture-contract-baseline (first (funcall *acceptance* :incremental)) env)
+    env))
+
+;; 3. policy: どのダイヤルも :acceptance-oracles-fn を受け取る
+(defun policy-factory (mission)
+  (declare (ignore mission))
+  (make-instance 'guided-policy
+                 :system *system* :test-system *test-system*
+                 :step-fn *step-fn* :clear-fasls t
+                 :acceptance-oracles-fn *acceptance*))
+```
+
+- 合格は正の証拠だけ: batch が `completed` かつ `verified`、要求した全契約が passed かつ
+  verified、digest が baseline と一致。`skipped`・`timeout`・試行 0・未登録名・
+  ツールグループ無効はすべて不合格です（理由つき）。
+- 凍結された契約ファイルへの書き込みは、失敗パッチとして記録・計数されます
+  （繰り返すモデルは governor が park / demote）。
+- ベンチ: `tools/bench/sweep.sh --acceptance contracts`（fixture 018〜023）。
+  契約つき fixture は mission 後に、テストと契約を fixture 原本に戻したコピーで、
+  mission の seed と非公開の seed の両方で独立採点されます（`tools/bench/README.md`）。
+
 ## 9. トラブルシューティング（実機由来）
 
 - **`:parked` "consecutive failed patches"**: モデルがパッチツールの引数スキーマを
