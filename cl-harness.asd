@@ -79,6 +79,8 @@
                "cl-harness/tests/agent/mcp-client-test"
                "cl-harness/tests/agent/mcp-stdio-test"
                "cl-harness/tests/agent/mission-test"
+               "cl-harness/tests/agent/mission-spec-test"
+               "cl-harness/tests/agent/mission-report-test"
                "cl-harness/tests/agent/mission-runner-test"
                "cl-harness/tests/agent/model-test"
                "cl-harness/tests/agent/model-profile-test"

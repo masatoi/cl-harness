@@ -1,0 +1,95 @@
+(defpackage #:cl-harness/tests/agent/mission-spec-test
+  (:use #:cl #:rove)
+  (:import-from #:cl-harness/src/agent/json
+                #:parse-json)
+  (:import-from #:cl-harness/src/agent/mission-spec
+                #:mission-spec-error
+                #:mission-spec-error-message
+                #:parse-mission-spec
+                #:read-mission-spec
+                #:mission-spec-id
+                #:mission-spec-goal
+                #:mission-spec-project
+                #:mission-spec-system
+                #:mission-spec-test-system
+                #:mission-spec-acceptance-tests
+                #:mission-spec-contracts
+                #:mission-spec-scope
+                #:mission-spec-protected
+                #:mission-spec-keep-api
+                #:mission-spec-budget-actions
+                #:mission-spec-budget-minutes))
+
+(in-package #:cl-harness/tests/agent/mission-spec-test)
+
+(defparameter +full-spec+
+  "{\"id\": \"cache-eviction\",
+    \"goal\": \"The LRU cache evicts the newest entry.\",
+    \"project\": \"/home/me/src/my-app\",
+    \"system\": \"my-app\", \"test_system\": \"my-app/tests\",
+    \"acceptance\": {\"tests\": [\"my-app/tests/cache-test::evicts-the-oldest-entry\"],
+                     \"contracts\": {\"spec_system\": \"my-app/specs\"}},
+    \"scope\": [\"src/cache.lisp\", \"src/lru/**\"],
+    \"protected\": [\"tests/\", \"specs/\"],
+    \"keep_api\": [\"my-app\"],
+    \"budget\": {\"actions\": 120, \"minutes\": 45}}")
+
+(defun %spec (json)
+  (parse-mission-spec (parse-json json)))
+
+(defun %error-message (json)
+  "The MISSION-SPEC-ERROR message JSON's spec gets, or NIL when it parses."
+  (handler-case (progn (%spec json) nil)
+    (mission-spec-error (condition) (mission-spec-error-message condition))))
+
+(defun %minimal (&rest more)
+  "A minimal spec's JSON with MORE \"key\": value pairs (strings) added."
+  (format nil "{\"id\": \"m1\", \"goal\": \"g\", \"project\": \"/p\", \"system\": \"s\", ~
+               \"test_system\": \"s/tests\"~{, ~A~}}" more))
+
+(deftest a-full-spec-parses
+  (let ((spec (%spec +full-spec+)))
+    (ok (equal "cache-eviction" (mission-spec-id spec)))
+    (ok (equal "The LRU cache evicts the newest entry." (mission-spec-goal spec)))
+    (ok (equal "/home/me/src/my-app/" (mission-spec-project spec)))
+    (ok (equal '("my-app" "my-app/tests")
+               (list (mission-spec-system spec) (mission-spec-test-system spec))))
+    (ok (equal '("my-app/tests/cache-test::evicts-the-oldest-entry")
+               (mission-spec-acceptance-tests spec)))
+    (ok (equal "my-app/specs" (gethash "spec_system" (mission-spec-contracts spec))))
+    (ok (equal '("src/cache.lisp" "src/lru/**") (mission-spec-scope spec)))
+    (ok (equal '("tests/" "specs/") (mission-spec-protected spec)))
+    (ok (equal '("my-app") (mission-spec-keep-api spec)))
+    (ok (equal '(120 45) (list (mission-spec-budget-actions spec)
+                               (mission-spec-budget-minutes spec))))))
+
+(deftest a-minimal-spec-gets-the-defaults
+  (let ((spec (%spec (%minimal))))
+    (ok (null (mission-spec-acceptance-tests spec)))
+    (ok (null (mission-spec-contracts spec)))
+    (ok (null (mission-spec-scope spec)))
+    (ok (equal '("tests/") (mission-spec-protected spec)))
+    (ok (null (mission-spec-keep-api spec)))
+    (ok (equal '(80 30) (list (mission-spec-budget-actions spec)
+                              (mission-spec-budget-minutes spec))))))
+
+(deftest a-bad-spec-says-which-field
+  (ok (search "goal" (%error-message "{\"id\": \"m1\", \"project\": \"/p\", \"system\": \"s\",
+                                        \"test_system\": \"s/tests\"}")))
+  ;; a misspelt key is an error, not silently ignored
+  (ok (search "acceptence" (%error-message (%minimal "\"acceptence\": {}"))))
+  (ok (search "id" (%error-message "{\"id\": \"Bad Id\", \"goal\": \"g\", \"project\": \"/p\",
+                                      \"system\": \"s\", \"test_system\": \"s/tests\"}")))
+  (ok (search "project" (%error-message "{\"id\": \"m1\", \"goal\": \"g\", \"project\": \"rel/dir\",
+                                           \"system\": \"s\", \"test_system\": \"s/tests\"}")))
+  (ok (search "acceptance.tests"
+              (%error-message (%minimal "\"acceptance\": {\"tests\": [\"no-package\"]}"))))
+  (ok (search "scope" (%error-message (%minimal "\"scope\": [\"../outside\"]"))))
+  (ok (search "budget.actions" (%error-message (%minimal "\"budget\": {\"actions\": 0}"))))
+  (ok (search "budget" (%error-message (%minimal "\"budget\": {\"turns\": 3}")))))
+
+(deftest read-mission-spec-reads-a-file
+  (uiop:with-temporary-file (:stream out :pathname path :type "json")
+    (write-string +full-spec+ out)
+    (finish-output out)
+    (ok (equal "cache-eviction" (mission-spec-id (read-mission-spec path))))))

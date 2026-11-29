@@ -1,0 +1,358 @@
+;;;; src/agent/mission-report.lisp
+;;;;
+;;;; The evidence report and the handoff (Phase 4, docs/superpowers/specs/
+;;;; 2026-11-30-mission-spec-and-report-design.md §3-§4): what a mission
+;;;; verified, what it left unverified, what it changed, and — when it did not
+;;;; finish — what the next person (or a stronger model) starts from. Built
+;;;; from the mission's event log alone (I2), never from its own status (I3).
+
+(defpackage #:cl-harness/src/agent/mission-report
+  (:use #:cl)
+  (:import-from #:cl-harness/src/agent/event
+                #:event-type
+                #:event-seq
+                #:event-payload)
+  (:import-from #:cl-harness/src/agent/event-log
+                #:read-events)
+  (:import-from #:cl-harness/src/agent/world-model
+                #:build-world-model
+                #:world-model-projection)
+  (:import-from #:cl-harness/src/agent/goal-projection
+                #:goal-text)
+  (:import-from #:cl-harness/src/agent/change-ledger
+                #:patches
+                #:patch-entry-file
+                #:patch-entry-form-type
+                #:patch-entry-form-name
+                #:patch-entry-operation
+                #:patch-entry-ok-p
+                #:patch-entry-seq)
+  (:import-from #:cl-harness/src/agent/verification-ledger
+                #:active-failures
+                #:failure-record-test-name
+                #:failure-record-reason
+                #:run-tests-no-signal-reason)
+  (:import-from #:cl-harness/src/agent/exploration-ledger
+                #:findings
+                #:finding-hypothesis
+                #:finding-text)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:contract-results
+                #:contract-result-name
+                #:contract-result-verified
+                #:contract-result-seed)
+  (:import-from #:cl-harness/src/agent/localization
+                #:ledger-spectrum)
+  (:import-from #:cl-harness/src/agent/mission-spec
+                #:mission-spec-id
+                #:mission-spec-goal
+                #:mission-spec-acceptance-tests
+                #:mission-spec-contracts
+                #:mission-spec-keep-api)
+  (:export #:build-mission-report
+           #:render-mission-report
+           #:stop-category))
+
+(in-package #:cl-harness/src/agent/mission-report)
+
+(defun %hash (&rest plist)
+  (alexandria:plist-hash-table plist :test #'equal))
+
+(defun %first-line (text)
+  (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return) text)))
+    (subseq text 0 (or (position #\Newline text) (length text)))))
+
+(defun %clip (text limit)
+  "TEXT on one line (each run of whitespace one space), cut to LIMIT characters."
+  (let ((flat (with-output-to-string (out)
+                (let ((in-space nil))
+                  (loop for char across (string-trim '(#\Space #\Tab #\Newline #\Return) text)
+                        do (if (member char '(#\Space #\Tab #\Newline #\Return))
+                               (unless in-space (write-char #\Space out) (setf in-space t))
+                               (progn (write-char char out) (setf in-space nil))))))))
+    (if (> (length flat) limit)
+        (concatenate 'string (subseq flat 0 limit) "…")
+        flat)))
+
+(defun %status-name (status)
+  (if (symbolp status)
+      (string-downcase (symbol-name status))
+      (princ-to-string status)))
+
+(alexandria:define-constant +stop-categories+
+    '(("actions: " . "budget") ("max-turns" . "budget") ("wall-clock" . "budget")
+      ("minutes" . "budget")
+      ("unparseable action" . "reply format") ("max-action-parse-errors" . "reply format")
+      ("consecutive failed patches" . "failed patches") ("patches: " . "failed patches")
+      ("stalled verify cycles" . "stall rule")
+      ("identical consecutive actions" . "repetition")
+      ("model gave up" . "model gave up")
+      ("unhandled error" . "error"))
+  :test #'equal
+  :documentation "Phrases of a mission's end reason and the layer they name (the
+same classes as tools/bench/analyze.py endings).")
+
+(defun stop-category (status reason)
+  "The layer that ended a mission: \"done\", \"budget\", \"reply format\",
+\"failed patches\", \"stall rule\", \"repetition\", \"model gave up\", \"error\" or
+\"other\", from STATUS and its REASON."
+  (if (eq status :done)
+      "done"
+      (or (and (stringp reason)
+               (cdr (find-if (lambda (entry) (search (car entry) reason))
+                             +stop-categories+)))
+          "other")))
+
+(defun %oracle-results (events)
+  "The payloads of EVENTS' oracle results, oldest first."
+  (loop for event in events
+        when (eq :oracle-result (event-type event))
+          collect (event-payload event)))
+
+(defun %last-clean-gate (events)
+  "{pass, reason} of the last clean-verification oracle result, or NIL."
+  (let ((result (find "clean-verification" (%oracle-results events)
+                      :key (lambda (payload) (gethash "oracle" payload))
+                      :test #'equal :from-end t)))
+    (and result (%hash "pass" (and (gethash "pass" result) t)
+                       "reason" (gethash "reason" result)))))
+
+(defun %other-oracles (events)
+  "The last result of every oracle other than the clean gate (an acceptance
+contract, a review), as {oracle, pass, reason}."
+  (let ((latest '()))
+    (dolist (payload (%oracle-results events) (nreverse latest))
+      (let ((name (gethash "oracle" payload)))
+        (unless (equal name "clean-verification")
+          (setf latest (remove name latest :key (lambda (entry) (gethash "oracle" entry))
+                                           :test #'equal))
+          (push (%hash "oracle" name "pass" (and (gethash "pass" payload) t)
+                       "reason" (gethash "reason" payload))
+                latest))))))
+
+(defun %result-error (payload)
+  "The failure text of an observation PAYLOAD, or NIL when the call succeeded."
+  (let ((error-text (gethash "error" payload))
+        (result (gethash "result" payload)))
+    (cond (error-text (princ-to-string error-text))
+          ((and (hash-table-p result) (gethash "isError" result))
+           (let ((content (gethash "content" result)))
+             (or (and (consp content) (hash-table-p (first content))
+                      (gethash "text" (first content)))
+                 "the tool reported an error"))))))
+
+(defun %observation-errors (events)
+  "Observation seq → failure text, for every call that failed."
+  (let ((errors (make-hash-table)))
+    (dolist (event events errors)
+      (when (eq :observation (event-type event))
+        (let ((text (%result-error (event-payload event))))
+          (when text
+            (setf (gethash (event-seq event) errors) (%clip text 300))))))))
+
+(defun %last-green-seq (events)
+  "The seq of the last run-tests that ran tests and failed none, or NIL."
+  (let ((seq nil))
+    (dolist (event events seq)
+      (when (eq :observation (event-type event))
+        (let* ((payload (event-payload event))
+               (result (gethash "result" payload)))
+          (when (and (equal "run-tests" (gethash "tool" payload))
+                     (hash-table-p result)
+                     (not (run-tests-no-signal-reason result))
+                     (eql 0 (gethash "failed" result))
+                     (integerp (gethash "passed" result))
+                     (plusp (gethash "passed" result)))
+            (setf seq (event-seq event))))))))
+
+(defun %bare-test-name (name)
+  (let ((colon (search "::" name :from-end t)))
+    (if colon (subseq name (+ colon 2)) name)))
+
+(defun %acceptance-tests (spec clean-gate failures)
+  "Each of SPEC's acceptance tests and what the log says of it."
+  (when spec
+    (mapcar (lambda (name)
+              (%hash "name" name
+                     "result"
+                     (cond ((find (%bare-test-name name) failures
+                                  :key (lambda (failure)
+                                         (or (failure-record-test-name failure) ""))
+                                  :test #'string-equal)
+                            "failing")
+                           ((and clean-gate (gethash "pass" clean-gate))
+                            "passed in the clean gate")
+                           (t "not verified in a clean image"))))
+            (mission-spec-acceptance-tests spec))))
+
+(defun %contracts (world-model)
+  (let ((spec (world-model-projection world-model :spec)))
+    (and spec
+         (mapcar (lambda (result)
+                   (%hash "name" (contract-result-name result)
+                          "verified" (and (contract-result-verified result) t)
+                          "seed" (contract-result-seed result)))
+                 (reverse (contract-results spec))))))
+
+(defun %gaps (spec clean-gate world-model)
+  "What the mission was asked to verify and did not (design §3)."
+  (let ((gaps '())
+        (contracts (%contracts world-model)))
+    (cond ((null clean-gate)
+           (push "the clean gate (kill the worker, load afresh, run the test system) never ran"
+                 gaps))
+          ((not (gethash "pass" clean-gate))
+           (push (format nil "the clean gate failed: ~A" (gethash "reason" clean-gate)) gaps)))
+    (when spec
+      (when (and (mission-spec-contracts spec) (null contracts))
+        (push "the acceptance contracts were never checked" gaps))
+      (dolist (contract contracts)
+        (unless (gethash "verified" contract)
+          (push (format nil "contract ~A is not verified" (gethash "name" contract)) gaps)))
+      (when (mission-spec-keep-api spec)
+        (push (format nil "the public API of ~{~A~^, ~} was not compared (keep_api is not ~
+enforced yet)" (mission-spec-keep-api spec))
+              gaps)))
+    (nreverse gaps)))
+
+(defun %form-label (patch)
+  (format nil "~@[~A ~]~@[~A~]" (patch-entry-form-type patch) (patch-entry-form-name patch)))
+
+(defun %changes (world-model errors with-errors-p)
+  "The patch attempts, oldest first, as {file, form, operation, ok} — and their
+failure text when WITH-ERRORS-P."
+  (let ((changes (world-model-projection world-model :changes)))
+    (and changes
+         (mapcar (lambda (patch)
+                   (let ((entry (%hash "file" (patch-entry-file patch)
+                                       "form" (%form-label patch)
+                                       "operation" (patch-entry-operation patch)
+                                       "ok" (and (patch-entry-ok-p patch) t))))
+                     (when (and with-errors-p (not (patch-entry-ok-p patch)))
+                       (setf (gethash "error" entry)
+                             (gethash (patch-entry-seq patch) errors)))
+                     entry))
+                 (reverse (patches changes))))))
+
+(defun %suspects (world-model)
+  "The spectrum probe's suspects and missing names' mentions, one line each."
+  (let* ((localization (world-model-projection world-model :localization))
+         (report (and localization (ledger-spectrum localization))))
+    (when report
+      (append
+       (mapcar (lambda (suspect)
+                 (format nil "~A:~A ~A" (gethash "file" suspect) (gethash "line" suspect)
+                         (gethash "head" suspect)))
+               (gethash "suspects" report))
+       (loop for mention in (gethash "mentions" report)
+             append (mapcar (lambda (form)
+                              (format nil "~A is missing; ~A:~A mentions it: ~A"
+                                      (gethash "name" mention) (gethash "file" form)
+                                      (gethash "line" form) (gethash "head" form)))
+                            (gethash "forms" mention)))))))
+
+(defun build-mission-report (log-path &key spec status reason seconds)
+  "The evidence report of the mission whose event log is LOG-PATH, as an EQUAL
+hash-table ready for YASON:ENCODE (design §3; NIL encodes as null). SPEC is its
+MISSION-SPEC, or NIL; STATUS (:done, :parked or :failed) and REASON are how it
+ended; SECONDS its wall clock. The verification section is read from the log's
+oracle results, not from STATUS: a :done whose clean gate the log does not show
+green is reported as a gap. A handoff (§4) is added unless STATUS is :done."
+  (let* ((events (read-events log-path))
+         (world-model (build-world-model log-path))
+         (verification (world-model-projection world-model :verification))
+         (clean-gate (%last-clean-gate events))
+         (failures (and verification (active-failures verification)))
+         (errors (%observation-errors events))
+         (report (make-hash-table :test #'equal)))
+    (setf (gethash "mission" report)
+          (%hash "id" (and spec (mission-spec-id spec))
+                 "goal" (%first-line (or (and spec (mission-spec-goal spec))
+                                         (goal-text (world-model-projection world-model :goal))
+                                         ""))
+                 "status" (%status-name status)
+                 "reason" reason
+                 "actions" (count :action events :key #'event-type)
+                 "seconds" seconds)
+          (gethash "verification" report)
+          (%hash "clean_gate" clean-gate
+                 "acceptance_tests" (%acceptance-tests spec clean-gate failures)
+                 "contracts" (%contracts world-model)
+                 "oracles" (%other-oracles events))
+          (gethash "gaps" report) (%gaps spec clean-gate world-model)
+          (gethash "changes" report) (%changes world-model errors nil))
+    (unless (eq status :done)
+      (setf (gethash "handoff" report)
+            (%hash "stopped_by" (stop-category status reason)
+                   "suspects" (%suspects world-model)
+                   "attempts" (%changes world-model errors t)
+                   "remaining_failures"
+                   (mapcar (lambda (failure)
+                             (%hash "test" (or (failure-record-test-name failure) "(unnamed)")
+                                    "reason" (%clip (or (failure-record-reason failure) "") 300)))
+                           (reverse failures))
+                   "last_green_seq" (%last-green-seq events)
+                   "findings" (mapcar (lambda (finding)
+                                        (%clip (format nil "~A: ~A" (finding-hypothesis finding)
+                                                       (finding-text finding))
+                                               300))
+                                      (reverse (findings (world-model-projection
+                                                          world-model :exploration)))))))
+    report))
+
+(defun render-mission-report (report)
+  "REPORT (BUILD-MISSION-REPORT's table) as Markdown, in the order a reviewer
+decides: the result, what was verified, what was not, what changed, and the
+handoff when the mission did not finish."
+  (let* ((mission (gethash "mission" report))
+         (verification (gethash "verification" report))
+         (clean-gate (gethash "clean_gate" verification))
+         (handoff (gethash "handoff" report)))
+    (with-output-to-string (out)
+      (format out "# Mission ~A: ~A~%~%~A~%~%" (or (gethash "id" mission) "(unnamed)")
+              (gethash "status" mission) (gethash "goal" mission))
+      (format out "- result: ~A~@[ — ~A~]~%- actions: ~A~@[, seconds: ~A~]~%"
+              (gethash "status" mission) (gethash "reason" mission)
+              (gethash "actions" mission) (gethash "seconds" mission))
+      (format out "~%## Verification~%~%- clean gate: ~A~%"
+              (if clean-gate
+                  (format nil "~:[FAIL~;PASS~] — ~A" (gethash "pass" clean-gate)
+                          (gethash "reason" clean-gate))
+                  "not run"))
+      (dolist (test (gethash "acceptance_tests" verification))
+        (format out "- acceptance test ~A: ~A~%" (gethash "name" test) (gethash "result" test)))
+      (dolist (contract (gethash "contracts" verification))
+        (format out "- contract ~A: ~:[not verified~;verified~]~@[ (seed ~A)~]~%"
+                (gethash "name" contract) (gethash "verified" contract)
+                (gethash "seed" contract)))
+      (dolist (oracle (gethash "oracles" verification))
+        (format out "- ~A: ~:[FAIL~;PASS~]~@[ — ~A~]~%" (gethash "oracle" oracle)
+                (gethash "pass" oracle) (gethash "reason" oracle)))
+      (format out "~%## Gaps~%~%~:[- none~%~;~:*~{- ~A~%~}~]" (gethash "gaps" report))
+      (format out "~%## Changes~%~%")
+      (if (gethash "changes" report)
+          (dolist (change (gethash "changes" report))
+            (format out "- ~A (~A) ~A — ~:[failed~;ok~]~%" (gethash "file" change)
+                    (gethash "form" change) (gethash "operation" change) (gethash "ok" change)))
+          (format out "- none~%"))
+      (when handoff
+        (format out "~%## Handoff~%~%- stopped by: ~A~@[ (~A)~]~%- last green test run: ~
+~:[never~;~:*seq ~A~]~%"
+                (gethash "stopped_by" handoff) (gethash "reason" mission)
+                (gethash "last_green_seq" handoff))
+        (format out "~%### Suspects~%~%~:[- none (no spectrum probe ran)~%~;~:*~{- ~A~%~}~]"
+                (gethash "suspects" handoff))
+        (format out "~%### What was tried~%~%")
+        (if (gethash "attempts" handoff)
+            (dolist (attempt (gethash "attempts" handoff))
+              (format out "- ~A (~A) ~A — ~:[failed~@[: ~A~]~;ok~]~%" (gethash "file" attempt)
+                      (gethash "form" attempt) (gethash "operation" attempt)
+                      (gethash "ok" attempt) (gethash "error" attempt)))
+            (format out "- no patch~%"))
+        (format out "~%### Remaining failures~%~%")
+        (if (gethash "remaining_failures" handoff)
+            (dolist (failure (gethash "remaining_failures" handoff))
+              (format out "- ~A: ~A~%" (gethash "test" failure) (gethash "reason" failure)))
+            (format out "- none~%"))
+        (format out "~%### Findings~%~%~:[- none~%~;~:*~{- ~A~%~}~]"
+                (gethash "findings" handoff))))))
