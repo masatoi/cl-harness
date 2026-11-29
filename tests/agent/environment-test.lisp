@@ -114,6 +114,35 @@ splices the scripted fragment for the request's method."))
             (action-not-allowed () t)))
       (ok (null (probe-file path))))))
 
+(deftest protected-paths-refuse-writes-before-dispatch
+  ;; Frozen oracles (cl-spec oracle design §3): a fix mission may not edit
+  ;; the contracts it is judged by. The refusal happens before cl-mcp sees
+  ;; the call, so nothing is written and no event claims otherwise.
+  (with-log-path (path)
+    (let* ((log (open-event-log path))
+           (env (make-cl-mcp-environment
+                 :client (make-mcp-client (make-instance 'scripted-transport
+                                                         :script *base-script*))
+                 :event-log log :project-root "/proj/" :protected-paths '("specs/"))))
+      (flet ((refused-p (file)
+               (handler-case
+                   (progn (perform-action env "lisp-edit-form"
+                                          (alexandria:plist-hash-table
+                                           (list "file_path" file) :test #'equal))
+                          nil)
+                 (action-not-allowed (c) (search "protected" (princ-to-string c))))))
+        (ok (refused-p "/proj/specs/main.lisp"))
+        (ok (refused-p "specs/main.lisp"))
+        (ok (null (probe-file path)) "a refused write records no event")
+        (ng (refused-p "src/main.lisp"))
+        (ng (refused-p "/proj/specsheet.lisp") "a prefix match is by directory, not text")))))
+
+(deftest tool-groups-ride-the-spawn-command
+  (let ((with (cl-harness/src/agent/environment::%spawn-command '("ros" "run") '("cl-spec")))
+        (without (cl-harness/src/agent/environment::%spawn-command '("ros" "run") nil)))
+    (ok (equal '("env" "MCP_ENABLE_TOOL_GROUPS=cl-spec" "ros" "run") with))
+    (ok (equal '("ros" "run") without))))
+
 (deftest mcp-error-is-recorded-then-resignaled
   (with-log-path (path)
     (let* ((log (open-event-log path))

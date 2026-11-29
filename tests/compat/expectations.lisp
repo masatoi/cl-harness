@@ -56,12 +56,21 @@
 
 (in-package #:cl-harness/tests/compat/expectations)
 
+(defparameter +opt-in-group-rules+ '("spec-*")
+  "Action-space rules whose tools exist only when the server enables an
+opt-in tool group (cl-spec). The base suite runs without groups, so these
+rules are checked by the spec suite (S9) instead.")
+
 (defparameter +reviewed-runtime-native-tools+
   '("clgrep-search" "clhs-lookup" "code-describe" "code-find" "code-find-references"
     "fs-get-project-info" "fs-list-directory" "fs-read-file" "fs-set-project-root"
     "fs-write-file" "inspect-object" "lisp-check-parens" "lisp-edit-form"
     "lisp-macroexpand" "lisp-patch-form" "lisp-read-file" "load-system"
-    "pool-kill-worker" "pool-status" "repl-eval" "run-tests")
+    "pool-kill-worker" "pool-status" "repl-eval" "run-tests"
+    ;; cl-spec tool group (2026-11-29): read a contract, check it, check one
+    ;; input — the agent re-checks its counterexample with spec-check-input
+    "spec-list" "spec-symbol" "spec-describe" "spec-check" "spec-check-batch"
+    "spec-check-input")
   "Every tool the :runtime-native action space may admit, reviewed by hand.
 A new cl-mcp tool that a glob rule happens to match (repl-close, which retires
 the session's REPL for good, matched repl-* on 2026-11-29) must fail this
@@ -212,7 +221,8 @@ after checking the tool name — the oracle must call tools in this order."))
     (let* ((tools (coerce (gethash "tools" (%result provider "tools-list")) 'list))
            (names (mapcar (lambda (d) (gethash "name" d)) tools)))
       (dolist (mode '(:file-only :generic-mcp :runtime-native))
-        (dolist (rule (condition-rules mode))
+        (dolist (rule (set-difference (condition-rules mode) +opt-in-group-rules+
+                                      :test #'equal))
           (ok (if (char= #\* (char rule (1- (length rule))))
                   (some (lambda (n) (uiop:string-prefix-p (subseq rule 0 (1- (length rule))) n))
                         names)
@@ -287,4 +297,12 @@ for the spec suite of LABEL."
   (testing (format nil "[~A] S8 the fixed function verifies, singly, in batch and clean" label)
     (ok (gethash "verified" (%result provider "check-function-green")))
     (ok (gethash "verified" (%result provider "batch-green")))
-    (ok (gethash "verified" (%result provider "clean-batch")))))
+    (ok (gethash "verified" (%result provider "clean-batch"))))
+  (testing (format nil "[~A] S9 with the group on, the agent may check contracts" label)
+    (let* ((names (mapcar (lambda (d) (gethash "name" d))
+                          (coerce (gethash "tools" (%result provider "tools-list")) 'list)))
+           (allowed (allowed-tools (make-action-space :runtime-native :available-tools names))))
+      (ok (member "spec-check-batch" allowed :test #'equal))
+      (ok (member "spec-check-input" allowed :test #'equal))
+      (ok (null (set-difference allowed +reviewed-runtime-native-tools+ :test #'equal))
+          "every admitted tool is reviewed"))))

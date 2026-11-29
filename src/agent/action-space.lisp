@@ -45,9 +45,12 @@ supplied; ACTION-ALLOWED-P matches against rules, not this list.")
       ;; "repl-eval", not "repl-*": cl-mcp 3.3 added repl-close (retire the
       ;; session's REPL for good), which a glob silently admitted
       ;; (2026-11-29 compat golden E12).
+      ;; "spec-*": cl-mcp's cl-spec tools (list/symbol/describe/check), present
+      ;; only when the server enables the cl-spec tool group — so a mission
+      ;; without contracts sees exactly the July tool set.
       (:runtime-native ("fs-*" "load-system" "run-tests"
                         "lisp-*" "clgrep-*" "clhs-*"
-                        "code-*" "repl-eval" "inspect-*" "pool-*")))
+                        "code-*" "repl-eval" "inspect-*" "pool-*" "spec-*")))
   :test #'equal
   :documentation
   "Built-in allow rules for the three spec conditions (PRD §8.5,

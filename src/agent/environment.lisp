@@ -16,7 +16,10 @@
                 #:call-tool
                 #:close-mcp-client)
   (:import-from #:cl-harness/src/agent/mcp-stdio
-                #:make-stdio-mcp-client)
+                #:make-stdio-mcp-client
+                #:*default-stdio-command*)
+  (:import-from #:cl-harness/src/agent/projection
+                #:+patch-tool-names+)
   (:import-from #:cl-harness/src/agent/action-space
                 #:make-action-space
                 #:action-allowed-p
@@ -38,11 +41,18 @@
 
 (define-condition action-not-allowed (error)
   ((tool :initarg :tool :initform nil :reader action-not-allowed-tool)
-   (mode :initarg :mode :initform nil :reader action-not-allowed-mode))
+   (mode :initarg :mode :initform nil :reader action-not-allowed-mode)
+   (reason :initarg :reason :initform nil :reader action-not-allowed-reason
+           :documentation "Why the action was refused, when it is not the
+tool itself (a write to a protected path)."))
   (:report (lambda (condition stream)
-             (format stream "Action ~A is outside the ~A action space."
-                     (action-not-allowed-tool condition)
-                     (action-not-allowed-mode condition))))
+             (if (action-not-allowed-reason condition)
+                 (format stream "Action ~A refused: ~A"
+                         (action-not-allowed-tool condition)
+                         (action-not-allowed-reason condition))
+                 (format stream "Action ~A is outside the ~A action space."
+                         (action-not-allowed-tool condition)
+                         (action-not-allowed-mode condition)))))
   (:documentation "Signaled by PERFORM-ACTION for a policy-denied tool."))
 
 (defclass environment ()
@@ -70,16 +80,53 @@ when ENV carries an event log."))
    (tools :initarg :tools :initform nil :reader environment-tools
           :documentation "Cached tools/list descriptors (list).")
    (event-log :initarg :event-log :initform nil
-              :reader environment-event-log))
+              :reader environment-event-log)
+   (project-root :initarg :project-root :initform nil
+                 :reader environment-project-root
+                 :documentation "Directory relative write paths resolve against.")
+   (protected-paths :initarg :protected-paths :initform nil
+                    :reader environment-protected-paths
+                    :documentation "Directories (relative to PROJECT-ROOT, or
+absolute) no patch tool may write under: the frozen oracles of a fix
+mission, e.g. its contract (spec) files."))
   (:documentation "L1 environment over a live cl-mcp client."))
 
 (defun %tool-descriptor-name (descriptor)
   (gethash "name" descriptor))
 
+(defun %spawn-command (command tool-groups)
+  "COMMAND with cl-mcp's opt-in TOOL-GROUPS enabled through the environment
+the server (and its pool workers) inherit."
+  (if tool-groups
+      (list* "env" (format nil "MCP_ENABLE_TOOL_GROUPS=~{~A~^,~}" tool-groups) command)
+      command))
+
+(defun %resolve-under (path root)
+  "PATH (a string) as an absolute pathname: relative ones against ROOT."
+  (let ((pathname (uiop:parse-native-namestring path)))
+    (if (and root (uiop:relative-pathname-p pathname))
+        (merge-pathnames pathname (uiop:ensure-directory-pathname root))
+        pathname)))
+
+(defun %protected-target (env tool-name arguments)
+  "(PATH . PROTECTED-DIRECTORY) when TOOL-NAME is a patch tool whose target
+path lies under one of ENV's protected directories, else NIL."
+  (when (and (environment-protected-paths env)
+             (member tool-name +patch-tool-names+ :test #'string=))
+    (let ((path (or (gethash "file_path" arguments) (gethash "path" arguments))))
+      (when (stringp path)
+        (let ((target (%resolve-under path (environment-project-root env))))
+          (loop for protected in (environment-protected-paths env)
+                for directory = (uiop:ensure-directory-pathname
+                                 (%resolve-under protected (environment-project-root env)))
+                when (uiop:subpathp target directory)
+                  return (cons path protected)))))))
+
 (defun make-cl-mcp-environment (&key client command
                                      (condition :runtime-native)
                                      rules event-log
-                                     (request-timeout 60))
+                                     (request-timeout 60)
+                                     tool-groups project-root protected-paths)
   "Build a CL-MCP-ENVIRONMENT.
 
 CLIENT, when supplied, is an already-constructed MCP-CLIENT (tests
@@ -88,9 +135,15 @@ spawned over stdio with COMMAND / REQUEST-TIMEOUT. Runs the MCP
 initialize handshake and tools/list, then restricts the action space to
 CONDITION's built-in rules — or explicit RULES, e.g. a policy pack's
 :tool-policies entry. EVENT-LOG, when supplied, receives
-:action/:observation events for every PERFORM-ACTION."
+:action/:observation events for every PERFORM-ACTION. TOOL-GROUPS names
+cl-mcp's opt-in tool groups to enable in the spawned server (\"cl-spec\" for
+the contract tools). PROTECTED-PATHS lists directories (relative to
+PROJECT-ROOT, or absolute) that patch tools are refused under, before
+dispatch."
   (let ((client (or client (make-stdio-mcp-client
-                            :command command
+                            :command (%spawn-command
+                                      (or command *default-stdio-command*)
+                                      tool-groups)
                             :request-timeout request-timeout))))
     (initialize-mcp client)
     (let* ((tools (coerce (list-tools client) 'list))
@@ -102,7 +155,9 @@ CONDITION's built-in rules — or explicit RULES, e.g. a policy pack's
                      :client client
                      :space space
                      :tools tools
-                     :event-log event-log))))
+                     :event-log event-log
+                     :project-root project-root
+                     :protected-paths protected-paths))))
 
 (defmethod environment-action-space ((env cl-mcp-environment))
   (remove-if-not (lambda (descriptor)
@@ -121,7 +176,14 @@ CONDITION's built-in rules — or explicit RULES, e.g. a policy pack's
     (unless (action-allowed-p space tool-name)
       (error 'action-not-allowed
              :tool tool-name
-             :mode (action-space-mode space))))
+             :mode (action-space-mode space)))
+    (let ((protected (%protected-target env tool-name arguments)))
+      (when protected
+        (error 'action-not-allowed
+               :tool tool-name
+               :mode (action-space-mode space)
+               :reason (format nil "~A is under a protected path (~A): the files \
+this mission is judged by are frozen" (car protected) (cdr protected))))))
   (%emit env :action (alexandria:plist-hash-table
                       (list "tool" tool-name "arguments" arguments)
                       :test #'equal))

@@ -130,7 +130,8 @@ edits (undefined variable, reader error) → fix → clean image → error shape
     (:name "clean-load-check-it" :tool "load-system" :args (("system" . "cl-spec/check-it")))
     (:name "clean-load-specs" :tool "load-system" :args (("system" . "clh-compat-clamp/specs")))
     (:name "clean-batch" :tool "spec-check-batch"
-     :args (("symbol" . ,+spec-function+) ("seed" . "42") ("trials" . 100))))
+     :args (("symbol" . ,+spec-function+) ("seed" . "42") ("trials" . 100)))
+    (:name "tools-list" :method "tools/list"))
   "cl-spec tool shapes on the clamp fixture: not loaded → red (contract,
 property, batch, one input) → unknown name → digest mismatch → fix → green
 → clean image.")
