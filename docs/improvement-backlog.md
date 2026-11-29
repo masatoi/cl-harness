@@ -2255,3 +2255,8 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
   壊れた編集を残した(作業ツリーを傷める)。テスト用 transport が上書きを受理していたので気づけなかった。
   編集の構造的な逆操作で戻す(`undo-edit-arguments`、2231a36)。transport も実 server どおり拒否するように。
   **教訓**: mock の寛容さが実 server の拒否を隠す。互換ゴールデンに「harness 自身が出す操作」も入れる。
+- **guided の次の層: tool-call 構築と複数箇所の修正**(中、S5): 読み直し・再ロードのループは S5 で消えた。
+  残る非 DONE は (1) lisp-patch-form の引数欠落(form_type/form_name なし、`patches` と個別引数の併用 —
+  action-error-hint で「必須 4 引数」と例を返す余地)、(2) 同じ誤りが複数箇所にある修正の取りこぼし
+  (003: import と 2 か所の呼び出し。修正後に旧記号を clgrep-search で数えて view に出せば気づける)、
+  (3) 検証サイクルの停滞。どれも fixture 003 / 001 に集中しているので、n を増やして層ごとに数えてから着手。
