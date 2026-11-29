@@ -81,9 +81,24 @@ gates judge tests AND the task's cl-spec contracts (cl-spec oracle design).")
 to the next dials' governor (80 actions), for multi-file real tasks, where 20
 turns ran out before the first edit in every 2026-11-29 pilot run.")
 
+(defparameter *json-mode* (string-downcase (env "CLH_BENCH_JSON_MODE" "off"))
+  "on: the guided and scripted dials' provider asks the endpoint for a JSON object
+(response_format json_object), since every reply they read is one action.
+Phase 2 P2b: 3 of 10 guided runs ended on three prose replies in a row, each a
+sentence announcing a step it never emitted; on two of those prompts, rebuilt
+from the event log, 12 of 12 samples were valid actions under json_object and 6
+of 16 without it. off: the server's unconstrained output (the July protocol).")
+
 (unless (member *legacy-budget* '("july" "matched") :test #'string=)
   (uiop:die 2 "run-fixture: CLH_BENCH_LEGACY_BUDGET must be july or matched, not ~S"
             *legacy-budget*))
+
+(unless (member *json-mode* '("on" "off") :test #'string=)
+  (uiop:die 2 "run-fixture: CLH_BENCH_JSON_MODE must be on or off, not ~S" *json-mode*))
+
+(when (and (string= *json-mode* "on") (not (member *dial* '("guided" "scripted") :test #'string=)))
+  (uiop:die 2 "run-fixture: CLH_BENCH_JSON_MODE=on is for the guided and scripted dials, not ~S"
+            *dial*))
 
 (unless (member *acceptance* '("tests" "contracts") :test #'string=)
   (uiop:die 2 "run-fixture: CLH_BENCH_ACCEPTANCE must be tests or contracts, not ~S"
@@ -211,12 +226,19 @@ run, replaced by a constant give-up reply)."
                                internal-time-units-per-second))))))
 
 (defun next-provider (max-tokens)
-  (cl-harness-agent:make-openai-provider
-   :base-url (env "CL_HARNESS_LLM_BASE_URL")
-   :api-key (env "CL_HARNESS_LLM_API_KEY")
-   :model (env "CL_HARNESS_LLM_MODEL")
-   :max-tokens max-tokens
-   :extra-body (thinking-off)))
+  "The next dials' provider: thinking off and, under *JSON-MODE* on, a
+response_format that asks for one JSON object."
+  (let ((extra-body (thinking-off)))
+    (when (string= *json-mode* "on")
+      (let ((format (make-hash-table :test 'equal)))
+        (setf (gethash "type" format) "json_object"
+              (gethash "response_format" extra-body) format)))
+    (cl-harness-agent:make-openai-provider
+     :base-url (env "CL_HARNESS_LLM_BASE_URL")
+     :api-key (env "CL_HARNESS_LLM_API_KEY")
+     :model (env "CL_HARNESS_LLM_MODEL")
+     :max-tokens max-tokens
+     :extra-body extra-body)))
 
 ;;; --- source hint (scripted protocol) ---------------------------------------------
 
@@ -559,6 +581,7 @@ seed AND +HIDDEN-GRADE-SEED+."
                                            t 'yason:false)
                  "acceptance" *acceptance*
                  "legacy_budget" (if legacy *legacy-budget* :null)
+                 "json_mode" (if legacy :null *json-mode*)
                  "task_kind" (cond (*acceptance-tests* "pr") (*contracts* "contracts")
                                    (t "fixture"))
                  "grade_tests_green" (if graded (or (getf graded :tests) 'yason:false) :null)

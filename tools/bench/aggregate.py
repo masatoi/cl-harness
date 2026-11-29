@@ -66,7 +66,8 @@ def report(exp_dir, base_dir=None):
             "- dial `{}`{}{}; acceptance `{}`; harness `{}`; cl-mcp `{}`; cl-spec `{}`; model `{}`".format(
                 manifest.get("dial"), " + hint" if manifest.get("hint") else "",
                 " (budget `{}`)".format(manifest.get("legacy_budget", "july"))
-                if manifest.get("dial") == "legacy" else "",
+                if manifest.get("dial") == "legacy"
+                else " (JSON mode)" if manifest.get("json_mode") == "on" else "",
                 manifest.get("acceptance", "tests"),
                 manifest.get("harness", {}).get("sha", "?")[:9],
                 manifest.get("cl_mcp", {}).get("sha", "?")[:9],

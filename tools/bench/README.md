@@ -56,7 +56,7 @@ extends an experiment. Alternate two experiments one repetition at a time
 | dial | prompt / view | governor | other |
 |---|---|---|---|
 | `legacy` | blind, `generic-mcp` | legacy run limits (`--legacy-budget`) | temperature 0, max_tokens 4096, thinking off |
-| `scripted` | `+scripted-fix-system-prompt+`; `--hint` appends every `src/*.lisp` in full (scripted has no read step) | 80 actions, 4 failed patches, 5 identical actions | max_tokens 8192, thinking off |
+| `scripted` | `+scripted-fix-system-prompt+`; `--hint` appends every `src/*.lisp` in full (scripted has no read step) | 80 actions, 4 failed patches, 5 identical actions | max_tokens 8192, thinking off; `--json-mode on` adds `response_format` json_object |
 | `guided` | blind, `+guided-system-prompt+`, green-stop on (shipped default) | as scripted | as scripted |
 | `template` | blind: stub discovery over `src/*.lisp`, then the diagnosis dispatcher | 300 actions, no stall limits (the FSM's K=3 + park bounds futility) | max_tokens 2048 |
 
@@ -129,6 +129,14 @@ governor's 80 actions, 20 patches, a 25-minute wall clock, 4 consecutive failed
 patches and a history compacted past 16000 tokens. The default `july` keeps the
 run-config defaults the fixture benchmark used (20 turns, 4000 tokens); on mined
 tasks they ended every 2026-11-29 pilot run before its first edit.
+
+`--json-mode on` (guided and scripted only; pinned as `json_mode`) adds
+`response_format: {"type": "json_object"}` to the request, so the endpoint
+returns one JSON object per reply. Every reply these dials read is one action.
+Unconstrained, Qwen3.8-27B sometimes answers with a sentence announcing a step
+and stops there; three such replies in a row end a guided run (3 of 10 in the
+2026-11-30 P2b sweep). The default `off` is the earlier protocol. The endpoint
+must support `response_format` (vLLM, llama.cpp's server and OpenAI do).
 
 ## Outcome codes
 
