@@ -413,14 +413,19 @@ seed AND +HIDDEN-GRADE-SEED+."
     (uiop:delete-directory-tree work :validate t :if-does-not-exist :ignore)
     (uiop:run-program (list "cp" "-a" (uiop:native-namestring *sandbox*)
                             (string-right-trim "/" (uiop:native-namestring work))))
-    (dolist (judge '("tests/" "specs/"))
-      (let ((original (merge-pathnames judge *fixture-tree*)))
-        (when (uiop:directory-exists-p original)
-          (uiop:delete-directory-tree (merge-pathnames judge work) :validate t
-                                                                 :if-does-not-exist :ignore)
-          (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
-                                  (string-right-trim "/" (uiop:native-namestring
-                                                          (merge-pathnames judge work))))))))
+    ;; a mined task lists its judges (cl-spec keeps tests.lisp and specs.lisp
+    ;; at the root); directories end in a slash
+    (dolist (judge (remove-duplicates (append '("tests/" "specs/") (gethash "judge-paths" *task*))
+                                      :test #'equal))
+      (let ((original (merge-pathnames judge *fixture-tree*))
+            (copy (merge-pathnames judge work)))
+        (cond ((uiop:directory-exists-p original)
+               (uiop:delete-directory-tree copy :validate t :if-does-not-exist :ignore)
+               (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
+                                       (string-right-trim "/" (uiop:native-namestring copy)))))
+              ((probe-file original)
+               (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
+                                       (uiop:native-namestring copy)))))))
     (sb-posix:setenv "MCP_PROJECT_ROOT" (uiop:native-namestring work) 1)
     (let ((environment (cl-harness-agent:make-cl-mcp-environment
                         :command (mcp-command) :request-timeout 600

@@ -57,6 +57,17 @@
   (uiop:run-program (list "cp" "-a" (uiop:native-namestring from)
                           (string-right-trim "/" (uiop:native-namestring to)))))
 
+(defun %no-verdict-text (result)
+  "Why a run-tests RESULT carries no verdict: its error message or first
+content text, shortened."
+  (let ((text (or (and (hash-table-p result)
+                       (or (cl-harness/src/agent/projection:result-status-error-message result)
+                           (let ((content (gethash "content" result)))
+                             (and (consp content) (hash-table-p (first content))
+                                  (gethash "text" (first content))))))
+                  "no detail")))
+    (format nil "no verdict: ~A" (subseq text 0 (min 300 (length text))))))
+
 (defun run-tests* (environment test-system &optional names)
   "Plist (:pass P :verdict V :passed N :failed M :reason R :seconds S) of
 run-tests on TEST-SYSTEM, scoped to NAMES when given. A pass needs verdict
@@ -76,7 +87,9 @@ pass, failed 0 and a test per name."
             (list :pass (and (equal verdict "pass") (eql failed 0) (integerp passed)
                              (>= passed (max 1 (length names))))
                   :verdict verdict :passed passed :failed failed
-                  :reason (format nil "verdict ~A, passed ~A, failed ~A" verdict passed failed)
+                  :reason (if verdict
+                              (format nil "verdict ~A, passed ~A, failed ~A" verdict passed failed)
+                              (%no-verdict-text result))
                   :seconds (seconds)))
         (error (e)
           (list :pass nil :reason (princ-to-string e) :seconds (seconds)))))))

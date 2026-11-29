@@ -8,11 +8,17 @@ The task directory ROOT/<repo>-pr<N>/ has the layout tools/bench/ reads:
   task.json   id, description (PR title), system, test-system, issue,
               acceptance-tests (fully qualified deftest names the PR added or
               changed), source (repo, pr, merge, parent), scope (the source
-              files the PR touched)
-  fixture/    the merge commit with every non-test file the PR changed put
-              back to the first parent (files the PR added are removed): the
-              PR's tests are kept, its fix is gone
+              files the PR touched), judge-paths (the fixture's judge files
+              and directories, restored before grading)
+  fixture/    the merge commit with every non-judge Lisp file the PR changed
+              put back to the first parent (files the PR added are removed):
+              the PR's tests and contracts are kept, its fix is gone
   reference/  the PR's version of those files (never copied into a sandbox)
+
+Judges are tests, contracts and their fixtures: anything under tests/, test/,
+t/ or specs/, and root-level files named tests.lisp, specs.lisp or
+*-test(s)/-spec(s)/-fixture(s).lisp (cl-spec registers its test packages in
+tests.lisp and its own contracts in specs.lisp).
 
 Nothing here runs Lisp or a model; tools/bench/calibrate.lisp decides
 whether the task is usable (start red on the acceptance tests, reference
@@ -38,6 +44,23 @@ def show(repo, rev, path):
     """File content at REV, or None when it does not exist there."""
     proc = subprocess.run(["git", "-C", repo, "show", f"{rev}:{path}"], capture_output=True)
     return proc.stdout if proc.returncode == 0 else None
+
+
+JUDGE_DIRS = ("tests/", "test/", "t/", "specs/")
+JUDGE_ROOT_FILE = re.compile(r"^(tests?|specs?|.*-(tests?|specs?|fixtures?))\.lisp$")
+
+
+def is_judge(path):
+    """True for tests, contracts and their fixtures (never part of a fix)."""
+    return path.startswith(JUDGE_DIRS) or ("/" not in path and bool(JUDGE_ROOT_FILE.match(path)))
+
+
+def judge_paths(tree):
+    """The judge directories (with a trailing slash) and root files present in TREE."""
+    dirs = [d for d in JUDGE_DIRS if os.path.isdir(os.path.join(tree, d))]
+    files = sorted(f for f in os.listdir(tree)
+                   if os.path.isfile(os.path.join(tree, f)) and JUDGE_ROOT_FILE.match(f))
+    return dirs + files
 
 
 DEFTEST = re.compile(r"^\(deftest\s+([^\s()]+)", re.MULTILINE)
@@ -88,8 +111,8 @@ def main():
     merge = view["mergeCommit"]["oid"]
     parent = git(a.repo, "rev-parse", f"{merge}^1").strip()
     files = [f for f in git(a.repo, "diff", "--name-only", parent, merge).split("\n") if f]
-    tests = [f for f in files if f.startswith("tests/")]
-    sources = [f for f in files if not f.startswith("tests/") and f.endswith((".lisp", ".asd"))]
+    tests = [f for f in files if is_judge(f)]
+    sources = [f for f in files if not is_judge(f) and f.endswith((".lisp", ".asd"))]
     if not tests or not sources:
         sys.exit(f"skip #{a.pr}: needs both source and test changes (src={len(sources)}, tests={len(tests)})")
     accept = acceptance_tests(a.repo, parent, merge, tests)
@@ -135,6 +158,7 @@ def main():
         "fixture-dir": "fixture",
         "acceptance-tests": accept,
         "scope": sources,
+        "judge-paths": judge_paths(fixture),
         "source": {"repo": a.gh, "pr": int(a.pr), "merge": merge, "parent": parent},
     }
     json.dump(task, open(os.path.join(task_dir, "task.json"), "w"), indent=2)
