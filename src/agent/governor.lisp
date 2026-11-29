@@ -23,6 +23,8 @@
   (:import-from #:cl-harness/src/agent/event
                 #:event-type
                 #:event-payload)
+  (:import-from #:cl-harness/src/agent/verification-ledger
+                #:run-tests-no-signal-reason)
   (:import-from #:cl-harness/src/agent/oracle
                 #:oracle
                 #:oracle-name
@@ -69,7 +71,9 @@ replay-consistent semantic. Calibrate pack budgets accordingly.")
     :initform 0 :accessor governor-stalled-verify-cycles
     :documentation "Failing run-tests with no patch attempt since the
 previous run-tests. The initial observe-phase red verify counts as the
-first cycle; the default threshold (3) accounts for that.")
+first cycle; the default threshold (3) accounts for that. A run-tests that
+verified nothing (RUN-TESTS-NO-SIGNAL-REASON: an unresolved test name, a 0/0
+run) is skipped.")
    (max-consecutive-identical-actions
     :initarg :max-consecutive-identical-actions :initform 4
     :reader governor-max-consecutive-identical-actions
@@ -134,7 +138,10 @@ action for repetition detection."
        (if (interaction-succeeded-p interaction)
            (setf (governor-consecutive-failed-patches governor) 0)
            (incf (governor-consecutive-failed-patches governor))))
-      ((string= tool "run-tests")
+      ((and (string= tool "run-tests")
+            ;; A call that verified nothing is neither a stalled cycle nor
+            ;; the verification of the last patch (Phase 2 P2b, pr25).
+            (not (run-tests-no-signal-reason (interaction-result interaction))))
        (let ((failed (%result-int (interaction-result interaction)
                                   "failed")))
          (cond

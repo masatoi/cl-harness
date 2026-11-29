@@ -33,6 +33,7 @@
            #:last-invocation-error
            #:invocation-error-text
            #:invocation-error-seq
+           #:run-tests-no-signal-reason
            #:clean-verified-p
            #:active-failures
            #:resolved-failures
@@ -227,6 +228,13 @@ July text no longer appears and a mis-scoped call read as a real red
                                    (%failure-reason entry))))
                            entries))
            (%failure-reason (first entries))))))))
+
+(defun run-tests-no-signal-reason (result)
+  "Why the run-tests RESULT verified nothing (the call was wrong, not the code:
+an unresolved test name, the main system's 0/0, ...), or NIL when it carries a
+verification signal. The ledger records such a run as an invocation error, and
+the governor's stall counter skips it."
+  (%invocation-error-text result (%result-int result "passed") (%result-int result "failed")))
 
 (defun %record-test-run (ledger interaction)
   (let* ((result (interaction-result interaction))

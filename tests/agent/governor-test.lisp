@@ -130,6 +130,49 @@
                                               :result (%hash "failed" 0)))
     (ok (zerop (governor-stalled-verify-cycles governor)))))
 
+(deftest a-run-tests-call-that-verified-nothing-is-not-a-verify-cycle
+  ;; Phase 2 P2b, pr25: the baseline (red), a test name that did not resolve,
+  ;; the baseline again: parked at 3 stalled cycles after three actions. The
+  ;; unresolved call ran no test, so it is not a cycle.
+  (let ((governor (make-instance 'governor)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 1
+                                     :result (%hash "verdict" "fail" "passed" 576 "failed" 1)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 2
+                                     :result (%hash "verdict" "unresolved"
+                                                    "passed" 0 "failed" 1)))
+    (ok (= 1 (governor-stalled-verify-cycles governor)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 3
+                                     :result (%hash "verdict" "fail" "passed" 576 "failed" 1)))
+    (ok (= 2 (governor-stalled-verify-cycles governor)))
+    (ok (null (governor-breaches governor)))))
+
+(deftest a-patch-stays-unverified-through-a-call-that-verified-nothing
+  ;; A 0/0 run on the wrong system neither resets the stall like a green run
+  ;; nor uses up the patch: the next real run is the patch's verification.
+  (let ((governor (make-instance 'governor)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 1
+                                     :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 2
+                                     :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 3
+                                     :result (%hash "verdict" "result-unknown"
+                                                    "passed" 0 "failed" 0)))
+    (ok (= 2 (governor-stalled-verify-cycles governor)))
+    (apply-interaction governor (%interaction "lisp-edit-form" :seq 4))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 5
+                                     :result (%hash "passed" 0 "failed" 0)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 6
+                                     :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
+    (ok (zerop (governor-stalled-verify-cycles governor)))))
+
 (deftest evaluate-reports-breaches
   (let ((governor (make-instance 'governor
                                  :max-actions 2
