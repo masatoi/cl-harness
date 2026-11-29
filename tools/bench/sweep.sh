@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# tools/bench/sweep.sh — sequential benchmark sweep with a manifest.
+#
+# Runs every (repetition x fixture) mission ONE AT A TIME (the local LLM
+# endpoint dies under parallel load), repetition-major like the July protocol.
+# cl-harness, cl-mcp and cl-spec are loaded from immutable snapshots
+# (tools/bench/snapshot.sh), so a sweep is pinned to three commits and a
+# working-tree edit cannot leak into it. Re-running the same command resumes:
+# finished runs (runs/<fixture>-r<k>/metadata.json) are skipped, and the
+# manifest must match or the sweep refuses to continue.
+#
+# Usage:
+#   tools/bench/sweep.sh --exp ID --dial legacy|scripted|guided|template \
+#       --harness REV --cl-mcp REV --cl-spec REV [--n N] [--hint] \
+#       [--fixtures "000 001 ..."] [--timeout SECS]
+# Env: CL_HARNESS_LLM_BASE_URL / _API_KEY / _MODEL (required),
+#      CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench),
+#      CLH_CL_MCP_REPO, CLH_CL_SPEC_REPO (default the local-projects checkouts).
+set -uo pipefail
+
+die() { echo "sweep.sh: $*" >&2; exit 2; }
+
+exp="" dial="" n=1 hint=0 harness="" clmcp="" clspec="" timeout_s=1800
+fixtures="000 001 002 003 004 005 006 007 008 009 010 011"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --exp) exp=$2; shift 2 ;;
+    --dial) dial=$2; shift 2 ;;
+    --n) n=$2; shift 2 ;;
+    --hint) hint=1; shift ;;
+    --fixtures) fixtures=$2; shift 2 ;;
+    --harness) harness=$2; shift 2 ;;
+    --cl-mcp) clmcp=$2; shift 2 ;;
+    --cl-spec) clspec=$2; shift 2 ;;
+    --timeout) timeout_s=$2; shift 2 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+[ -n "$exp" ] && [ -n "$dial" ] && [ -n "$harness" ] && [ -n "$clmcp" ] && [ -n "$clspec" ] \
+  || die "--exp, --dial, --harness, --cl-mcp and --cl-spec are required"
+: "${CL_HARNESS_LLM_BASE_URL:?}" "${CL_HARNESS_LLM_API_KEY:?}" "${CL_HARNESS_LLM_MODEL:?}"
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+mcp_repo=${CLH_CL_MCP_REPO:-$HOME/.roswell/local-projects/cl-ai-project/cl-mcp}
+spec_repo=${CLH_CL_SPEC_REPO:-$HOME/.roswell/local-projects/cl-spec}
+out_root=${CLH_BENCH_OUT:-$HOME/.local/share/cl-harness/bench}
+exp_dir=$out_root/$exp
+
+clh_dir=$("$repo/tools/bench/snapshot.sh" "$repo" "$harness") || exit 2
+mcp_dir=$("$repo/tools/bench/snapshot.sh" "$mcp_repo" "$clmcp") || exit 2
+spec_dir=$("$repo/tools/bench/snapshot.sh" "$spec_repo" "$clspec") || exit 2
+clh_sha=$(cat "$clh_dir/.snapshot-commit")
+mcp_sha=$(cat "$mcp_dir/.snapshot-commit")
+spec_sha=$(cat "$spec_dir/.snapshot-commit")
+
+endpoint_up() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$CL_HARNESS_LLM_BASE_URL/models" | grep -q 200; }
+wait_endpoint() {
+  local waited=0
+  until endpoint_up; do
+    [ $waited -ge 1800 ] && return 1
+    echo "[$(date +%T)] endpoint down; waiting ($waited s)" >&2
+    sleep 30; waited=$((waited + 30))
+  done
+}
+
+mkdir -p "$exp_dir/runs" "$exp_dir/invalid"
+wait_endpoint || die "LLM endpoint unreachable"
+served=$(curl -s -m 10 "$CL_HARNESS_LLM_BASE_URL/models" \
+  | python3 -c 'import json,sys; print(",".join(m["id"] for m in json.load(sys.stdin)["data"]))')
+
+# The runner is copied into the experiment so editing it mid-sweep is harmless.
+[ -f "$exp_dir/run-fixture.lisp" ] || cp "$repo/tools/bench/run-fixture.lisp" "$exp_dir/"
+runner_sha=$(git hash-object "$exp_dir/run-fixture.lisp")
+
+python3 - "$exp_dir/manifest.json" <<PY || exit 2
+import json, os, socket, sys, datetime
+path = sys.argv[1]
+want = {
+  "experiment": "$exp", "dial": "$dial", "hint": bool($hint), "repetitions": int("$n"),
+  "fixtures": "$fixtures".split(), "timeout_s": int("$timeout_s"),
+  "harness": {"rev": "$harness", "sha": "$clh_sha", "dir": "$clh_dir"},
+  "cl_mcp": {"rev": "$clmcp", "sha": "$mcp_sha", "dir": "$mcp_dir"},
+  "cl_spec": {"rev": "$clspec", "sha": "$spec_sha", "dir": "$spec_dir"},
+  "model": "$CL_HARNESS_LLM_MODEL", "endpoint": "$CL_HARNESS_LLM_BASE_URL",
+  "runner_blob": "$runner_sha",
+}
+pinned = ["dial", "hint", "fixtures", "harness", "cl_mcp", "cl_spec", "model", "runner_blob"]
+if os.path.exists(path):
+    have = json.load(open(path))
+    bad = [k for k in pinned if have.get(k) != want[k]]
+    if bad:
+        sys.exit("manifest mismatch on %s: refusing to resume a different experiment" % bad)
+    have["repetitions"] = max(have.get("repetitions", 0), want["repetitions"])
+    json.dump(have, open(path, "w"), indent=2)
+else:
+    want.update({"served_models": "$served", "host": socket.gethostname(),
+                 "created_at": datetime.datetime.now().astimezone().isoformat(),
+                 "protocol": "sequential; one standalone process per mission; "
+                             "see tools/bench/README.md"})
+    json.dump(want, open(path, "w"), indent=2)
+PY
+
+for r in $(seq 1 "$n"); do
+  for f in $fixtures; do
+    fixture=$(ls -d "$repo/benchmarks/$f"-* 2>/dev/null | head -1)
+    [ -n "$fixture" ] || die "no fixture benchmarks/$f-*"
+    id=$(basename "$fixture")
+    run_dir=$exp_dir/runs/$id-r$r
+    [ -f "$run_dir/metadata.json" ] && continue
+    wait_endpoint || die "LLM endpoint unreachable; resume later with the same command"
+    rm -rf "$run_dir"; mkdir -p "$run_dir"
+    env CL_SOURCE_REGISTRY="(:source-registry (:directory \"$clh_dir/\") :inherit-configuration)" \
+        CLH_BENCH_FIXTURE="$fixture" CLH_BENCH_DIAL="$dial" CLH_BENCH_RUN_DIR="$run_dir/" \
+        CLH_BENCH_HINT="$hint" CLH_BENCH_REPETITION="$r" \
+        CLH_CL_MCP_DIR="$mcp_dir" CLH_CL_SPEC_DIR="$spec_dir" \
+        CLH_BENCH_HARNESS_SHA="$clh_sha" CLH_BENCH_CL_MCP_SHA="$mcp_sha" CLH_BENCH_CL_SPEC_SHA="$spec_sha" \
+        timeout --kill-after=60 "$timeout_s" ros run --load "$exp_dir/run-fixture.lisp" \
+        > "$run_dir/stdout.log" 2>&1
+    rc=$?
+    if ! endpoint_up; then
+      # 10/23 §7: an infrastructure failure is not an agent failure. Keep the
+      # record, take the run out of the denominator, and redo it.
+      inv=$exp_dir/invalid/$id-r$r-$(date +%s)
+      mv "$run_dir" "$inv"
+      echo "endpoint down after the run (exit $rc)" > "$inv/INVALID"
+      echo "[$(date +%T)] $exp $id r$r INVALID (endpoint down); will redo"
+      wait_endpoint || die "LLM endpoint unreachable; resume later with the same command"
+      continue
+    fi
+    if [ ! -f "$run_dir/metadata.json" ]; then
+      python3 - "$run_dir/metadata.json" "$id" "$dial" "$r" "$rc" <<'PY'
+import json, sys
+path, fid, dial, rep, rc = sys.argv[1:]
+rc = int(rc)
+json.dump({"fixture": fid, "dial": dial, "repetition": int(rep),
+           "status": "timeout" if rc == 124 else "runner-crash",
+           "outcome": "T" if rc == 124 else "E", "exit_code": rc,
+           "reason": "wall-clock limit" if rc == 124 else "runner exited without metadata"},
+          open(path, "w"))
+PY
+    fi
+    echo "[$(date +%T)] $exp $id r$r -> $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["outcome"], d["status"], round(d.get("elapsed_s") or 0), "s")' "$run_dir/metadata.json")"
+  done
+done
+echo "[$(date +%T)] $exp complete"

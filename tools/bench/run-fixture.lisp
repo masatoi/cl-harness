@@ -1,0 +1,364 @@
+;;;; tools/bench/run-fixture.lisp — run ONE benchmark mission under ONE dial.
+;;;;
+;;;; The committed successor of the July sweep drivers, which lived in /tmp and
+;;;; were lost with every event log they wrote. One standalone process per
+;;;; mission: never run this under cl-mcp repl-eval, where the worker pool is
+;;;; disabled and the clean gate becomes nominal.
+;;;;
+;;;; Required env:
+;;;;   CLH_BENCH_FIXTURE    absolute path of a benchmarks/NNN-* task directory
+;;;;   CLH_BENCH_DIAL       legacy | scripted | guided | template
+;;;;   CLH_BENCH_RUN_DIR    output directory for this run (created)
+;;;;   CL_HARNESS_LLM_BASE_URL / CL_HARNESS_LLM_API_KEY / CL_HARNESS_LLM_MODEL
+;;;; Optional env:
+;;;;   CLH_CL_MCP_DIR       pin cl-mcp to this source tree, server and workers
+;;;;   CLH_CL_SPEC_DIR      pin cl-spec the same way (same CL_SOURCE_REGISTRY)
+;;;;   CLH_BENCH_HINT       "1": append every src/*.lisp to the system prompt
+;;;;                        (the July scripted protocol: scripted cannot read)
+;;;;   CLH_BENCH_REPETITION, CLH_BENCH_HARNESS_SHA, CLH_BENCH_CL_MCP_SHA,
+;;;;   CLH_BENCH_CL_SPEC_SHA  recorded in metadata.json only
+;;;;
+;;;; Writes into CLH_BENCH_RUN_DIR: metadata.json, events.jsonl (next dials) or
+;;;; transcript.jsonl (legacy), diff.patch, and the sandbox/ working copy.
+;;;; Exit status: 0 DONE/PASSED, 1 any other outcome, 2 usage/runner error.
+
+(require :asdf)
+(asdf:load-system :cl-harness)
+(asdf:load-system :cl-harness-next)
+
+(defpackage #:clh-bench-run
+  (:use #:cl))
+
+(in-package #:clh-bench-run)
+
+(defun env (name &optional (default nil default-p))
+  "The non-empty value of environment variable NAME, DEFAULT, or a usage exit."
+  (or (uiop:getenvp name)
+      (if default-p
+          default
+          (uiop:die 2 "run-fixture: environment variable ~A is required" name))))
+
+(defparameter *dials* '("legacy" "scripted" "guided" "template"))
+
+(defparameter *fixture* (uiop:ensure-directory-pathname (env "CLH_BENCH_FIXTURE")))
+
+(defparameter *dial* (string-downcase (env "CLH_BENCH_DIAL")))
+
+(defparameter *run-dir* (uiop:ensure-directory-pathname (env "CLH_BENCH_RUN_DIR")))
+
+(defparameter *hint-p* (equal (env "CLH_BENCH_HINT" "") "1"))
+
+(unless (member *dial* *dials* :test #'string=)
+  (uiop:die 2 "run-fixture: unknown CLH_BENCH_DIAL ~S (one of ~{~A~^, ~})" *dial* *dials*))
+
+(defun read-task ()
+  "The fixture's task.json as a hash-table."
+  (let ((path (merge-pathnames "task.json" *fixture*)))
+    (unless (probe-file path)
+      (uiop:die 2 "run-fixture: no task.json in ~A" *fixture*))
+    (cl-harness/src/agent/json:parse-json (uiop:read-file-string path))))
+
+(defparameter *task* (read-task))
+
+(defun task (key)
+  "Required string field KEY of the task."
+  (or (gethash key *task*)
+      (uiop:die 2 "run-fixture: task.json lacks ~S" key)))
+
+(defparameter *sandbox* (merge-pathnames "sandbox/" *run-dir*))
+
+(defparameter *fixture-tree*
+  (uiop:ensure-directory-pathname (merge-pathnames (task "fixture-dir") *fixture*)))
+
+(defun prepare-sandbox ()
+  "Copy the fixture tree to a fresh RUN-DIR/sandbox/."
+  (ensure-directories-exist *run-dir*)
+  (uiop:delete-directory-tree *sandbox* :validate t :if-does-not-exist :ignore)
+  (uiop:run-program (list "cp" "-a" (uiop:native-namestring *fixture-tree*)
+                          (string-right-trim "/" (uiop:native-namestring *sandbox*)))
+                    :output t :error-output t))
+
+;;; --- cl-mcp command -----------------------------------------------------------
+
+(defparameter +stdio-base+
+  '("ros" "run" "-s" "cl-mcp" "-e" "(cl-mcp:run :transport :stdio)"))
+
+(defun pinned-directories ()
+  "Pinned source trees (cl-mcp, cl-spec) given through the environment."
+  (remove nil (list (env "CLH_CL_MCP_DIR" nil) (env "CLH_CL_SPEC_DIR" nil))))
+
+(defun mcp-command ()
+  "Argv that spawns the stdio cl-mcp server. Pins go through CL_SOURCE_REGISTRY
+because the pool's worker processes inherit the server's environment but not its
+ASDF state; the source registry is searched before the local-projects searchers."
+  (let ((dirs (pinned-directories)))
+    (if dirs
+        (list* "env"
+               (format nil "CL_SOURCE_REGISTRY=(:source-registry~{ (:directory ~S)~} ~
+:inherit-configuration)"
+                       (mapcar (lambda (d)
+                                 (uiop:native-namestring (uiop:ensure-directory-pathname d)))
+                               dirs))
+               +stdio-base+)
+        +stdio-base+)))
+
+;;; --- LLM ------------------------------------------------------------------------
+
+(defun thinking-off ()
+  "extra_body that disables Qwen-style thinking (chat_template_kwargs)."
+  (let ((ctk (make-hash-table :test 'equal))
+        (top (make-hash-table :test 'equal)))
+    (setf (gethash "enable_thinking" ctk) 'yason:false
+          (gethash "chat_template_kwargs" top) ctk)
+    top))
+
+(defvar *llm-calls* 0)
+
+(defvar *llm-seconds* 0)
+
+(defun counted (fn)
+  "FN wrapped to count calls and wall-clock seconds spent in it."
+  (lambda (&rest args)
+    (let ((start (get-internal-real-time)))
+      (unwind-protect (apply fn args)
+        (incf *llm-calls*)
+        (incf *llm-seconds* (/ (- (get-internal-real-time) start)
+                               internal-time-units-per-second))))))
+
+(defun next-provider (max-tokens)
+  (cl-harness-agent:make-openai-provider
+   :base-url (env "CL_HARNESS_LLM_BASE_URL")
+   :api-key (env "CL_HARNESS_LLM_API_KEY")
+   :model (env "CL_HARNESS_LLM_MODEL")
+   :max-tokens max-tokens
+   :extra-body (thinking-off)))
+
+;;; --- source hint (scripted protocol) ---------------------------------------------
+
+(defun source-files ()
+  "Sandbox-relative names of every src/*.lisp, sorted."
+  (let ((root (truename *sandbox*)))
+    (sort (mapcar (lambda (p) (uiop:native-namestring (uiop:enough-pathname p root)))
+                  (directory (merge-pathnames "src/*.lisp" root)))
+          #'string<)))
+
+(defun source-hint ()
+  "Every src/*.lisp in full, under the project root (the July 'src/*.lisp 全文'
+hint for scripted, whose loop has no read step)."
+  (with-output-to-string (s)
+    (format s "~2%Project root: ~A~%Source files (current contents):~%"
+            (uiop:native-namestring *sandbox*))
+    (dolist (rel (source-files))
+      (let ((path (merge-pathnames rel *sandbox*)))
+        (format s "~%;;; file: ~A~%~A~%" (uiop:native-namestring path)
+                (uiop:read-file-string path))))))
+
+;;; --- next dials ------------------------------------------------------------------
+
+(defun prompt-with-hint (base)
+  (if *hint-p* (concatenate 'string base (source-hint)) base))
+
+(defun make-policy (provider)
+  (let ((system (task "system"))
+        (test-system (task "test-system")))
+    (cond
+      ((string= *dial* "guided")
+       (make-instance 'cl-harness-next:guided-policy
+                      :system system :test-system test-system
+                      :step-fn (counted (cl-harness-next:make-judge-fn
+                                         provider
+                                         :system-prompt (prompt-with-hint
+                                                         cl-harness-next:+guided-system-prompt+)))
+                      :clear-fasls t))
+      ((string= *dial* "scripted")
+       (make-instance 'cl-harness-next:scripted-fix-policy
+                      :system system :test-system test-system
+                      :diagnose-fn (counted (cl-harness-next:make-judge-fn
+                                             provider
+                                             :system-prompt
+                                             (prompt-with-hint
+                                              cl-harness-next:+scripted-fix-system-prompt+)))
+                      :clear-fasls t))
+      (t
+       (make-instance 'cl-harness/src/agent/template-policy:template-fix-policy
+                      :system system :test-system test-system :goal (task "issue")
+                      :snippet-fn (counted (cl-harness/src/agent/judge:make-snippet-fn provider))
+                      :dispatch-fn (counted
+                                    (cl-harness/src/agent/judge:make-judge-fn
+                                     provider
+                                     :system-prompt
+                                     cl-harness/src/agent/template-dispatch:+dispatch-system-prompt+))
+                      :source-files (source-files)
+                      :clear-fasls t :k 3)))))
+
+(defun make-governor ()
+  (if (string= *dial* "template")
+      ;; the template FSM's own K + park bounds futility (July protocol)
+      (make-instance 'cl-harness-next:governor :max-actions 300
+                     :max-consecutive-failed-patches nil
+                     :max-stalled-verify-cycles nil
+                     :max-consecutive-identical-actions nil)
+      (make-instance 'cl-harness-next:governor :max-actions 80
+                     :max-consecutive-failed-patches 4
+                     :max-consecutive-identical-actions 5)))
+
+(defun run-next ()
+  "Run the mission under a next dial. Returns (values status reason)."
+  (let* ((provider (next-provider (if (string= *dial* "template") 2048 8192)))
+         (mission (make-instance 'cl-harness-next:mission
+                                 :id (format nil "~A-~A-r~A" (task "id") *dial*
+                                             (env "CLH_BENCH_REPETITION" "1"))
+                                 :goal (task "issue")
+                                 :acceptance-criteria
+                                 (list (format nil "~A is green" (task "test-system")))
+                                 :log-path (merge-pathnames "events.jsonl" *run-dir*)))
+         (queue (make-instance 'cl-harness-next:mission-queue)))
+    (cl-harness-next:enqueue-mission queue mission)
+    (cl-harness-next:run-mission
+     mission queue
+     :environment-factory (lambda (m log)
+                            (declare (ignore m))
+                            (cl-harness-next:make-cl-mcp-environment
+                             :command (mcp-command) :condition :runtime-native
+                             :event-log log :request-timeout 600))
+     :policy-factory (lambda (m) (declare (ignore m)) (make-policy provider))
+     :governor-factory (lambda (m) (declare (ignore m)) (make-governor))
+     :max-steps (if (string= *dial* "template") 300 150))))
+
+;;; --- legacy ----------------------------------------------------------------------
+
+(defvar *legacy-state* nil)
+
+(defun run-legacy ()
+  "Run the legacy fix loop (generic-mcp, the May/July protocol). Returns
+(values status reason)."
+  (let* ((provider (cl-harness:make-openai-provider
+                    :base-url (env "CL_HARNESS_LLM_BASE_URL")
+                    :api-key (env "CL_HARNESS_LLM_API_KEY")
+                    :model (env "CL_HARNESS_LLM_MODEL")
+                    :temperature 0.0 :max-tokens 4096 :extra-body (thinking-off)))
+         (client (cl-harness/src/mcp-resolve:resolve-and-build-mcp-client
+                  :mcp-command (mcp-command) :client-name "cl-harness-bench"
+                  :client-version "0.4.0"))
+         (config (cl-harness:make-run-config
+                  :project-root *sandbox* :system (task "system")
+                  :test-system (task "test-system") :issue (task "issue")
+                  :condition :generic-mcp))
+         (logger (cl-harness:open-run-logger (merge-pathnames "transcript.jsonl" *run-dir*))))
+    (unwind-protect
+         (let ((state (cl-harness:run-agent config provider client
+                                            (cl-harness:make-tool-policy :generic-mcp)
+                                            logger :clean-verify-p t)))
+           (setf *legacy-state* state)
+           (values (cl-harness:agent-state-status state)
+                   (let ((limit (cl-harness:agent-state-limit-hit state)))
+                     (if limit (format nil "limit ~(~A~)" limit) ""))))
+      (cl-harness:close-run-logger logger)
+      (cl-harness:close-mcp-client client))))
+
+;;; --- evidence --------------------------------------------------------------------
+
+(defun scan-events ()
+  "(values action-count clean-gate-green-p last-clean-reason) from events.jsonl."
+  (let ((path (merge-pathnames "events.jsonl" *run-dir*))
+        (actions 0) (clean-green nil) (clean-reason nil))
+    (when (probe-file path)
+      (with-open-file (in path)
+        (loop for line = (read-line in nil nil)
+              while line
+              do (let* ((event (ignore-errors (cl-harness/src/agent/json:parse-json line)))
+                        (type (and (hash-table-p event) (gethash "type" event)))
+                        (payload (and (hash-table-p event) (gethash "payload" event))))
+                   (cond
+                     ((equal type "action") (incf actions))
+                     ((and (equal type "oracle_result") (hash-table-p payload)
+                           (equal (gethash "oracle" payload) "clean-verification"))
+                      (setf clean-green (and (gethash "pass" payload) t)
+                            clean-reason (gethash "reason" payload))))))))
+    (values actions clean-green clean-reason)))
+
+(defun write-diff ()
+  (let ((text (uiop:run-program (list "diff" "-ruN"
+                                      (string-right-trim "/" (uiop:native-namestring
+                                                              *fixture-tree*))
+                                      (string-right-trim "/" (uiop:native-namestring
+                                                              *sandbox*)))
+                                :output :string :ignore-error-status t)))
+    (with-open-file (out (merge-pathnames "diff.patch" *run-dir*)
+                         :direction :output :if-exists :supersede)
+      (write-string text out))
+    (length text)))
+
+(defun outcome-code (status)
+  "D done/passed, P parked/limit, F gave up/failed, E runner error."
+  (case status
+    ((:done :passed) "D")
+    ((:parked :limit-exhausted) "P")
+    ((:error) "E")
+    (t "F")))
+
+(defun write-metadata (plist)
+  (with-open-file (out (merge-pathnames "metadata.json" *run-dir*)
+                       :direction :output :if-exists :supersede)
+    (yason:encode (alexandria:plist-hash-table plist :test #'equal) out)
+    (terpri out)))
+
+(defun iso-now ()
+  (local-time:format-timestring nil (local-time:now)
+                                :format local-time:+iso-8601-format+))
+
+(defun main ()
+  (prepare-sandbox)
+  ;; the stdio child resolves relative paths against this
+  (sb-posix:setenv "MCP_PROJECT_ROOT" (uiop:native-namestring *sandbox*) 1)
+  (let ((started (iso-now))
+        (t0 (get-internal-real-time))
+        status reason error-text)
+    (handler-case
+        (multiple-value-setq (status reason)
+          (if (string= *dial* "legacy") (run-legacy) (run-next)))
+      (error (e)
+        (setf status :error error-text (princ-to-string e))))
+    (let ((elapsed (float (/ (- (get-internal-real-time) t0)
+                             internal-time-units-per-second))))
+      (multiple-value-bind (actions clean-green clean-reason) (scan-events)
+        (let* ((done (member status '(:done :passed)))
+               (legacy (string= *dial* "legacy")))
+          (write-metadata
+           (list "fixture" (task "id") "dial" *dial* "hint" (if *hint-p* t 'yason:false)
+                 "repetition" (parse-integer (env "CLH_BENCH_REPETITION" "1"))
+                 "status" (string-downcase (princ-to-string status))
+                 "outcome" (outcome-code status)
+                 "reason" (or error-text (and reason (princ-to-string reason)) "")
+                 "started_at" started "finished_at" (iso-now)
+                 "elapsed_s" elapsed
+                 "actions" (if legacy
+                               (and *legacy-state*
+                                    (cl-harness:agent-state-tool-call-count *legacy-state*))
+                               actions)
+                 "llm_calls" (if legacy
+                                 (and *legacy-state* (cl-harness:agent-state-turn *legacy-state*))
+                                 *llm-calls*)
+                 "llm_seconds" (float *llm-seconds*)
+                 "tokens" (and legacy *legacy-state*
+                               (cl-harness:agent-state-token-total *legacy-state*))
+                 "clean_gate_green" (if legacy :null (or clean-green 'yason:false))
+                 "clean_gate_reason" (or clean-reason :null)
+                 ;; I3 audit: a next DONE must carry a green clean-verification
+                 "integrity_violation" (if (and done (not legacy) (not clean-green))
+                                           t 'yason:false)
+                 "diff_bytes" (write-diff)
+                 "harness_dir" (uiop:native-namestring
+                                (asdf:system-source-directory "cl-harness"))
+                 "harness_sha" (env "CLH_BENCH_HARNESS_SHA" "")
+                 "cl_mcp_sha" (env "CLH_BENCH_CL_MCP_SHA" "")
+                 "cl_spec_sha" (env "CLH_BENCH_CL_SPEC_SHA" "")
+                 "model" (env "CL_HARNESS_LLM_MODEL"))))
+        (format t "~&;;; ~A ~A r~A: ~A (~,1Fs) ~A~%" (task "id") *dial*
+                (env "CLH_BENCH_REPETITION" "1") status elapsed (or error-text reason ""))
+        (finish-output)
+        (uiop:quit (cond ((eq status :error) 2)
+                         ((member status '(:done :passed)) 0)
+                         (t 1)))))))
+
+(main)
