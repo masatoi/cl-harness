@@ -212,8 +212,38 @@ constant remains."
              (let ((f (first rest)))
                (or (null f) (eq f t) (keywordp f) (numberp f) (stringp f)))))))
 
+(defun %token-break-p (char)
+  "True for the characters that end a printed symbol token."
+  (member char '(#\Space #\Tab #\Newline #\Return #\Page
+                 #\( #\) #\' #\" #\` #\, #\;)))
+
+(defun %strip-package-prefixes (text)
+  "TEXT with every PACKAGE: / PACKAGE:: qualifier removed from each token, so
+a symbol name is matched only where it names a symbol. A leading colon (a
+keyword) is kept."
+  (with-output-to-string (out)
+    (let ((start 0)
+          (n (length text)))
+      (loop while (< start n)
+            do (let* ((end (or (position-if #'%token-break-p text :start start) n))
+                      (colon (position #\: text :start start :end end :from-end t)))
+                 (write-string text out
+                               :start (if (and colon (> colon start)) (1+ colon) start)
+                               :end end)
+                 (when (< end n)
+                   (write-char (char text end) out))
+                 (setf start (1+ end)))))))
+
 (defun %mentions (sym-name text)
-  (and (stringp text) (search sym-name text :test #'char-equal) t))
+  "True when TEXT mentions SYM-NAME (case-insensitive substring) outside
+any package qualifier. The substring rule is the July behaviour; stripping
+qualifiers first keeps it under cl-mcp >= 3.3, which prints failure
+descriptions package-qualified (SMOKE/SRC/ADD:SUB) — the package part is
+often named after the very operator being matched, so another test's
+failure read as this target's (2026-11-29 compat golden E8)."
+  (and (stringp text)
+       (search sym-name (%strip-package-prefixes text) :test #'char-equal)
+       t))
 
 (defun entry-mentions-p (entry sym-name)
   "True when a failed_tests ENTRY names SYM-NAME in its form/description/name."

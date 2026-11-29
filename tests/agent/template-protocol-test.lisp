@@ -75,6 +75,22 @@
     (ng (default-symbol-resolved-p
          tgt (%result :failed 1 :failed-tests '("SYSTEM-LOAD" "other-test"))))))
 
+(deftest mentions-ignore-package-qualifiers
+  ;; cl-mcp >= 3.3 prints failure descriptions package-qualified; the
+  ;; package part (often named after the very file/operator) is not a
+  ;; mention of the symbol.
+  (let ((strip #'cl-harness/src/agent/template-protocol::%strip-package-prefixes))
+    (ok (equal "(= 5 (ADD 2 3))" (funcall strip "(= 5 (SMOKE/SRC/ADD:ADD 2 3))")))
+    (ok (equal "(X)" (funcall strip "(PKG::X)")))
+    (ok (equal "(:key 1)" (funcall strip "(:key 1)")))
+    (ok (equal "plain text" (funcall strip "plain text"))))
+  (let ((entry (alexandria:plist-hash-table
+                (list "test_name" "SUB-WORKS"
+                      "description" "Expect (= 1 (CALC/SRC/ADD:SUB 3 2)) to be true.")
+                :test #'equal)))
+    (ng (cl-harness/src/agent/template-protocol:entry-mentions-p entry "ADD"))
+    (ok (cl-harness/src/agent/template-protocol:entry-mentions-p entry "SUB"))))
+
 (deftest reader-helpers-are-reachable
   (ok (= 2 (length (read-spans "(defun a ()) (defun b ())"
                                (find-package :cl-user)))))
