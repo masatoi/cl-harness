@@ -8,6 +8,8 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
        analyze.py compare  BASE EXP    paired per run: outcome, grade, calls, refusals
        analyze.py evidence EXP         per run: scope files read, fix forms named,
                                        edits, run-tests scoping (mined PR tasks)
+       analyze.py quiet    EXP...      per run: actions, the first edit, the longest
+                                       run with no edit or test run; runs never edited
 
 EXP is an experiment id under CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench)
 or a path. Reads next dials' events.jsonl and legacy's transcript.jsonl. Used for
@@ -322,6 +324,39 @@ def cmd_evidence(exp):
               f"{sum(1 for a in runs if a['args'].get('test') or a['args'].get('tests'))})")
 
 
+def quiet_stats(run_dir):
+    """(actions, the 1-based index of the first edit or None, the longest run of
+    actions with neither an edit nor a test run): the governor's quiet run, which
+    the view's Budget section warns about (2026-11-30-budget-view-design.md)."""
+    acts = actions(run_dir)
+    quiet = longest = 0
+    first_edit = None
+    for index, act in enumerate(acts, 1):
+        if act["tool"] in EDIT_TOOLS or act["tool"] == "run-tests":
+            if act["tool"] in EDIT_TOOLS and first_edit is None:
+                first_edit = index
+            quiet = 0
+        else:
+            quiet += 1
+            longest = max(longest, quiet)
+    return len(acts), first_edit, longest
+
+
+def cmd_quiet(exps):
+    for exp in exps:
+        print(f"== {exp}")
+        never = total = 0
+        for d in run_dirs(exp):
+            m = metadata(d)
+            calls, first, longest = quiet_stats(d)
+            total += 1
+            never += first is None
+            print(f"  {os.path.basename(d):20s} {m['outcome']}{'✓' if correct(m) else ' '} "
+                  f"{ending(m):15s} actions {calls:3d}  first edit {first or '-':>3}  "
+                  f"longest quiet {longest:3d}")
+        print(f"  never edited: {never} of {total}")
+
+
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
@@ -330,7 +365,7 @@ def main(argv):
         cmd_compare(*args)
     elif command == "evidence" and len(args) == 1:
         cmd_evidence(args[0])
-    elif command in ("endings", "refusals", "repeats", "reads") and args:
+    elif command in ("endings", "refusals", "repeats", "reads", "quiet") and args:
         globals()["cmd_" + command](args)
     else:
         sys.exit(__doc__)
