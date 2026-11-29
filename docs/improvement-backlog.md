@@ -2193,3 +2193,31 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 バグではないが、まっさらな新規プロジェクトへの `insert-definition` 単体
 ブートストラップは現状サポート外という制約として明記しておく。低優先
 (通常は既存コードベースに何らかの定義があるため)。
+
+## 2026-11-29 Phase 1 / 1.5(cl-mcp 3.3 互換・cl-spec 契約)由来
+
+ロードマップ `docs/superpowers/specs/2026-11-29-practical-readiness-roadmap-design.md`、
+互換スイート `tests/compat/`、計測 `tools/bench/` 由来の項目。✅ は同日に修正済み。
+
+- ✅ **F1–F5**: unresolved verdict の破棄、status:error ロードの一本化、修飾 description の
+  resolved-p、clean gate の正の証拠、repl-close の締め出し(互換ゴールデン E2/E4/E8/E9/E12)。
+- ✅ **F6 agent_id**: cl-mcp 3.3 が全ツールに追加した agent_id を guided が 39% の呼び出しで
+  捏造。environment で除去、view から非表示(E14)。**教訓**: ゴールデンは「ルールがツールに
+  一致するか」だけでなく「スキーマがモデルに何を埋めさせるか」も見る。
+- ✅ **N-1 本体だけの replace**: cl-mcp(全版)は defun を本体で置き換える replace を受理して
+  定義を消す。environment で拒否し、失敗パッチとして記録(governor が数える)。
+- ✅ **H-load(要計測 S4)**: guided の PARK の主因は「パッチ後の load-system 5 連続」。view の
+  ロード行に seq・「最新パッチの後」・次の手(run-tests)を出した。S4 で効果を測る。
+- **fs-set-project-root が agent の action space にある**(中、Phase 5): モデルがルートを
+  別ディレクトリに変えられる(cl-mcp は / /tmp/ /home/ だけ拒否)。harness がルートを
+  握るので、fix mission では action space から外すべき。比較計測のため Phase 1 では据え置き。
+- **template の契約対応**(中): dispatcher は失敗テストしか見ないので、F-B(テスト緑・契約赤)
+  では対象を選べない。失敗契約の関数をそのまま body 対象にし、resolved-p を
+  「反例への spec-check-input が passed かつ spec-check function= が verified」にする。
+- **clean 契約ゲートの二重 kill**(低): all-of の 2 番目(spec-oracle :clean)が再度
+  pool-kill-worker する。verification oracle の直後なら incremental で同じ fresh image を
+  使える(spec-ledger の clean 導出は kill<load<check で成立する)。
+- **spec-first authoring**(Phase 1.5 §5、計測後に着手): authoring-policy に `:mode :contract`。
+- **cl-mcp への提案**(cl-mcp リポジトリ): (1) lisp-edit-form replace で content が
+  form_type と違う種類の form なら拒否する(N-1 をサーバー側で)、(2) CI の cl-spec 固定
+  (2538477、9/27)の更新(最新 358141c で統合スイート緑を確認済み)。
