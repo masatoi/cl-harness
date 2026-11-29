@@ -105,6 +105,18 @@ def report(exp_dir, base_dir=None):
         out.append(f"- silent wrong completions (DONE, contract still failing): {len(silent)}"
                    + ("" if not silent else ": " + ", ".join(
                        f"{m['fixture']} r{m['repetition']}" for m in silent)))
+    pr_graded = [m for m in runs.values() if m.get("grade_acceptance_green") is not None]
+    if pr_graded:
+        solved = [m for m in pr_graded if m.get("grade_acceptance_green") is True
+                  and m.get("grade_tests_green") is True]
+        silent = [m for m in pr_graded if m.get("silent_wrong_completion") is True]
+        out.append(f"- independent grade (PR tasks, tests/ restored): acceptance tests and the "
+                   f"whole suite green in {len(solved)}/{len(pr_graded)} runs; acceptance green in "
+                   f"{sum(1 for m in pr_graded if m.get('grade_acceptance_green') is True)}"
+                   f"/{len(pr_graded)}")
+        out.append(f"- silent wrong completions (DONE, grade red): {len(silent)}"
+                   + ("" if not silent else ": " + ", ".join(
+                       f"{m['fixture']} r{m['repetition']}" for m in silent)))
     out.append(f"- integrity (I3): {len(violations)} DONE without a green clean gate"
                + ("" if not violations else ": " + ", ".join(
                    f"{m['fixture']} r{m['repetition']}" for m in violations)))

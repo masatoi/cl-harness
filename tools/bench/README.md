@@ -113,8 +113,15 @@ CLH_CALIBRATE_OUT=calibration.jsonl CLH_CL_MCP_DIR=... CLH_CL_SPEC_DIR=... \
 start and twice on the reference, and classifies the task (`usable`,
 `reference-red`, `nondeterministic`, `start-green`, `load-red`, `collateral`;
 see the file header). Only `usable` tasks count. Calibration is CPU-only; run
-it under `nice` while a sweep is measuring time. `run-fixture.lisp` does not
-run mined tasks yet (Phase 2, after the task-source decision U2).
+it under `nice` while a sweep is measuring time.
+
+A sweep runs mined tasks with `--task-root ~/.local/share/cl-harness/tasks
+--fixtures "cl-spec-pr214 ..."` (the root is pinned in the manifest). For such
+a task `--hint` shows its scope (the files the PR touched) instead of every
+`src/*.lisp`, and the grade runs the whole suite and the acceptance tests
+(scoped) on a copy with `tests/` restored (`task_kind` `pr`,
+`grade_acceptance_*`; `silent_wrong_completion` = DONE with that grade red).
+The cl-spec tool group stays off: the project under repair is cl-spec itself.
 
 ## Outcome codes
 

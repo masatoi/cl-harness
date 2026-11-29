@@ -12,7 +12,11 @@
 # Usage:
 #   tools/bench/sweep.sh --exp ID --dial legacy|scripted|guided|template \
 #       --harness REV --cl-mcp REV --cl-spec REV [--n N] [--hint] \
-#       [--fixtures "000 001 ..."] [--timeout SECS] [--acceptance tests|contracts]
+#       [--fixtures "000 001 ..."] [--timeout SECS] [--acceptance tests|contracts] \
+#       [--task-root DIR]
+# A fixture id names DIR/<id> or DIR/<id>-*; DIR defaults to the repository's
+# benchmarks/ (mined PR tasks: --task-root ~/.local/share/cl-harness/tasks
+# --fixtures "cl-spec-pr214 ...").
 # Env: CL_HARNESS_LLM_BASE_URL / _API_KEY / _MODEL (required),
 #      CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench),
 #      CLH_CL_MCP_REPO, CLH_CL_SPEC_REPO (default the local-projects checkouts).
@@ -26,7 +30,7 @@ sweep_main() {
 die() { echo "sweep.sh: $*" >&2; exit 2; }
 
 exp="" dial="" n=1 hint=0 harness="" clmcp="" clspec="" timeout_s=1800 acceptance=tests
-fixtures="000 001 002 003 004 005 006 007 008 009 010 011"
+fixtures="000 001 002 003 004 005 006 007 008 009 010 011" task_root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --exp) exp=$2; shift 2 ;;
@@ -39,6 +43,7 @@ while [ $# -gt 0 ]; do
     --cl-spec) clspec=$2; shift 2 ;;
     --timeout) timeout_s=$2; shift 2 ;;
     --acceptance) acceptance=$2; shift 2 ;;
+    --task-root) task_root=$2; shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -47,6 +52,7 @@ done
 : "${CL_HARNESS_LLM_BASE_URL:?}" "${CL_HARNESS_LLM_API_KEY:?}" "${CL_HARNESS_LLM_MODEL:?}"
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+task_root=$(cd "${task_root:-$repo/benchmarks}" && pwd) || die "no task root ${task_root}"
 mcp_repo=${CLH_CL_MCP_REPO:-$HOME/.roswell/local-projects/cl-ai-project/cl-mcp}
 spec_repo=${CLH_CL_SPEC_REPO:-$HOME/.roswell/local-projects/cl-spec}
 out_root=${CLH_BENCH_OUT:-$HOME/.local/share/cl-harness/bench}
@@ -84,17 +90,19 @@ path = sys.argv[1]
 want = {
   "experiment": "$exp", "dial": "$dial", "hint": bool($hint), "acceptance": "$acceptance",
   "repetitions": int("$n"),
-  "fixtures": "$fixtures".split(), "timeout_s": int("$timeout_s"),
+  "fixtures": "$fixtures".split(), "task_root": "$task_root", "timeout_s": int("$timeout_s"),
   "harness": {"rev": "$harness", "sha": "$clh_sha", "dir": "$clh_dir"},
   "cl_mcp": {"rev": "$clmcp", "sha": "$mcp_sha", "dir": "$mcp_dir"},
   "cl_spec": {"rev": "$clspec", "sha": "$spec_sha", "dir": "$spec_dir"},
   "model": "$CL_HARNESS_LLM_MODEL", "endpoint": "$CL_HARNESS_LLM_BASE_URL",
   "runner_blob": "$runner_sha",
 }
-pinned = ["dial", "hint", "acceptance", "fixtures", "harness", "cl_mcp", "cl_spec", "model", "runner_blob"]
+pinned = ["dial", "hint", "acceptance", "fixtures", "task_root", "harness", "cl_mcp", "cl_spec",
+          "model", "runner_blob"]
 if os.path.exists(path):
     have = json.load(open(path))
-    defaults = {"acceptance": "tests"}  # manifests written before the field existed
+    # manifests written before the field existed
+    defaults = {"acceptance": "tests", "task_root": "$repo/benchmarks"}
     bad = [k for k in pinned if have.get(k, defaults.get(k)) != want[k]]
     if bad:
         sys.exit("manifest mismatch on %s: refusing to resume a different experiment" % bad)
@@ -110,8 +118,9 @@ PY
 
 for r in $(seq 1 "$n"); do
   for f in $fixtures; do
-    fixture=$(ls -d "$repo/benchmarks/$f"-* 2>/dev/null | head -1)
-    [ -n "$fixture" ] || die "no fixture benchmarks/$f-*"
+    if [ -d "$task_root/$f" ]; then fixture=$task_root/$f
+    else fixture=$(ls -d "$task_root/$f"-* 2>/dev/null | head -1); fi
+    [ -n "$fixture" ] || die "no fixture $task_root/$f or $task_root/$f-*"
     id=$(basename "$fixture")
     run_dir=$exp_dir/runs/$id-r$r
     [ -f "$run_dir/metadata.json" ] && continue

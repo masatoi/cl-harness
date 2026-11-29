@@ -30,6 +30,12 @@
 ;;;; transcript.jsonl (legacy), diff.patch, and the sandbox/ working copy.
 ;;;; Exit status: 0 DONE/PASSED, 1 any other outcome, 2 usage/runner error.
 
+;;;; Mined PR tasks (task.json "acceptance-tests", tools/tasks/mine_pr.py):
+;;;; CLH_BENCH_FIXTURE may name such a task directory. The hint shows the
+;;;; task's scope (the files its fix touched) instead of every src/*.lisp, and
+;;;; the grade runs the whole suite and the acceptance tests (scoped) on a
+;;;; copy with tests/ restored (grade_acceptance_*, task_kind "pr").
+
 (require :asdf)
 (asdf:load-system :cl-harness)
 (asdf:load-system :cl-harness-next)
@@ -101,6 +107,10 @@ to the agent: a fix that only defeats the counterexamples it saw fails here.")
 
 (defparameter *contracts* (gethash "contracts" *task*)
   "The task's cl-spec contracts (hash-table), or NIL.")
+
+(defparameter *acceptance-tests* (gethash "acceptance-tests" *task*)
+  "A mined PR task's acceptance tests (qualified deftest names, tools/tasks/
+mine_pr.py), or NIL. Graded after the mission alongside the whole suite.")
 
 (when (and (string= *acceptance* "contracts") (null *contracts*))
   (uiop:die 2 "run-fixture: CLH_BENCH_ACCEPTANCE=contracts needs a task with \"contracts\""))
@@ -207,16 +217,23 @@ run, replaced by a constant give-up reply)."
                   (directory (merge-pathnames "src/*.lisp" root)))
           #'string<)))
 
+(defun hint-files ()
+  "Sandbox-relative files the hint shows: a mined PR task's scope (the files
+its fix touched; a real project's whole src/ does not fit a prompt), else
+every src/*.lisp."
+  (or (gethash "scope" *task*) (source-files)))
+
 (defun source-hint ()
-  "Every src/*.lisp in full, under the project root (the July 'src/*.lisp 全文'
+  "The HINT-FILES in full, under the project root (the July 'src/*.lisp 全文'
 hint for scripted, whose loop has no read step)."
   (with-output-to-string (s)
     (format s "~2%Project root: ~A~%Source files (current contents):~%"
             (uiop:native-namestring *sandbox*))
-    (dolist (rel (source-files))
+    (dolist (rel (hint-files))
       (let ((path (merge-pathnames rel *sandbox*)))
-        (format s "~%;;; file: ~A~%~A~%" (uiop:native-namestring path)
-                (uiop:read-file-string path))))))
+        (when (probe-file path)
+          (format s "~%;;; file: ~A~%~A~%" (uiop:native-namestring path)
+                  (uiop:read-file-string path)))))))
 
 ;;; --- next dials ------------------------------------------------------------------
 
@@ -358,12 +375,40 @@ hint for scripted, whose loop has no read step)."
                             clean-reason (gethash "reason" payload))))))))
     (values actions clean-green clean-reason)))
 
+(defun run-acceptance-tests (environment)
+  "(values PASS-P REASON) of the task's acceptance tests, scoped, through
+ENVIRONMENT. A pass needs verdict pass, failed 0 and a test per name."
+  (handler-case
+      (let* ((result (cl-harness-agent:perform-action
+                      environment "run-tests"
+                      (alexandria:plist-hash-table
+                       (list "system" (task "test-system") "tests" *acceptance-tests*
+                             "timeout_seconds" 600)
+                       :test #'equal)))
+             (verdict (gethash "verdict" result))
+             (passed (gethash "passed" result))
+             (failed (gethash "failed" result)))
+        (values (and (equal verdict "pass") (eql failed 0) (integerp passed)
+                     (>= passed (length *acceptance-tests*)))
+                (format nil "acceptance: verdict ~A, passed ~A, failed ~A" verdict passed failed)))
+    (error (e) (values nil (format nil "acceptance: ~A" e)))))
+
+(defun graded-pass-p (graded)
+  "True when the independent GRADE says the task is solved: its contracts
+verify (a contract task; the Phase 1.5 definition), or its whole suite and
+its acceptance tests pass (a mined PR task)."
+  (if *contracts*
+      (getf graded :contracts)
+      (and (getf graded :tests) (getf graded :acceptance))))
+
 (defun grade ()
   "Grade the final sandbox independently (cl-mcp design 2026-10-23 §6): on a
 copy whose tests/ and specs/ are restored from the fixture — the agent's
 edits to its judges do not count — in a fresh cl-mcp. Returns a plist of
-:tests / :tests-reason and, for a task with contracts, :contracts /
-:contracts-reason checked under the mission seed AND +HIDDEN-GRADE-SEED+."
+:tests / :tests-reason (the whole suite); for a mined PR task also
+:acceptance / :acceptance-reason (its acceptance tests, scoped); for a task
+with contracts also :contracts / :contracts-reason checked under the mission
+seed AND +HIDDEN-GRADE-SEED+."
   (let ((work (merge-pathnames "grade/" *run-dir*)))
     (uiop:delete-directory-tree work :validate t :if-does-not-exist :ignore)
     (uiop:run-program (list "cp" "-a" (uiop:native-namestring *sandbox*)
@@ -389,6 +434,9 @@ edits to its judges do not count — in a fresh cl-mcp. Returns a plist of
              (append
               (list :tests (cl-harness-agent:verdict-pass-p tests)
                     :tests-reason (cl-harness-agent:verdict-reason tests))
+              (when *acceptance-tests*
+                (multiple-value-bind (pass reason) (run-acceptance-tests environment)
+                  (list :acceptance pass :acceptance-reason reason)))
               (when *contracts*
                 (let ((verdicts
                         (mapcar (lambda (seed)
@@ -454,7 +502,7 @@ edits to its judges do not count — in a fresh cl-mcp. Returns a plist of
       (multiple-value-bind (actions clean-green clean-reason) (scan-events)
         (let ((done (member status '(:done :passed)))
               (legacy (string= *dial* "legacy"))
-              (graded (when *contracts*
+              (graded (when (or *contracts* *acceptance-tests*)
                         (handler-case (grade)
                           (error (e) (list :grade-error (princ-to-string e)))))))
           (write-metadata
@@ -481,17 +529,25 @@ edits to its judges do not count — in a fresh cl-mcp. Returns a plist of
                  "integrity_violation" (if (and done (not legacy) (not clean-green))
                                            t 'yason:false)
                  "acceptance" *acceptance*
+                 "task_kind" (cond (*acceptance-tests* "pr") (*contracts* "contracts")
+                                   (t "fixture"))
                  "grade_tests_green" (if graded (or (getf graded :tests) 'yason:false) :null)
                  "grade_tests_reason" (or (getf graded :tests-reason) :null)
-                 "grade_contracts_verified" (if graded
+                 "grade_acceptance_green" (if (and graded *acceptance-tests*)
+                                              (or (getf graded :acceptance) 'yason:false)
+                                              :null)
+                 "grade_acceptance_reason" (or (getf graded :acceptance-reason) :null)
+                 "grade_contracts_verified" (if (and graded *contracts*)
                                                 (or (getf graded :contracts) 'yason:false)
                                                 :null)
                  "grade_contracts_reason" (or (getf graded :contracts-reason)
                                               (getf graded :grade-error) :null)
                  "grade_hidden_seed" (if *contracts* +hidden-grade-seed+ :null)
-                 ;; finished, yet the contract the task is about still fails:
-                 ;; the wrong completion tests-only acceptance cannot see
-                 "silent_wrong_completion" (if (and done graded (not (getf graded :contracts)))
+                 ;; finished, yet the independent grade says unsolved (a
+                 ;; contract still fails; a PR task's suite or acceptance
+                 ;; tests fail on restored tests): the wrong completion the
+                 ;; mission's own gate did not see
+                 "silent_wrong_completion" (if (and done graded (not (graded-pass-p graded)))
                                                t 'yason:false)
                  "diff_bytes" (write-diff)
                  "harness_dir" (uiop:native-namestring
