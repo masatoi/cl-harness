@@ -74,6 +74,18 @@ would run it in a worker."
       (multiple-value-bind (value present-p) (gethash "CLH-NO-SUCH-PACKAGE" snapshot)
         (ok (and present-p (null value)))))))
 
+(deftest a-package-name-is-found-in-lower-case-too
+  ;; a spec writes the package as its defpackage does: "my-app" for MY-APP
+  (with-api-fixture ()
+    (%define-fixture)
+    (let ((output (make-string-output-stream)))
+      (let ((*standard-output* output)
+            (*package* (find-package "CL-USER")))
+        (with-input-from-string (in (api-snapshot-code (list (string-downcase +api-package+))))
+          (load in)))
+      (let ((snapshot (parse-api-snapshot (get-output-stream-string output))))
+        (ok (gethash "LOOKUP" (gethash (string-downcase +api-package+) snapshot)))))))
+
 (deftest api-changes-are-what-a-caller-would-see-broken
   (with-api-fixture ()
     (%define-fixture)

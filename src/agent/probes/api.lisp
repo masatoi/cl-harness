@@ -9,7 +9,9 @@
 ;;;; variable, a constant, a class. A function's or macro's signature is its
 ;;;; arity and its keywords — what a caller depends on — not its parameter
 ;;;; names: renaming a required parameter does not change the API, dropping a
-;;;; keyword does. It prints one line of JSON, {"api":1,...}, to standard output.
+;;;; keyword does. A package name is found as written, else upper-cased (a spec
+;;;; says "my-app" for the package MY-APP). It prints one line of JSON,
+;;;; {"api":1,...}, to standard output.
 
 ;; cl-harness: api snapshot v1
 (let ((package-names '("@PACKAGES@"))
@@ -77,7 +79,7 @@
        (write-string "{\"api\":1,\"packages\":[" out)
        (loop for name in package-names
              for first = t then nil
-             for package = (find-package name)
+             for package = (or (find-package name) (find-package (string-upcase name)))
              do (unless first (write-string "," out))
                 (write-string "{\"name\":" out) (write-string (json name) out)
                 (write-string ",\"found\":" out) (write-string (if package "true" "false") out)
