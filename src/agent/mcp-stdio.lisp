@@ -45,10 +45,13 @@
 Override with :COMMAND on MAKE-STDIO-MCP-TRANSPORT when cl-mcp is
 installed differently or a prebuilt binary is on $PATH.")
 
-(defun pinned-stdio-command (directories &key (base *default-stdio-command*))
+(defun pinned-stdio-command (directories &key (base *default-stdio-command*)
+                                              environment)
   "Argv that runs BASE with the source trees in DIRECTORIES (one pathname
 designator or a list of them, e.g. a cl-mcp and a cl-spec checkout) placed
-first on ASDF's source registry.
+first on ASDF's source registry. ENVIRONMENT is a list of further \"NAME=value\"
+assignments for the same wrapper, e.g. \"MCP_ENABLE_TOOL_GROUPS=cl-spec\"
+(cl-mcp's cl-spec tools are an opt-in tool group).
 
 The pin goes through the CL_SOURCE_REGISTRY environment variable, not through
 an ASDF call in the server: the cl-mcp worker pool's processes inherit the
@@ -59,14 +62,15 @@ Roswell's and Quicklisp's local-projects, so another installed copy cannot
 win. :inherit-configuration keeps the user's own registry entries behind the
 pinned ones."
   (let ((directories (if (listp directories) directories (list directories))))
-    (list* "env"
-           (format nil "CL_SOURCE_REGISTRY=(:source-registry~{ (:directory ~S)~} ~
+    (append (list "env"
+                  (format nil "CL_SOURCE_REGISTRY=(:source-registry~{ (:directory ~S)~} ~
 :inherit-configuration)"
-                   (mapcar (lambda (directory)
-                             (uiop:native-namestring
-                              (uiop:ensure-directory-pathname directory)))
-                           directories))
-           base)))
+                          (mapcar (lambda (directory)
+                                    (uiop:native-namestring
+                                     (uiop:ensure-directory-pathname directory)))
+                                  directories)))
+            environment
+            base)))
 
 (define-condition stdio-mcp-error (error)
   ((message :initarg :message :initform "(no message)"

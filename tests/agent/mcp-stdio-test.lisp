@@ -119,7 +119,14 @@ subprocess."
                             " :inherit-configuration)")
                (second two)))
     (ok (equal '("echo" "x")
-               (cddr (pinned-stdio-command "/opt/cl-mcp" :base '("echo" "x")))))))
+               (cddr (pinned-stdio-command "/opt/cl-mcp" :base '("echo" "x")))))
+    ;; extra assignments ride the same env wrapper (cl-spec's tool group is
+    ;; opt-in through MCP_ENABLE_TOOL_GROUPS)
+    (let ((with-env (pinned-stdio-command "/opt/cl-mcp"
+                                          :environment '("MCP_ENABLE_TOOL_GROUPS=cl-spec")
+                                          :base '("echo"))))
+      (ok (equal "MCP_ENABLE_TOOL_GROUPS=cl-spec" (third with-env)))
+      (ok (equal '("echo") (cdddr with-env))))))
 
 (deftest stdio-integration-against-real-cl-mcp
   (if (equal "1" (uiop:getenv "CL_HARNESS_INTEGRATION"))
