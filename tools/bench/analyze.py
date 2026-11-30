@@ -105,6 +105,9 @@ def correct(m):
 
 ENDINGS = [
     (r"clean verification green|^passed|^done", "done"),
+    # before the budget: "identical consecutive actions: 5 >= 5" holds "actions:
+    # 5 >= 5" too (P2c's pr25-r3 read as budget)
+    (r"identical consecutive actions", "repetition"),
     # seconds / usd: the governor's wall-clock and cost breaches; "budget: " a
     # model call refused for the cost budget (mission-report's +stop-categories+)
     (r"actions: \d+ >= \d+|seconds: \d+ >= \d+|usd: \$|^budget: |max-turns|max-tool-calls"
@@ -112,7 +115,6 @@ ENDINGS = [
     (r"unparseable action|max-action-parse-errors", "reply format"),
     (r"consecutive failed patches|max-consecutive-failed-patches|max-patches", "failed patches"),
     (r"stalled verify cycles", "stall rule"),
-    (r"identical consecutive actions", "repetition"),
     (r"model gave up", "model gave up"),
 ]
 

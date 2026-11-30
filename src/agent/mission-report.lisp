@@ -83,12 +83,13 @@
       (princ-to-string status)))
 
 (alexandria:define-constant +stop-categories+
-    '(("actions: " . "budget") ("max-turns" . "budget") ("wall-clock" . "budget")
+    '(;; before "actions: ", which "identical consecutive actions: 5 >= 5" holds too
+      ("identical consecutive actions" . "repetition")
+      ("actions: " . "budget") ("max-turns" . "budget") ("wall-clock" . "budget")
       ("seconds: " . "budget") ("usd: " . "budget") ("budget: " . "budget")
       ("unparseable action" . "reply format") ("max-action-parse-errors" . "reply format")
       ("consecutive failed patches" . "failed patches") ("patches: " . "failed patches")
       ("stalled verify cycles" . "stall rule")
-      ("identical consecutive actions" . "repetition")
       ("model gave up" . "model gave up")
       ("independent check failed" . "independent check")
       ("unhandled error" . "error"))

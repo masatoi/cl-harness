@@ -364,6 +364,56 @@ The fix sizes are taken from the PRs:
   - `sweep.sh --json-mode on` sends `response_format: json_object` for the
     guided and scripted dials. It is pinned in the manifest.
 
+## P2c: the baseline at n=4 on Qwen3.8, stopped at 33 of 40 runs
+
+- **Pins:**
+  - harness d241cfd: P2b's fixes plus G1, the reply note and the closing format line;
+  - cl-mcp e22cf9e, cl-spec 358141c;
+  - `--json-mode on`, n=4, run one at a time;
+  - model `/models/Qwen3.8-27B-NVFP4`.
+  - All 33 valid runs used ASDF 3.3.1, since they finished before 10:42, when roswell's default ASDF changed to 3.3.7.4.
+- **Experiment:** `p2c-guided-json`.
+- **Why it stopped at 33:**
+  - The endpoint went down at 10:17. The sweep marked pr153-r4 invalid.
+  - At 12:37 the endpoint came back serving another model, `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`. `/models` answered, so the sweep took the endpoint for up. Every call to Qwen3.8 then got a 404: the seven remaining r4 runs, and the first seven of P3a, "failed" in three seconds each. Those fourteen runs were moved to `invalid/`, each with a note.
+  - `sweep.sh` now treats a server without the experiment's model as down (4e6a704).
+  - The maintainer chose to measure P2c, P3a and P3c afresh on the new model. This section stays as Qwen3.8's record.
+
+| PR | r1 | r2 | r3 | r4 | done/n |
+|---|---|---|---|---|---|
+| #25 | **D** | P | P | **D** | 2/4 |
+| #54 | P | P | P | P | 0/4 |
+| #110 | **D** | **D** | **D** | P | 3/4 |
+| #153 | P | P | P | · | 0/3 |
+| #164 | P | **D** | P | · | 1/3 |
+| #179 | P | P | P | · | 0/3 |
+| #182 | P | P | P | · | 0/3 |
+| #201 | P | P | P | · | 0/3 |
+| #212 | **D** | **D** | P | · | 2/3 |
+| #215 | P | P | P | · | 0/3 |
+
+- **Done:** 8 of 33 runs. By repetition: 3, 3 and 1 of 10, then 1 of the 3 runs of r4 that ran. The pilot had 2/10 and P2b 0/10, each at n=1.
+- **What ended the runs** (`analyze.py endings`):
+
+  | ending | runs |
+  |---|---|
+  | 80-action budget | 20 |
+  | done | 8 |
+  | stall rule | 3 |
+  | failed patches | 1 |
+  | repetition | 1 |
+
+  - No run ended on its reply format: JSON mode held.
+  - pr25-r3 stopped on five identical actions. `analyze.py` had filed it as a budget stop, and so had the report's `stop-category`: the phrase "identical consecutive actions: 5 >= 5" contains "actions: 5 >= 5". Both now try the more specific phrase first.
+- **Never edited:** 17 of the 33 runs, with longest quiet runs of 74 to 79 actions (`analyze.py quiet`).
+  - pr153, pr182, pr201 and pr215 never edited in any repetition, and pr54 in none of its four.
+  - pr164-r1 also never edited.
+  - This is the layer that P3c's two fixes, the budget view and the shortened named-read capture, aim at.
+- **Integrity:**
+  - Every done run has a green clean gate.
+  - The independent grade is green in exactly the 8 done runs.
+  - No run is a silent wrong completion.
+
 ## Checkpoint: the Phase 3–6 order
 
 **The layer that ended each failed guided run (pilot and P2b, 18 runs):**

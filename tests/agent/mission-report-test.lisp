@@ -156,6 +156,15 @@
       (ok (not (search "- cost:" (render-mission-report
                                   (build-mission-report path :spec +spec+ :status :done))))))))
 
+(deftest a-repeated-action-is-a-repetition-stop-not-a-budget-one
+  ;; "identical consecutive actions: 5 >= 5" holds "actions: 5 >= 5" too: the
+  ;; specific phrase must be tried first (P2c's pr25-r3 read as budget)
+  (ok (equal "repetition"
+             (stop-category :parked (format nil "governor intervention: PARK-MISSION ~
+(identical consecutive actions: 5 >= 5)"))))
+  (ok (equal "budget"
+             (stop-category :parked "governor intervention: PARK-MISSION (actions: 80 >= 80)"))))
+
 (deftest the-report-states-where-cl-mcp-ran
   ;; 2026-11-30-sandbox-design.md §2.4: from the log's isolation note
   (with-log (log path)
