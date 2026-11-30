@@ -13,8 +13,9 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
        analyze.py budget   EXP...      per run: where 30 quiet actions brought the
                                        Budget warning, the actions to the next edit,
                                        where the model first named the action budget
-       analyze.py paths    EXP...      paths that named nothing (refused), reads the
-                                       environment re-rooted, runs done at the stop gate
+       analyze.py paths    EXP...      paths that named nothing (refused) and why the
+                                       re-root rule left them, reads the environment
+                                       re-rooted, the stop gate's verdicts, runs done at it
        analyze.py probe    EXP         per run: when the spectrum probe ran, what it
                                        gave, the rank of the PR's first fix form among
                                        its suspects; whether the model then named one
@@ -427,25 +428,124 @@ def cmd_budget(exps):
               f"of it: {prompt}; reasons named the action budget: {named_runs}")
 
 
+# +rerooted-read-tools+ in src/agent/environment.lisp: the tools whose path the
+# environment re-roots
+REROOTED_READ_TOOLS = ("fs-read-file", "fs-list-directory", "lisp-read-file", "clgrep-search",
+                       "lisp-check-parens", "lisp-macroexpand")
+
+
+def _components(path, root):
+    """%path-components: PATH's components below ROOT (a directory ending in /)."""
+    below = path[len(root):] if path.startswith(root) else path
+    parts = [c for c in below.split("/") if c not in ("", ".")]
+    return None if ".." in parts else parts
+
+
+def _exists(root, parts):
+    return bool(parts) and os.path.exists(os.path.join(root, *parts))
+
+
+def rerooted_path(path, root):
+    """A port of %rerooted-path (e7551a6): the path below ROOT that PATH was meant to
+    name, or None. For the runs before the rule, and as a check on the runs after it
+    (a path the rule left must not have its shape)."""
+    parts = _components(path, root)
+    if not parts or _exists(root, parts):
+        return None
+    if _exists(root, [parts[0] + ".asd"]):
+        if len(parts) == 1:
+            return "."
+        if _exists(root, parts[1:]):
+            return "/".join(parts[1:])
+    for i in range(1, len(parts) - 1):
+        if _exists(root, parts[i:]):
+            return "/".join(parts[i:])
+    return None
+
+
+def unrooted_shape(act, root, names):
+    """Why the re-root rule leaves a refused path as written. NAMES holds the names of
+    the files and directories under ROOT, the run's final sandbox."""
+    path = act["args"].get("path")
+    if act["tool"] not in REROOTED_READ_TOOLS or not isinstance(path, str):
+        return "a write, or no path"
+    if rerooted_path(path, root):
+        return "the rule's shape"
+    parts = _components(path, root) or []
+    if act["tool"] == "fs-list-directory" and _exists(root, parts):
+        return "a file given to fs-list-directory"
+    if path.startswith("/") and not path.startswith(root) and _exists(root, parts):
+        return "absolute at /, real when read relative"
+    for i in range(len(parts) - 1, 0, -1):
+        if _exists(root, [parts[i] + ".asd"]) and (i == len(parts) - 1
+                                                    or _exists(root, parts[i + 1:])):
+            return "the system's name inside the path"
+    base = parts[-1] if parts else ""
+    lisp_name = (base.rsplit(".", 1)[0] if "." in base else base) + ".lisp"
+    if lisp_name != base and lisp_name in names:
+        return "a missing or wrong extension"
+    if base in names:
+        return "its name in another directory"
+    return "nothing like it under the root"
+
+
+def stop_gate_verdicts(run_dir):
+    """The stop gate's verdicts in a run (e7551a6): each oracle result right before a
+    decision that halts the run (park, give-up) or finishes it at the gate. The kind
+    is green, tests, load (load-system, or cl-mcp's SYSTEM-LOAD sentinel) or other."""
+    events = [json.loads(line) for line in open(os.path.join(run_dir, "events.jsonl"))]
+    events = [e for e in events if e["type"] != "metric"]
+    kinds = []
+    for i in range(1, len(events)):
+        before, event = events[i - 1], events[i]
+        text = event["payload"].get("text", "") if event["type"] == "decision" else ""
+        if before["type"] != "oracle_result" or not (
+                text.startswith(("park", "give-up")) or "at the stop gate" in text):
+            continue
+        verdict = before["payload"]
+        reason = str(verdict.get("reason") or "")
+        if verdict.get("pass"):
+            kinds.append("green")
+        elif reason.startswith("load-system failed") or (
+                i >= 2 and "SYSTEM-LOAD" in json.dumps(events[i - 2]["payload"])):
+            kinds.append("load")
+        elif re.match(r"\d+/\d+ tests failed", reason):
+            kinds.append("tests")
+        else:
+            kinds.append("other")
+    return kinds
+
+
 def cmd_paths(exps):
     """Per experiment: the calls refused for a path that names nothing, the reads the
-    environment re-rooted (normalized_arguments.path, e7551a6), and the runs done at
-    the stop gate (the governor stopped them with a green clean gate)."""
+    environment re-rooted (normalized_arguments.path, e7551a6), why the rule left the
+    refused ones, and the stop gate: the runs it checked as the governor halted them,
+    by verdict, and the runs done at it."""
     for exp in exps:
         runs = run_dirs(exp_dir(exp))
         calls = refused = rerooted = 0
         runs_rerooted = stop_gate = 0
+        shapes, gate = collections.Counter(), collections.Counter()
         for d in runs:
             acts = next_actions(d)
             calls += len(acts)
-            refused += sum(1 for a in acts if refusal_cause(a) == "bad path")
+            bad = [a for a in acts if refusal_cause(a) == "bad path"]
+            refused += len(bad)
             moved = sum(1 for a in acts if isinstance(a["rewrites"], dict) and "path" in a["rewrites"])
             rerooted += moved
             runs_rerooted += moved > 0
             stop_gate += ending(metadata(d)) == "done at the stop gate"
+            if bad:
+                root = os.path.join(d, "sandbox") + "/"
+                names = {name for _, dirs, files in os.walk(root) for name in dirs + files}
+                shapes.update(unrooted_shape(a, root, names) for a in bad)
+            gate.update(stop_gate_verdicts(d))
         print(f"== {exp}: {len(runs)} runs, {calls} calls; paths that named nothing {refused}"
               f" ({100 * refused / max(calls, 1):.1f}%); re-rooted reads {rerooted}"
               f" in {runs_rerooted} runs; done at the stop gate {stop_gate}")
+        print("   refused: " + "; ".join(f"{shape} {n}" for shape, n in shapes.most_common()))
+        print(f"   stop gate verdicts: {sum(gate.values())}"
+              + "".join(f"; {kind} {n}" for kind, n in gate.most_common()))
 
 
 PROBE_MARKER = "cl-harness: spectrum probe"
