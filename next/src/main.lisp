@@ -239,6 +239,11 @@
                 #:run-mission-plan)
   (:import-from #:cl-harness/src/agent/mission-plan
                 #:read-mission-file)
+  (:import-from #:cl-harness/src/agent/mission-planner
+                #:plan-mission
+                #:project-inventory
+                #:planner-gap
+                #:planner-failed)
   (:import-from #:cl-harness-next/src/adaptive-policy
                 #:adaptive-policy
                 #:policy-levels
@@ -420,6 +425,10 @@
    #:run-mission-spec
    #:run-mission-plan
    #:read-mission-file
+   #:plan-mission
+   #:project-inventory
+   #:planner-gap
+   #:planner-failed
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-subgoal

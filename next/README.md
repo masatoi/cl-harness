@@ -360,6 +360,22 @@ CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
 - `docs/superpowers/specs/2026-11-30-mission-spec-and-report-design.md` §1
 - `docs/superpowers/specs/2026-11-30-mission-plan-design.md` §2
 
+計画のステップは、モデルに書かせることもできます（`tools/mission-plan.lisp`、3b-2）。
+
+1. 人が、steps のない計画のファイル（head）を書く。中身は id、goal、project、system、test_system と、全ステップが受け継ぐ budget・isolation・protected・keep_api。
+2. モデルが、goal と project の目録（git の管理下の `.asd` と `.lisp`、それぞれのパッケージと export）から、ステップを書く。
+   - モデルが書くのは、各ステップの id・goal・kind・ファイルだけです。範囲・予算・隔離は head のものが使われます。
+3. 計画のファイルの検証（と、`CLH_PLAN_REVIEW=1` なら同じモデルの厳しい審査）を通らなければ、その理由を返して書き直させる（`CLH_PLAN_ATTEMPTS`、既定 3 回）。
+4. 計画は `CLH_PLAN_OUT` に書かれます。人が読んで（必要なら直して）から、`tools/mission-run.lisp` で走らせます。
+
+```bash
+CL_HARNESS_LLM_BASE_URL=... CL_HARNESS_LLM_API_KEY=... CL_HARNESS_LLM_MODEL=... \
+CLH_PLAN_HEAD=head.json CLH_PLAN_OUT=plan.json ros run --load tools/mission-plan.lisp
+CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
+```
+
+goal が曖昧すぎるか大きすぎると、モデルは計画の代わりに足りないことを返し、終了コードは 1 になります。
+
 `CLH_MISSION_DRY_RUN=1` では、モデルを呼ばずに、worktree・cl-mcp・報告のつなぎだけを確かめます。
 
 `CL_HARNESS_ESCALATE_MODEL=<model>` を足すと、1 つの mission が完了しなかったときに、そのモデルでやり直します（例: ローカルの Qwen で試し、届かなければ Claude）。

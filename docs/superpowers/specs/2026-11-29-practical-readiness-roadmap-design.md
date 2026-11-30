@@ -170,7 +170,10 @@ harness 側の不具合 F7・G1 と、返答形式の対策は Phase 2 の中で
    Phase 4 の mission spec の列として表現する。
    **2026-11-30 3b-1 実装済み**(`2026-11-30-mission-plan-design.md`): mission spec の `kind`
    (`fix` / `tdd`)と、計画(ステップの列)を 1 本のブランチで順に走らせる `run-mission-plan`。
-   残り(3b-2)= 計画を書く planner と、legacy `develop` との比較計測。
+   **2026-11-30 3b-2 実装済み**(同 §5): planner(`src/agent/mission-planner.lisp`、`tools/mission-plan.lisp`)。
+   人が steps のない計画(head)を書き、モデルが goal と project の目録からステップを書く。
+   計画の検証と審査に通らなければ、理由を返して書き直させる。計画はファイルに書き、人が読んでから走らせる。
+   残り = legacy `develop` との比較計測(エンドポイントが空いてから)。
 3. **next の CLI**: Phase 4 の mission spec を受け取る `cl-harness mission run <spec>`。
    legacy CLI は parity 確認後に非推奨化する。
    **2026-11-30 実装済み**: `CLH_MISSION_SPEC=<file> ros run --load tools/mission-run.lisp`

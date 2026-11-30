@@ -83,6 +83,7 @@
                "cl-harness/tests/agent/mission-test"
                "cl-harness/tests/agent/mission-spec-test"
                "cl-harness/tests/agent/mission-plan-test"
+               "cl-harness/tests/agent/mission-planner-test"
                "cl-harness/tests/agent/mission-report-test"
                "cl-harness/tests/agent/mission-runner-test"
                "cl-harness/tests/agent/model-test"

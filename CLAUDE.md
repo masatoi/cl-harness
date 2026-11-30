@@ -69,7 +69,7 @@ and add the label to `+required-labels+` when it must stay covered.
 ```bash
 mallet src/*.lisp src/agent/*.lisp next/src/*.lisp tests/*.lisp tests/agent/*.lisp \
        tests/compat/*.lisp next/tests/*.lisp tools/bench/*.lisp tools/compat/*.lisp tools/ci/*.lisp \
-       tools/sandbox/*.lisp
+       tools/sandbox/*.lisp tools/*.lisp
 ```
 
 **Benchmarks**: `tools/bench/README.md` (sequential sweeps on pinned snapshots,

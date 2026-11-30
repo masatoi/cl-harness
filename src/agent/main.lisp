@@ -171,6 +171,11 @@
   (:import-from #:cl-harness/src/agent/anthropic
                 #:anthropic-provider
                 #:make-anthropic-provider)
+  (:import-from #:cl-harness/src/agent/mission-planner
+                #:plan-mission
+                #:project-inventory
+                #:planner-gap
+                #:planner-failed)
   (:import-from #:cl-harness/src/agent/sandbox
                 #:sandbox
                 #:make-sandbox
@@ -391,6 +396,10 @@
    #:make-openai-provider
    #:make-anthropic-provider
    #:anthropic-provider
+   #:plan-mission
+   #:project-inventory
+   #:planner-gap
+   #:planner-failed
    #:sandbox
    #:make-sandbox
    #:sandbox-from-environment

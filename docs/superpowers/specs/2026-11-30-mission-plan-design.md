@@ -1,7 +1,7 @@
 # Phase 3b develop 相当 — mission の計画(ステップの列)と TDD のステップ design
 
 日付: 2026-11-30
-状態: 3b-1(計画の実行と TDD のステップ)を実装。3b-2(計画を書く planner)は後続。
+状態: 3b-1(計画の実行と TDD のステップ)を実装。3b-2(計画を書く planner)は §5 で実装、計測は後続。
 上位文書: `2026-11-29-practical-readiness-roadmap-design.md` Phase 3 の関門 2。
 
 > develop 相当: goal → 計画 → サブ mission(各ステップは authoring-policy の TDD)を Phase 4 の mission spec の列として表現する。
@@ -88,8 +88,49 @@ legacy の `develop` は 1 つの goal から spec、計画、ステップの実
   - 1: 途中で止まった
   - 2: spec か準備の誤り
 
-## 5. 3b-2(後続)
+## 5. 3b-2: 計画を書く planner
 
-- **planner:** goal と project の目録から、この形の計画を書く。
-- **計画の審査:** review-oracle を使う。
-- **計測:** エンドポイントが空いてから行う。legacy の `develop` の bench と比べる。
+**状態:** 実装済み(2026-11-30)。テストは返答を決めておいたモデルで行った。CLI は、決めておいた返答(`CLH_PLAN_DRY_RUN`)で、head から計画のファイルまでを確かめた。その計画のファイルは `tools/mission-run.lisp` が受け付けた。ただし dry run の CLI は、tdd のステップをモデルなしでは走らせない(テストの作成と審査がモデルの呼び出しである)。計測はエンドポイントが空いてからにする。
+
+### 5.1 何をするか
+
+- **入力:** goal と、project の目録(`project-inventory`)。
+- **出力:** §2 の形の計画(`plan-mission`、`src/agent/mission-planner.lisp`)。
+- **人の確認:** 計画はファイルに書いて人が確かめ、それから `tools/mission-run.lisp` で走らせる。
+  - planner が計画を書き(`tools/mission-plan.lisp`)、人が読む。直してもよい。
+  - 計画を書いてすぐに走らせることはしない。
+
+### 5.2 モデルに書かせるものと、書かせないもの
+
+- **書かせる:** ステップの列。各ステップは次の欄を持つ。
+  - `id`
+  - `goal`(1 段落で、それだけで分かる文)
+  - `kind`(`tdd`、または既存の赤いテストを直す `fix`)
+  - `source_file` / `test_file` / `test_package`
+- **書かせない:** 計画の `id`・`goal`・`project`・`system`・`test_system`・`budget`・`isolation`。呼ぶ側が決める。
+  - モデルの返事にこれらがあっても捨てる。
+  - ステップの欄も、上の欄の他は捨てる。`scope` や `protected` を、モデルが緩められないようにするためである。
+- **計画を書けないとき:** goal が曖昧か大きすぎるなら、モデルは `{"gap": "…"}` を返す。planner は `planner-gap` を signal し、作り直さない。
+
+### 5.3 目録(`project-inventory`)
+
+- `git ls-files` の `.asd` と `.lisp` を並べる。
+- 各ファイルには、最初の `defpackage` の名前と、export する記号(先頭の 12 個)を添える。
+- 読むのはホストの project の木で、mission の前の、利用者自身のコードである。
+  - 読み込みには reader を使う(`*read-eval*` は nil、使い捨てのパッケージの中で読む)。
+  - 読めないファイルは、名前だけを載せる。
+- 上限は 80 ファイル。それを越えたぶんは件数だけを書く。
+
+### 5.4 検証と作り直し
+
+- **検証:** モデルの返事に、呼ぶ側の欄を足して `parse-mission-plan` に通す(§2 の検証をそのまま使う)。
+- **作り直し:** 通らなければ、その誤り("step put-get: test_file is required" など)を返して、計画全体を書き直させる。
+- **審査(任意):** `review-fn` を渡すと、通った計画を review-oracle(`:plan-review`、strict)が審査する。
+  - 見るのは、goal を覆っているか、順番、ステップの大きさ、各 goal がそれだけで分かるか。
+  - 却下の理由も、同じように返して書き直させる。
+- **回数:** 作り直しと審査を合わせて、既定で 3 回まで。尽きたら `planner-failed` を、最後の理由とともに signal する。
+
+### 5.5 計測(後で)
+
+- エンドポイントが空いたら、計画を書かせて走らせる。
+- 比べる相手は、legacy の `develop` の bench(同じ goal、同じ予算)。
