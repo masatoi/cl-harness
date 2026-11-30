@@ -150,7 +150,7 @@ done になった mission の cl-mcp がサンドボックスで走っていた�
 - **テストの後に確かめるもの:** 契約(spec-check)と公開 API。mission の clean gate と同じ oracle を、mission の前に取ったベースラインのまま評価する(`with-acceptance`、mode は `:clean`)。
   - 契約のある mission では、確認用のコンテナでも cl-spec の群を有効にする。
   - 公開 API の比べ方は、偽の transport の単体テストと smoke の 3 部(`keep_api` あり)で確かめた。
-  - 契約を実際のコンテナで確かめる道は、まだ走らせていない。
+  - 契約を実際のコンテナで確かめる道は、smoke の 4 部で走らせた(fixture 018 の契約、§5)。
 - **サンドボックスでなかったとき:** 確認はしない。報告にも出ない。
 
 ## 3. 残るリスク(この形では防がない)
@@ -187,7 +187,10 @@ done になった mission の cl-mcp がサンドボックスで走っていた�
 - イメージは 371 MB。ラベルは cl-mcp ffb8a96、cl-spec b66e49d、SBCL 2.5.0.roswell。
 
 **`tools/sandbox/smoke.lisp`:** 最初の版の 14 項目がすべて通った(下の表)。
-後で §2.7 の確認用のコンテナ(4 項目)と、台本どおりの mission(7 項目)を足した。合わせて 25 項目がすべて通る(§5 の最後)。
+後で次を足した。合わせて 30 項目がすべて通る(§5 の最後)。
+- §2.7 の確認用のコンテナ(4 項目)
+- 台本どおりの mission(7 項目)
+- 契約を受け入れ条件にした mission(5 項目、4 部)
 
 | 確かめたこと | 結果 |
 |---|---|
@@ -224,10 +227,23 @@ done になった mission の cl-mcp がサンドボックスで走っていた�
   - done になった。clean gate(テストと公開 API)が通り、新しいコンテナでの independent check も通った。
   - 修正は mission のブランチにコミットされた。project 自体の作業ツリーは変わらなかった。
   - コンテナは残らなかった。
-  - 予算を 10 手にしたときは、緑の clean gate の後に予算切れで park になった。ハーネス自身の手も予算に数えるからである。`docs/improvement-backlog.md` の 2026-11-30 Phase 5 の節に記録した。P2c の 33 run では 0 件だった。
+  - 予算を 10 手にしたときは、緑の clean gate の後に予算切れで park になった。
+    - ハーネス自身の手も予算に数えるからである。
+    - `docs/improvement-backlog.md` の 2026-11-30 Phase 5 の節に記録した。P2c の 33 run では 0 件だった。
+    - e7551a6 からは、governor が止める前に policy の stop gate(guided では clean gate)を通す。この形は done になる。単体テストで確かめたが、smoke では走らせていない。
+
+**smoke の 4 部**(契約の道):
+
+- **設定:** fixture 018(contract-clamp)の写しを git のプロジェクトにした。
+  - 受け入れ条件は、テストと契約 `contract-clamp/src/main::clamp`(seed 42、200 試行)。
+  - 範囲は `src/main.lisp`、保護は `tests/` と `specs/`、`isolation: "required"`。
+- **結果:**
+  - done になった。
+  - clean gate の中に `clean-contracts: PASS` があった。契約は、サンドボックスの cl-mcp の cl-spec の群で走った。
+  - 新しい読み取り専用のコンテナでの independent check の理由にも、`contracts: 1 verified` が出た。
+  - 修正はブランチにコミットされ、コンテナは残らなかった。
 
 **まだやっていないこと:**
 
 - モデルを使った実走。endpoint は P2c / P3a / P3c の計測で埋まっている。
 - 計測(sweep)の隔離。
-- 契約を、実際の確認用のコンテナで走らせること(§2.7)。

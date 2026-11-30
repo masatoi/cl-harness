@@ -3,7 +3,7 @@
 ;;;;   [CL_HARNESS_SANDBOX_IMAGE=cl-harness-sandbox:latest] \
 ;;;;     ros run --load tools/sandbox/smoke.lisp
 ;;;;
-;;;; Three parts, all through the harness's own code and no model:
+;;;; Four parts, all through the harness's own code and no model:
 ;;;;
 ;;;; 1. The image's stdio cl-mcp started the way a mission starts it
 ;;;;    (src/agent/sandbox.lisp), on a fixture worktree with tests/ and .git
@@ -17,6 +17,10 @@
 ;;;; 3. A mission whose replies are scripted, run with isolation "required": it
 ;;;;    fixes the fixture's bug in the sandbox, passes the clean gate and the
 ;;;;    independent check, commits the fix on its branch, and leaves no container.
+;;;; 4. The same with a cl-spec contract in the acceptance, on a copy of fixture
+;;;;    018: the clean gate runs the contract through cl-mcp's cl-spec tools in
+;;;;    the sandbox, and the independent check runs it again in a container that
+;;;;    sees the worktree read-only.
 ;;;;
 ;;;; Exit code: 0 when every check passes, 1 otherwise.
 ;;;; Design: docs/superpowers/specs/2026-11-30-sandbox-design.md §4.
@@ -227,6 +231,63 @@ ADD subtracts. Make it add.\", \"project\": ~S, \"system\": \"clh-smoke\", ~
                (equal "" (%output "docker" "ps" "-a" "--filter" "label=cl-harness.mission=sandbox-smoke"
                                   "--format" "{{.Names}}")))))))
 
+(defun %contract-mission-checks (sandbox base)
+  "Part 4: a scripted mission whose acceptance is also a cl-spec contract, with
+isolation \"required\", on a copy of fixture 018 (CLAMP answers LO above HI)."
+  (let ((project (merge-pathnames "contract-project/" base))
+        (replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"contract-clamp/tests\"}}"
+                       "{\"type\":\"tool_call\",\"tool\":\"lisp-patch-form\",\"arguments\":{\"file_path\":\"src/main.lisp\",\"form_type\":\"defun\",\"form_name\":\"clamp\",\"old_text\":\"((> x hi) lo)\",\"new_text\":\"((> x hi) hi)\"}}"
+                       "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"contract-clamp/tests\"}}"
+                       "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"CLAMP limits both ends\"}"))
+        (output (make-string-output-stream)))
+    (%output "cp" "-r"
+             (uiop:native-namestring
+              (asdf:system-relative-pathname "cl-harness" "benchmarks/018-contract-clamp/fixture/"))
+             (uiop:native-namestring project))
+    (%git project "init" "-q")
+    (%git project "add" "-A")
+    (%git project "-c" "user.name=smoke" "-c" "user.email=smoke@localhost" "commit" "-q" "-m" "start")
+    (let ((spec (cl-harness/src/agent/mission-spec:parse-mission-spec
+                 (cl-harness/src/agent/json:parse-json
+                  (format nil "{\"id\": \"sandbox-smoke-contract\", \"goal\": \"CLAMP answers LO ~
+above HI; make it limit X to [LO, HI].\", \"project\": ~S, \"system\": \"contract-clamp\", ~
+\"test_system\": \"contract-clamp/tests\", \"acceptance\": {\"tests\": ~
+[\"contract-clamp/tests/main-test::clamp-limits-both-ends\"], \"contracts\": ~
+{\"spec_system\": \"contract-clamp/specs\", \"functions\": [\"contract-clamp/src/main::clamp\"], ~
+\"seed\": \"42\", \"trials\": 200}}, \"scope\": [\"src/main.lisp\"], ~
+\"protected\": [\"tests/\", \"specs/\"], \"isolation\": \"required\", ~
+\"budget\": {\"actions\": 40, \"minutes\": 10}}"
+                          (uiop:native-namestring project))))))
+      (multiple-value-bind (status report-path branch)
+          (cl-harness-next:run-mission-spec
+           spec :state-root (merge-pathnames "state/" base) :stream output
+                :step-fn (lambda (prompt)
+                           (declare (ignore prompt))
+                           (or (pop replies)
+                               "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"out of script\"}"))
+                :isolation (lambda (spec)
+                             (cl-harness-next/src/mission-run:resolve-mission-isolation
+                              spec :sandbox sandbox)))
+        (let ((report (uiop:read-file-string report-path)))
+          (check "the contract mission is done" (eq :done status)
+                 (format nil "~(~A~)~%~A" status report))
+          (check "its clean gate passed, the contract among its checks"
+                 (and (search "- clean gate: PASS" report)
+                      (search "clean-contracts: PASS" report))
+                 report)
+          (let* ((start (search "- independent-check: PASS" report))
+                 (line (and start (subseq report start (position #\Newline report :start start)))))
+            (check "its independent check, in a read-only container, ran the contract too"
+                   (and line (search "contracts: 1 verified" line))
+                   report)))
+        (check "the fix is committed on the mission's branch"
+               (search "((> x hi) hi)"
+                       (%git project "show" (format nil "~A:src/main.lisp" branch))))
+        (check "no container of the contract mission is left"
+               (equal "" (%output "docker" "ps" "-a" "--filter"
+                                  "label=cl-harness.mission=sandbox-smoke-contract"
+                                  "--format" "{{.Names}}")))))))
+
 (defun main ()
   (let* ((sandbox (cl-harness/src/agent/sandbox:sandbox-from-environment))
          (base (uiop:ensure-directory-pathname
@@ -251,7 +312,9 @@ ADD subtracts. Make it add.\", \"project\": ~S, \"system\": \"clh-smoke\", ~
            (%call-with-client sandbox root (lambda (client) (%read-only-checks client root))
                               :writable nil)
            (format t "~&;; 3. a scripted mission with isolation \"required\"~%")
-           (%mission-checks sandbox base))
+           (%mission-checks sandbox base)
+           (format t "~&;; 4. the same with a cl-spec contract in the acceptance~%")
+           (%contract-mission-checks sandbox base))
       (uiop:delete-directory-tree base :validate t :if-does-not-exist :ignore))
     (format t "~&~:[all checks passed~;~:*~D check~:P failed~]~%"
             (and (plusp *failures*) *failures*))

@@ -412,7 +412,7 @@ ros run --load tools/mission-run.lisp
 
 ```bash
 tools/sandbox/build.sh                       # cl-harness-sandbox:latest（数分）
-ros run --load tools/sandbox/smoke.lisp      # 14 項目の実地確認
+ros run --load tools/sandbox/smoke.lisp      # 30 項目の実地確認
 ```
 
 - 作り方: ホストの SBCL と、ホストで解決した cl-mcp・cl-spec・rove とその依存を焼き込む。quicklisp もネットワークも使わない。
