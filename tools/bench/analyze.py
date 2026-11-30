@@ -9,7 +9,10 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
        analyze.py evidence EXP         per run: scope files read, fix forms named,
                                        edits, run-tests scoping (mined PR tasks)
        analyze.py quiet    EXP...      per run: actions, the first edit, the longest
-                                       run with no edit or test run; runs never edited
+                                       run with no edit or test run; runs never edited,
+                                       and where the first edits came
+       analyze.py stall    EXP...      runs the stall rule ended: the red test runs of
+                                       the streak, the harness's baseline among them
        analyze.py budget   EXP...      per run: where 30 quiet actions brought the
                                        Budget warning, the actions to the next edit,
                                        where the model first named the action budget
@@ -358,15 +361,96 @@ def cmd_quiet(exps):
     for exp in exps:
         print(f"== {exp}")
         never = total = 0
+        firsts = []
         for d in run_dirs(exp):
             m = metadata(d)
             calls, first, longest = quiet_stats(d)
             total += 1
             never += first is None
+            if first is not None:
+                firsts.append(first)
             print(f"  {os.path.basename(d):20s} {m['outcome']}{'✓' if correct(m) else ' '} "
                   f"{ending(m):15s} actions {calls:3d}  first edit {first or '-':>3}  "
                   f"longest quiet {longest:3d}")
         print(f"  never edited: {never} of {total}")
+        if firsts:
+            print(f"  first edit at action {min(firsts)}-{max(firsts)}, "
+                  f"median {statistics.median(firsts):g}")
+
+
+# +no-signal-verdicts+ in src/agent/verification-ledger.lisp
+NO_SIGNAL_VERDICTS = ("unresolved", "result-unknown", "no-tests-ran", "all-skipped",
+                      "pass-incomplete")
+
+
+def run_tests_signal(result):
+    """How the governor reads a run-tests RESULT: "red", "green", or None when it
+    verified nothing (run-tests-no-signal-reason, approximately: an error, a no-signal
+    verdict, or no counts)."""
+    if not isinstance(result, dict) or result.get("isError"):
+        return None
+    if result.get("verdict") in NO_SIGNAL_VERDICTS:
+        return None
+    failed, passed = result.get("failed"), result.get("passed")
+    if not isinstance(failed, int) or not isinstance(passed, int) or failed + passed == 0:
+        return None
+    return "red" if failed else "green"
+
+
+def stall_streak(run_dir):
+    """Replays the governor's stalled-verify counter (apply-interaction in
+    src/agent/governor.lisp) over a run: the red test runs since the last one that
+    followed a patch, each named by who sent it: the harness's "baseline" (81bb517),
+    the "model", or a "gate". An act decision sends one action; the actions no act
+    decision announced are a clean gate's own (on finish, or the stop gate)."""
+    streak, patched, reason, announced, pending = [], False, "", False, None
+    for line in open(os.path.join(run_dir, "events.jsonl")):
+        event = json.loads(line)
+        kind, payload = event["type"], event["payload"]
+        if kind == "decision":
+            reason = payload.get("text", "")
+            announced = reason.startswith("act ")
+        elif kind == "action":
+            sender = "gate"
+            if announced:
+                sender = "baseline" if "baseline:" in reason else "model"
+                announced = False
+            pending = (payload.get("tool"), sender)
+        elif kind == "observation" and pending is not None:
+            tool, sender = pending
+            pending = None
+            if tool in EDIT_TOOLS:
+                patched = True
+            elif tool == "run-tests":
+                signal = run_tests_signal(payload.get("result"))
+                if signal is None:
+                    continue
+                if signal == "red" and not patched:
+                    streak.append(sender)
+                else:
+                    streak = []
+                patched = False
+    return streak
+
+
+def cmd_stall(exps):
+    """Per experiment: the runs the stall rule ended, with the red test runs that
+    made the streak (governor threshold 3). From 81bb517 the harness's red baseline
+    is the first of them, so a run parks at the agent's second test run without an
+    edit; those are counted apart."""
+    for exp in exps:
+        print(f"== {exp}")
+        stalls = with_baseline = 0
+        for d in run_dirs(exp):
+            m = metadata(d)
+            if ending(m) != "stall rule":
+                continue
+            streak = stall_streak(d)
+            stalls += 1
+            with_baseline += "baseline" in streak
+            calls = len(next_actions(d))
+            print(f"  {os.path.basename(d):20s} actions {calls:3d}  streak {', '.join(streak)}")
+        print(f"  stall rule: {stalls} runs; the baseline in the streak: {with_baseline}")
 
 
 QUIET_WARNING = 30  # +quiet-warning-threshold+ in src/agent/context-compiler.lisp
@@ -645,7 +729,8 @@ def main(argv):
         cmd_evidence(args[0])
     elif command == "probe" and len(args) == 1:
         cmd_probe(args[0])
-    elif command in ("endings", "refusals", "repeats", "reads", "quiet", "budget", "paths") and args:
+    elif command in ("endings", "refusals", "repeats", "reads", "quiet", "budget", "paths",
+                     "stall") and args:
         globals()["cmd_" + command](args)
     else:
         sys.exit(__doc__)
