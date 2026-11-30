@@ -25,6 +25,8 @@
   (:import-from #:cl-harness/src/agent/change-ledger
                 #:patches
                 #:patch-entry-file)
+  (:import-from #:cl-harness/src/agent/governor
+                #:governor)
   (:import-from #:cl-harness/src/agent/kernel
                 #:make-kernel
                 #:kernel-world-model
@@ -159,7 +161,8 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
                                          transport-var
                                          (transport-args 'nil)
                                          (environment-args 'nil)
-                                         policy-extra-args)
+                                         policy-extra-args
+                                         governor)
                             &body body)
   (let ((transport (or transport-var (gensym "TRANSPORT"))))
     `(uiop:with-temporary-file (:pathname log-path :type "jsonl")
@@ -175,6 +178,7 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
               (,kernel (make-kernel
                         :environment environment
                         :event-log log
+                        :governor ,governor
                         :policy (apply #'make-instance ,policy-class
                                        :system "s" :test-system "s/tests"
                                        :step-fn (%canned-step-fn
@@ -291,6 +295,28 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
                             :transport-var transport)
     (ok (eq :given-up (run-kernel kernel)))
     (ok (= 0 (dial-kill-count transport)))))
+
+(deftest guided-stopped-by-the-governor-after-a-fix-checks-the-clean-gate
+  ;; 2026-11-30 P2c on Ornith-1.5, pr164-r3: the fix was complete, then four
+  ;; refused writes parked the run before any test ran on it. The governor's stop
+  ;; first runs the mandatory clean gate, and a green one is a finish.
+  (with-dial-kernel (kernel :responses (list *edit-json* *edit-json*)
+                            :governor (make-instance 'governor :max-actions 2)
+                            :transport-var transport)
+    (multiple-value-bind (status reason) (run-kernel kernel)
+      (ok (eq :done status))
+      (ok (search "stop gate" reason)))
+    (ok (clean-verified-p
+         (world-model-projection (kernel-world-model kernel) :verification)))
+    (ok (= 1 (dial-kill-count transport)) "one clean gate ran")))
+
+(deftest guided-stopped-by-the-governor-before-any-fix-skips-the-gate
+  ;; With no source patch since the red baseline, the gate could only repeat it.
+  (with-dial-kernel (kernel :responses (list *run-tests-json*)
+                            :governor (make-instance 'governor :max-actions 2)
+                            :transport-var transport)
+    (ng (eq :done (run-kernel kernel)))
+    (ok (zerop (dial-kill-count transport)) "no clean gate ran")))
 
 (deftest guided-findings-fold-into-the-ledger
   (with-dial-kernel (kernel :responses (list *finding-json* *give-up-json*))

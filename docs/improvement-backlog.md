@@ -2337,12 +2337,18 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
   - **起きる頻度:** P2c の 33 run(予算 80)では 0 件だった。
   - **直し方の候補:** governor が数える手を、モデルの手に限る(oracle が環境に出す action に印を付ける)。または、緑の gate の直後の 1 手は、finish なら予算の判定より先に通す。
   - **影響:** どちらも計測の条件を変えるので、P3a / P3c の後にする。
+  - ✅ **2026-11-30:** Ornith の P2c 由来の stop gate(下)で覆った。governor が止める前に clean gate を走らせ、緑なら done にする。
 
 ## 2026-11-30 Ornith-1.5 での P2c 由来
 
 結果文書 `docs/benchmarks/results-2026-11-30-phase3-ornith.md`。モデルは `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`(12:37 に endpoint が切り替わり、計測をやり直すことになった)。完了は 2/40 で、Qwen3.8 は 8/33。
 
-- **存在しないパスを、実在する末尾に付け替える**(高、environment):
+- ✅ **存在しないパスを、実在する末尾に付け替える**(高、environment。実装済み、計測は P3c の後):
+  - **実装:** `%reroot-path`(`src/agent/environment.lisp`)。
+    - 対象は読み取り系のツールだけ。
+    - 規則は 2 つ。先頭の成分がルートにある `NAME.asd` の名前なら、それを落とす(裸の名前はルートそのもの)。そうでなければ、2 成分以上で最長の、実在する末尾に付け替える。
+    - `..` を含むパスには触らない。
+    - P2c の記録で再生すると、Ornith の読み取りの拒否 473 回中 247 回、Qwen3.8 の 33 回中 28 回を付け替える。
   - **規模:** cl-mcp が拒否した呼び出しは 2015 回中 621 回。そのうち 480 回が、何も指さないパスだった。全アクションの 24% にあたり、40 run 中 36 run で起きた。Qwen3.8 では 33 回。
   - **由来:**
     - 課題はテストをパッケージ名(`cl-spec/tests/map-spec-test::…`)で、受け入れ条件をテストシステム名(`cl-spec/tests`)で書く。
@@ -2359,7 +2365,16 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
     - 書き込み系では、protected・scope の判定より前に書き換える。書き換え先がルートの外になることはない。
     - エラー文にも添える:「パスはプロジェクトのルートからの相対。package-inferred のパッケージ `cl-spec/src/x` は `src/x.lisp`」。
   - **計測:** P3c の後に、P3c と対にして測る。
-- **park の前に clean gate を通す**(中、kernel):
+- ✅ **park の前に clean gate を通す**(中、kernel。実装済み、計測は P3c の後):
+  - **実装:** kernel の `policy-stop-gate`。
+    - governor が run を止める(park・abort)前に、policy の stop gate を consult する。緑なら done にし、理由は「clean verification green at the stop gate (…)」とする。
+    - llm-step-policy(guided・self-directed)は、ソースへのパッチが 1 つでも入っていれば clean gate を返す。
+    - stop gate は、decide を委ねる policy にも委ねる。
+      - mission の wrapper は、そのまま委譲する。人への依頼は、park で終わったときだけ積む。
+      - adaptive は、いまの段に委ねる。
+      - authoring は、fix の段でだけ fix dial に委ねる。
+    - scripted と template は、既定の NIL のままにする。7 月の fixture の手順を変えないためである。
+    - `analyze.py endings` は、これを `done at the stop gate` として分けて数える。
   - **事例(Ornith P2c の pr164-r3):**
     - 15 手目の挿入で修正は完成していた。独立採点は緑。
     - その後モデルは、`.lisp` を `fs-write-file` で 3 回上書きしようとして拒否された。続いて、存在しないフォームへの `lisp-edit-form` が失敗した。この 4 連続の失敗パッチで park になった。

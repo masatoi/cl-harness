@@ -14,6 +14,7 @@
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
+                #:policy-stop-gate
                 #:make-decision
                 #:kernel-last-verdict
                 #:kernel-last-action-error
@@ -385,6 +386,15 @@ in flight and the acceptance (the tests) must not be weakened."
           (and (patch-entry-ok-p patch)
                (not (%test-file-path-p (patch-entry-file patch)))))
         (patches (world-model-projection world-model :changes))))
+
+(defmethod policy-stop-gate ((policy llm-step-policy) kernel)
+  "The mandatory clean gate, once a source patch has applied: before one, the
+gate could only repeat the red baseline. A run the governor stops with a fix
+in place then finishes on the same evidence a :finish needs (2026-11-30 P2c on
+Ornith-1.5, pr164-r3: a complete fix, then four refused writes and a park
+before any test ran on it)."
+  (when (%source-patch-applied-p (kernel-world-model kernel))
+    (%clean-oracle policy)))
 
 (defun %canonical-command-lines (policy)
   "Render the exact load/verify invocations for the guided view.

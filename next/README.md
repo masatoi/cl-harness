@@ -306,9 +306,9 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 | Claude | `make-anthropic-provider` | Anthropic Messages API。`api-key` は必須。`model`（既定 `claude-opus-5-5`）、`max-tokens`（既定 16000）、`effort`、`fallbacks`（対応するモデルでは既定 `"default"`）、`betas` は任意。`temperature` と `thinking` は送らない。 |
 | モデル別の既定値 | `make-profiled-provider` | `make-openai-provider` と同じ必須キーに `:purpose`（`:action` / `:code`）。`find-model-profile` が選んだプロファイル（`*model-profiles*`）の thinking・JSON モード・effort・max-tokens を付ける。Claude のモデルなら `make-anthropic-provider` を使う（`:base-url` は省ける）。 |
 | diagnose-fn | `make-judge-fn` | `provider` と `:system-prompt` から「文字列→文字列」関数を作る。scripted の `:diagnose-fn` 契約に一致。 |
-| environment | `make-cl-mcp-environment` | `:command` 省略で既定 stdio cl-mcp を spawn。`:condition` で許可ツール集合を選ぶ（`:file-only` / `:generic-mcp` / `:runtime-native`）。`:event-log` で記録。 |
+| environment | `make-cl-mcp-environment` | `:command` 省略で既定 stdio cl-mcp を spawn。`:condition` で許可ツール集合を選ぶ（`:file-only` / `:generic-mcp` / `:runtime-native`）。`:event-log` で記録。`:project-root` があると、読み取り系のツールに渡されたパスが何も指さない場合、指すはずだったパスに付け替える（先頭のシステム名 `cl-spec/…` を落とすか、架空のルートの後ろにある、実在する末尾を使う）。 |
 | policy | `scripted-fix-policy` | 必須 `:system` `:test-system` `:diagnose-fn`。`:clear-fasls t` は両検証オラクルに伝播。 |
-| governor | `governor` | `:max-actions` / `:max-patches` / `:max-consecutive-failed-patches`（既定3）/ `:max-consecutive-identical-actions`（既定4）。停滞・予算超過で介入。 |
+| governor | `governor` | `:max-actions` / `:max-patches` / `:max-consecutive-failed-patches`（既定3）/ `:max-consecutive-identical-actions`（既定4）。停滞・予算超過で介入。介入で止める前に policy の stop gate（`policy-stop-gate`）を確かめ、緑なら done にする（guided・self-directed は、ソースへのパッチが入っていれば clean gate）。 |
 | 実行 | `run-mission` | `mission` と `queue` に 3 つの factory を渡す。`(values mission-status reason)` を返す（`:done` / `:parked` / `:failed`）。 |
 
 `:condition` は許可ツールのゲートです: `:file-only`（フルファイル書き換えのみ）/

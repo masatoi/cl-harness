@@ -21,6 +21,7 @@
                 #:control-policy
                 #:decide
                 #:handle-intervention
+                #:policy-stop-gate
                 #:decision-kind
                 #:kernel-governor
                 #:kernel-event-log)
@@ -102,6 +103,10 @@ progress-stalled demotion, but driven by a sub-level :give-up."
            :demote-dial)
          :abort-run))
     (t :abort-run)))
+
+(defmethod policy-stop-gate ((policy adaptive-policy) kernel)
+  "The current level's stop gate: it is the level that decides."
+  (policy-stop-gate (%current-level policy) kernel))
 
 (defmethod apply-event ((policy adaptive-policy) event)
   "Derive the dial level from the logged demotions (absolute, not

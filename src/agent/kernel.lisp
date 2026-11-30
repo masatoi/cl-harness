@@ -17,7 +17,8 @@
   (:import-from #:cl-harness/src/agent/environment
                 #:perform-action)
   (:import-from #:cl-harness/src/agent/oracle
-                #:consult)
+                #:consult
+                #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/projection
                 #:result-status-error-message)
   (:import-from #:cl-harness/src/agent/governor
@@ -35,6 +36,7 @@
   (:export #:control-policy
            #:decide
            #:handle-intervention
+           #:policy-stop-gate
            #:decision
            #:make-decision
            #:decision-kind
@@ -81,6 +83,19 @@ progress stalls.")
   (:method ((policy control-policy) condition)
     (declare (ignore condition))
     :abort-run))
+
+(defgeneric policy-stop-gate (policy kernel)
+  (:documentation "The oracle KERNEL consults when the governor is about to
+halt it (a park or an abort), or NIL to halt at once (the CONTROL-POLICY
+default). When the oracle passes, the run is done instead: the change already
+meets the gate a finish has to pass, so I3 holds, and only the policy's own
+finish was missing.
+A mission parked on its action budget the step before its finish, after a green
+clean gate (2026-11-30 Phase 5 smoke), and a correct fix parked on four refused
+writes before any test ran on it (2026-11-30 P2c on Ornith-1.5, pr164-r3).")
+  (:method ((policy control-policy) kernel)
+    (declare (ignore kernel))
+    nil))
 
 (defstruct (decision (:conc-name decision-))
   kind        ; :act | :consult | :record | :finish | :give-up
@@ -168,12 +183,27 @@ STATUS and REASON."
   (setf (kernel-status kernel) status
         (kernel-reason kernel) reason))
 
+(defun %finish-at-stop-gate (kernel reason)
+  "Consult the policy's stop gate (POLICY-STOP-GATE) before the governor halts
+KERNEL for REASON. When it passes, record the finish and leave KERNEL :done;
+true then."
+  (let ((oracle (policy-stop-gate (kernel-policy kernel) kernel)))
+    (when oracle
+      (let ((verdict (consult oracle (kernel-environment kernel)
+                              :event-log (kernel-event-log kernel))))
+        (setf (kernel-last-verdict kernel) verdict)
+        (when (verdict-pass-p verdict)
+          (%halt kernel :done "finish"
+                 (format nil "clean verification green at the stop gate (~A)" reason))
+          t)))))
+
 (defun %governor-gate (kernel)
   "Run CHECK-GOVERNOR, letting the policy choose the restart via
 HANDLE-INTERVENTION. :continue → proceed; :demote-dial → record a dial
 event and proceed; anything else records a terminal decision event
 (\"park — …\" / \"give-up — …\", carrying the breach detail) and
-halts. True when halted."
+halts. Before it halts, the policy's stop gate is consulted, and the run
+is a finish when it passes (%FINISH-AT-STOP-GATE). True when halted."
   (let ((governor (kernel-governor kernel)))
     (when governor
       (let* ((intervention nil)
@@ -200,11 +230,11 @@ halts. True when halted."
                                 "text" "demoted one dial level")
                           :test #'equal))
              nil)
-            ((:park-mission :ask-human)
-             (%halt kernel :parked "park" (%reason))
-             t)
             (t
-             (%halt kernel :given-up "give-up" (%reason))
+             (unless (%finish-at-stop-gate kernel (%reason))
+               (if (member outcome '(:park-mission :ask-human))
+                   (%halt kernel :parked "park" (%reason))
+                   (%halt kernel :given-up "give-up" (%reason))))
              t)))))))
 
 (defun %step-recorder (kernel)
@@ -262,6 +292,8 @@ held to the governor's USD budget (%STEP-RECORDER); a call that could pass it
 is not sent, and the mission parks (\"budget: …\")."
   (%refresh kernel)
   (when (%governor-gate kernel)
+    ;; the stop gate may have acted: the world model sees its verdict too
+    (%refresh kernel)
     (return-from kernel-step (kernel-status kernel)))
   (handler-case
       (let ((*usage-recorder* (%step-recorder kernel)))

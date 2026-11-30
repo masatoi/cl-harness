@@ -171,6 +171,7 @@
                 #:pending-human-requests
                 #:perform-action
                 #:policy-state
+                #:policy-stop-gate
                 #:policy-system
                 #:policy-test-system
                 #:progress-stalled
@@ -500,6 +501,7 @@
    #:policy-pack-invalid-message
    #:policy-pack-invalid-path
    #:policy-state
+   #:policy-stop-gate
    #:policy-system
    #:policy-test-system
    #:progress-stalled

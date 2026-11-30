@@ -348,6 +348,75 @@ RELATIVE-PATH with CONTENT; the directory is removed afterwards."
           (ok (equal "(no such form)" (gethash "old_text" (patch "(no such form)" "x")))
               "no match: cl-mcp reports it"))))))
 
+(defparameter *path-tools-script*
+  (list (cons "initialize" "\"result\":{\"protocolVersion\":\"2025-06-18\"}")
+        (cons "tools/list"
+              (concatenate
+               'string
+               "\"result\":{\"tools\":["
+               "{\"name\":\"fs-read-file\",\"inputSchema\":{\"type\":\"object\","
+               "\"properties\":{\"path\":{\"type\":\"string\"}}}},"
+               "{\"name\":\"fs-list-directory\",\"inputSchema\":{\"type\":\"object\","
+               "\"properties\":{\"path\":{\"type\":\"string\"}}}},"
+               "{\"name\":\"lisp-edit-form\",\"inputSchema\":{\"type\":\"object\","
+               "\"properties\":{\"file_path\":{\"type\":\"string\"}}}}]}"))
+        (cons "tools/call"
+              "\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"))
+  "cl-mcp's tools/list with two read tools and one patch tool.")
+
+(defun %add-project-file (root relative-path &optional (content ""))
+  "Write CONTENT to RELATIVE-PATH under ROOT, creating its directories."
+  (let ((file (merge-pathnames relative-path root)))
+    (ensure-directories-exist file)
+    (with-open-file (out file :direction :output :if-exists :supersede)
+      (write-string content out))))
+
+(deftest a-read-of-a-path-that-names-nothing-goes-to-the-tail-that-does
+  ;; Tasks name their tests by package (cl-spec/tests/map-spec-test::...), and in
+  ;; a package-inferred system that package lives in tests/map-spec-test.lisp: the
+  ;; system name is no directory. Models wrote the package as a path, or put an
+  ;; invented root in front (/artifact/tests/...): 480 of Ornith-1.5's 2015 calls
+  ;; in P2c named nothing, and 33 of Qwen3.8's 2067 (2026-11-30).
+  (with-project-file (root "src/a.lisp" "(in-package #:proj/src/a)")
+    (%add-project-file root "proj.asd")
+    (%add-project-file root "tests/a-test.lisp")
+    (%add-project-file root "lib/src/a.lisp")
+    (with-log-path (path)
+      (let* ((log (open-event-log path))
+             (transport (make-instance 'recording-transport :script *path-tools-script*))
+             (env (make-cl-mcp-environment :client (make-mcp-client transport)
+                                           :event-log log :project-root root)))
+        (flet ((sent (tool key value)
+                 (perform-action env tool (alexandria:plist-hash-table
+                                           (list key value) :test #'equal))
+                 (gethash key (%sent-arguments transport))))
+          (loop for (tool written expected why)
+                  in `(("fs-read-file" "proj/src/a.lisp" "src/a.lisp"
+                        "the system name in front is dropped")
+                       ("fs-list-directory" "proj/tests" "tests"
+                        "also when one component is left")
+                       ("fs-list-directory" "proj" "." "the bare system name is the root")
+                       ("fs-read-file" ,(format nil "~Aproj/src/a.lisp"
+                                                (uiop:native-namestring root))
+                        "src/a.lisp" "also behind the absolute root")
+                       ("fs-read-file" "/artifact/tests/a-test.lisp" "tests/a-test.lisp"
+                        "an invented root goes; the tail under the root stays")
+                       ("fs-read-file" "src/a.lisp" "src/a.lisp" "a path that exists stays")
+                       ("fs-read-file" "lib/src/a.lisp" "lib/src/a.lisp"
+                        "even when its tail exists too")
+                       ("fs-list-directory" "other/tests" "other/tests"
+                        "one component is not enough of a tail without the system name")
+                       ("fs-read-file" "src/b.lisp" "src/b.lisp" "no tail exists: left to cl-mcp")
+                       ("fs-read-file" "../src/a.lisp" "../src/a.lisp" "a path with .. stays"))
+                do (ok (equal expected (sent tool "path" written)) why))
+          (ok (equal "proj/src/a.lisp" (sent "lisp-edit-form" "file_path" "proj/src/a.lisp"))
+              "a write keeps its target: a rewritten one could be another file"))
+        (let ((normalized (gethash "normalized_arguments"
+                                   (event-payload (first (read-events path))))))
+          (ok (hash-table-p normalized) "the action event records the rewrite")
+          (ok (search "proj/src/a.lisp" (gethash "path" normalized))
+              "with the path the model wrote"))))))
+
 (deftest a-body-only-replace-is-refused-before-it-destroys-a-definition
   ;; cl-mcp (every version measured) accepts a lisp-edit-form replace whose
   ;; content is a bare body such as (format nil ...) and puts it in place of

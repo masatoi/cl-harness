@@ -74,7 +74,10 @@ the tools/call result hash-table. Signals ACTION-NOT-ALLOWED when the
 action space denies TOOL-NAME. Records :action and :observation events
 when ENV carries an event log. Harness-owned arguments are dropped and the
 rest go out with the JSON types the tool's schema declares (a model's false
-must not reach cl-mcp as null); the :action event lists both changes."))
+must not reach cl-mcp as null). A read's path that names nothing under the
+project root goes to the one it was meant to name (a system name in front
+dropped, or an invented root), and a patch's old_text off only by whitespace
+is re-anchored on the file's text. The :action event lists every change."))
 
 (defgeneric environment-close (env)
   (:documentation "Release ENV's resources (subprocess, streams, a sandbox's
@@ -319,6 +322,81 @@ returned EQ) records the rewrite."
             (return-from %reanchor-patch (values copy changes))))))
     (values arguments nil)))
 
+(alexandria:define-constant +rerooted-read-tools+
+    '("fs-read-file" "fs-list-directory" "lisp-read-file" "clgrep-search"
+      "lisp-check-parens" "lisp-macroexpand")
+  :test #'equal
+  :documentation
+  "The read-only tools whose path argument %REROOT-PATH may rewrite. A write's
+target is left as written: a rewritten one could be another file (the
+2026-11-30 P2c runs sent 6 of their 480 missing paths to a patch tool).")
+
+(defun %path-components (path root)
+  "The components of PATH (a string) below ROOT (a directory pathname): of the
+part after ROOT when PATH is absolute and under it, else of PATH as written.
+Empty and \".\" components are dropped. NIL when a component is \"..\"."
+  (let* ((root-namestring (uiop:native-namestring root))
+         (below (if (uiop:string-prefix-p root-namestring path)
+                    (subseq path (length root-namestring))
+                    path))
+         (components (remove-if (lambda (component)
+                                  (member component '("" ".") :test #'string=))
+                                (uiop:split-string below :separator "/"))))
+    (unless (member ".." components :test #'string=)
+      components)))
+
+(defun %existing-under-p (root components)
+  "True when COMPONENTS, joined with / below ROOT, name a file or directory."
+  (and components
+       (probe-file (merge-pathnames
+                    (uiop:parse-native-namestring (format nil "~{~A~^/~}" components))
+                    root))
+       t))
+
+(defun %rerooted-path (path root)
+  "The path below ROOT (a directory pathname) that PATH was meant to name, when
+PATH itself names nothing there: relative, with / separators, and \".\" for
+ROOT itself. Else NIL.
+- A leading component that names a system defined at ROOT (NAME.asd) goes. In a
+  package-inferred system the package cl-spec/src/x lives in src/x.lisp:
+  cl-spec is no directory, and a bare cl-spec is the root.
+- Else PATH's longest tail of two or more components that exists below ROOT:
+  /artifact/tests/x.lisp is tests/x.lisp. One component is not enough of a tail,
+  as a bare file or directory name can match the wrong one."
+  (let ((components (%path-components path root)))
+    (when (and components (not (%existing-under-p root components)))
+      (flet ((joined (parts) (format nil "~{~A~^/~}" parts)))
+        (or (when (%existing-under-p root (list (format nil "~A.asd" (first components))))
+              (let ((rest (rest components)))
+                (cond ((null rest) ".")
+                      ((%existing-under-p root rest) (joined rest)))))
+            (loop for tail on (rest components)
+                  when (and (rest tail) (%existing-under-p root tail))
+                    return (joined tail)))))))
+
+(defun %reroot-path (env tool-name arguments)
+  "(values ARGUMENTS CHANGES) for a read-only tool's call whose path names
+nothing under ENV's project root but was meant to name something there
+(%REROOTED-PATH): the path is rewritten to that one. Tasks name their tests by
+package (cl-spec/tests/x-test::...), and models wrote the package as a path or
+put an invented root in front of a real one (2026-11-30 P2c: 480 of
+Ornith-1.5's 2015 calls named nothing, 33 of Qwen3.8's 2067). CHANGES (NIL when
+nothing changed; ARGUMENTS is then returned EQ) records the rewrite."
+  (let ((root (environment-project-root env))
+        (path (gethash "path" arguments)))
+    (when (and root (stringp path)
+               (member tool-name +rerooted-read-tools+ :test #'string=))
+      (let ((rerooted (%rerooted-path path (uiop:ensure-directory-pathname root))))
+        (when rerooted
+          (let ((copy (alexandria:copy-hash-table arguments))
+                (changes (make-hash-table :test #'equal)))
+            (setf (gethash "path" copy) rerooted
+                  (gethash "path" changes)
+                  (format nil "~A -> ~A (it named nothing under the project root)"
+                          path rerooted))
+            (return-from %reroot-path (values copy changes))))))
+    (values arguments nil)))
+
 (defun %spawn-command (command tool-groups)
   "COMMAND with cl-mcp's opt-in TOOL-GROUPS enabled through the environment
 the server (and its pool workers) inherit."
@@ -523,6 +601,26 @@ is judged by are frozen" (car protected) (cdr protected)))
 files it allows" outside (environment-allowed-paths env)))
           (t (%body-only-replace tool-name arguments)))))
 
+(defun %prepared-arguments (env tool-name arguments)
+  "(values WIRE-ARGUMENTS CHANGES): ARGUMENTS after each rewrite made before
+dispatch, in order: the JSON types the tool's schema declares, a read's path
+re-rooted, a patch's old_text re-anchored. CHANGES is one hash-table of what
+they changed, NIL when nothing changed."
+  (let ((changes nil))
+    (flet ((note (more)
+             (when more
+               (if changes
+                   (maphash (lambda (key change) (setf (gethash key changes) change)) more)
+                   (setf changes more)))))
+      (multiple-value-bind (typed retyped)
+          (%normalize-wire-arguments arguments (%tool-property-types env tool-name))
+        (note retyped)
+        (multiple-value-bind (rerooted moved) (%reroot-path env tool-name typed)
+          (note moved)
+          (multiple-value-bind (anchored reanchored) (%reanchor-patch env tool-name rerooted)
+            (note reanchored)
+            (values anchored changes)))))))
+
 (defmethod perform-action ((env cl-mcp-environment) tool-name arguments)
   (check-type tool-name string)
   (check-type arguments hash-table)
@@ -534,17 +632,7 @@ files it allows" outside (environment-allowed-paths env)))
              :tool tool-name
              :mode (action-space-mode space)))
     (multiple-value-bind (stripped dropped) (%strip-harness-owned arguments)
-      (multiple-value-bind (wire normalized)
-          (multiple-value-bind (typed retyped)
-              (%normalize-wire-arguments stripped (%tool-property-types env tool-name))
-            (multiple-value-bind (anchored reanchored) (%reanchor-patch env tool-name typed)
-              (values anchored
-                      (if (and retyped reanchored)
-                          (progn (maphash (lambda (key change)
-                                            (setf (gethash key retyped) change))
-                                          reanchored)
-                                 retyped)
-                          (or retyped reanchored)))))
+      (multiple-value-bind (wire normalized) (%prepared-arguments env tool-name stripped)
         (setf arguments wire)
         (%emit env :action (let ((payload (alexandria:plist-hash-table
                                            (list "tool" tool-name "arguments" arguments)

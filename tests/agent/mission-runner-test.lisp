@@ -21,7 +21,13 @@
                 #:governor)
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
-                #:decide)
+                #:decide
+                #:policy-stop-gate)
+  (:import-from #:cl-harness/src/agent/oracle
+                #:oracle
+                #:oracle-name
+                #:evaluate
+                #:make-verdict)
   (:import-from #:cl-harness/src/agent/scripted-policy
                 #:scripted-fix-policy)
   (:import-from #:cl-harness/src/agent/mission
@@ -162,6 +168,38 @@
     ;; Resume did not re-emit run-start.
     (ok (= 1 (count :run-start (mapcar #'event-type
                                        (read-events log-path)))))))
+
+(defclass passing-oracle (oracle) ())
+(defmethod oracle-name ((oracle passing-oracle)) :passing)
+(defmethod evaluate ((oracle passing-oracle) subject)
+  (declare (ignore subject))
+  (make-verdict :oracle :passing :pass-p t :reason nil))
+
+(defclass gated-fix-policy (scripted-fix-policy) ())
+
+(defmethod policy-stop-gate ((policy gated-fix-policy) kernel)
+  (declare (ignore kernel))
+  (make-instance 'passing-oracle))
+
+(deftest a-mission-whose-stop-gate-passes-is-done-and-asks-no-one
+  ;; The mission wraps its policy: the wrapper must pass the stop gate on, and a
+  ;; mission that ends done must not leave the human a request to look at it.
+  (with-mission (mission queue)
+    (multiple-value-bind (status reason)
+        (run-mission mission queue
+                     :environment-factory #'%environment-factory
+                     :policy-factory (lambda (mission)
+                                       (declare (ignore mission))
+                                       (make-instance 'gated-fix-policy
+                                                      :system "s" :test-system "s/tests"
+                                                      :diagnose-fn (lambda (view)
+                                                                     (declare (ignore view))
+                                                                     *patch-json*)))
+                     :governor-factory (%governor-factory 2))
+      (ok (eq :done status))
+      (ok (search "stop gate" reason)))
+    (ok (eq :done (mission-status mission)))
+    (ok (null (pending-human-requests queue)))))
 
 (deftest terminal-missions-refuse-to-run
   (with-mission (mission queue)

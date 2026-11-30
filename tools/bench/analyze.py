@@ -122,7 +122,8 @@ ENDINGS = [
 def ending(m):
     reason = (m.get("reason") or "").replace("\n", " ")
     if m.get("outcome") == "D":
-        return "done"
+        # the governor stopped it, and its clean gate was green (kernel's stop gate)
+        return "done at the stop gate" if "at the stop gate" in reason else "done"
     if m.get("outcome") == "T":
         return "budget"
     for pattern, layer in ENDINGS:

@@ -22,6 +22,7 @@
                 #:run-kernel
                 #:control-policy
                 #:decide
+                #:policy-stop-gate
                 #:make-decision))
 
 (in-package #:cl-harness/tests/agent/authoring-policy-test)
@@ -590,6 +591,25 @@ reports the compile failure through its own \"status\"/\"message\" fields."
                            :author-fn (lambda (p) p) :reviewer nil)
             t)
         (error () nil))))
+
+(defclass gated-fix-policy (control-policy) ())
+
+(defmethod policy-stop-gate ((policy gated-fix-policy) kernel)
+  (declare (ignore kernel))
+  :fix-gate)
+
+(deftest the-stop-gate-is-the-fix-dials-once-the-tests-are-gated
+  ;; While the tests are still being authored, a green clean gate says nothing of
+  ;; the goal; in the fix phase the fix dial's gate is the evidence.
+  (let ((policy (make-instance 'authoring-policy
+                               :mode :tdd :goal "g" :system "s"
+                               :test-system "s/tests" :test-file "t.lisp"
+                               :test-package "P"
+                               :author-fn (lambda (p) p) :reviewer nil
+                               :fix-policy (make-instance 'gated-fix-policy))))
+    (ng (policy-stop-gate policy nil) "no gate while the tests are authored")
+    (setf (policy-state policy) :fix)
+    (ok (eq :fix-gate (policy-stop-gate policy nil)))))
 
 (deftest coverage-unrelated-failure-is-not-green
   ;; P1: green-first must rest on positive evidence. Here the authored tests

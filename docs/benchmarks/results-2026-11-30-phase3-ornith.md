@@ -200,10 +200,29 @@ The two-sided sign test gives p = 0.125.
 ## Candidates (backlog)
 
 `docs/improvement-backlog.md` § 2026-11-30 P2c on Ornith-1.5:
-- re-root a path that names nothing onto the tail that does: 260 of 480
-  refusals, and 17 more that meant the root;
-- run the clean gate before a park: pr164-r3, and the budget-edge item;
-- a give-up early in a run, or one citing a failure the log does not show.
+- **Re-root a path that names nothing onto the tail that does.**
+  - **Implemented:** `%reroot-path`, for read tools only. A write's target is
+    left as written: a rewritten one could be another file.
+  - **Rules:**
+    - drop a leading component that names a system at the root
+      (`NAME.asd`); the bare name means the root;
+    - else take the longest tail of two or more components that exists.
+  - **Replayed on P2c's log:** it re-roots 247 of Ornith's 473 refused reads
+    and 28 of Qwen3.8's 33.
+- **Run the clean gate before the governor halts a run** (pr164-r3, and the
+  budget-edge item).
+  - **Implemented:** the kernel's `policy-stop-gate`. Guided returns its clean
+    gate once a source patch has applied, and a green gate is a done "at the
+    stop gate".
+- **A give-up early in a run, or one citing a failure the log does not
+  show:** recorded only.
+
+**P3d** measures the first two together, paired with P3c, after the chain.
+- **Harness:** the commit that adds them. Between d963572 and it, nothing
+  else changes on the bench's path. The runner drives `run-mission` with a
+  pinned host cl-mcp, so the sandbox is not involved.
+- **Signals:** paths that name nothing fall, and runs end as "done at the
+  stop gate".
 
 ## Reproduce
 

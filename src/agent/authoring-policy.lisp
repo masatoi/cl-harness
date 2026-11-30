@@ -13,6 +13,7 @@
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
+                #:policy-stop-gate
                 #:make-decision
                 #:kernel-last-result
                 #:kernel-last-action-error
@@ -513,3 +514,10 @@ One decision per step; :fix hands off to FIX-POLICY's own DECIDE."
     (:author-verify (%author-verify policy kernel))
     (:author-reviewed (%author-reviewed policy kernel))
     (:fix (decide (policy-fix-policy policy) kernel))))
+
+(defmethod policy-stop-gate ((policy authoring-policy) kernel)
+  "The fix dial's stop gate, in the fix phase only: before it, the authored
+tests have not passed their RED-first gate and review, so a green clean gate
+says nothing of the goal."
+  (when (and (eq :fix (policy-state policy)) (policy-fix-policy policy))
+    (policy-stop-gate (policy-fix-policy policy) kernel)))

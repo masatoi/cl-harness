@@ -44,6 +44,7 @@
                 #:control-policy
                 #:decide
                 #:handle-intervention
+                #:policy-stop-gate
                 #:make-decision
                 #:make-kernel
                 #:kernel-world-model
@@ -396,6 +397,78 @@ and its observation are recorded into the event log."))
           (ok (search "PARK-MISSION" text))
           ;; The governor's breach description survives into the log.
           (ok (search "stalled verify cycles" text)))))))
+
+(defclass no-oracle (oracle) ())
+(defmethod oracle-name ((oracle no-oracle)) :no)
+(defmethod evaluate ((oracle no-oracle) subject)
+  (declare (ignore subject))
+  (make-verdict :oracle :no :pass-p nil :reason "still red"))
+
+(defclass gated-parking-policy (parking-policy)
+  ((gate :initarg :gate :reader policy-gate)))
+
+(defmethod policy-stop-gate ((policy gated-parking-policy) kernel)
+  (declare (ignore kernel))
+  (policy-gate policy))
+
+(defun %run-into-a-park (log gate)
+  "Run a kernel whose governor parks it on its first step, under a policy whose
+stop gate is GATE; (values status reason)."
+  (let* ((governor (make-instance 'governor :max-stalled-verify-cycles 1))
+         (kernel (make-kernel
+                  :environment (make-instance 'fake-environment :log log)
+                  :event-log log
+                  :governor governor
+                  :policy (make-instance 'gated-parking-policy
+                                         :gate gate
+                                         :decisions (list (make-decision :kind :finish
+                                                                         :reason "never"))))))
+    (apply-interaction governor (%stall-interaction))
+    (run-kernel kernel)))
+
+(deftest a-park-with-a-green-stop-gate-is-done
+  ;; A run can stop with the task's tests green while the harness does not look:
+  ;; a mission parked on its action budget the step before its finish (Phase 5
+  ;; smoke), and a correct fix parked on four refused writes before any test ran
+  ;; on it (2026-11-30 P2c on Ornith-1.5, pr164-r3).
+  (with-log (log path)
+    (multiple-value-bind (status reason) (%run-into-a-park log (make-instance 'yes-oracle))
+      (ok (eq :done status))
+      (ok (search "clean verification green" reason))
+      (ok (search "stalled verify cycles" reason) "the breach it would have parked on stays"))
+    (ok (find :oracle-result (read-events path) :key #'event-type)
+        "the gate's verdict is in the log, as I3 needs")))
+
+(deftest a-park-with-a-red-stop-gate-stays-parked
+  (with-log (log path)
+    (multiple-value-bind (status reason) (%run-into-a-park log (make-instance 'no-oracle))
+      (ok (eq :parked status))
+      (ok (search "PARK-MISSION" reason)))
+    (ok (find :oracle-result (read-events path) :key #'event-type) "the gate was consulted")))
+
+(defclass gated-aborting-policy (script-policy)
+  ((gate :initarg :gate :reader policy-gate)))
+
+(defmethod policy-stop-gate ((policy gated-aborting-policy) kernel)
+  (declare (ignore kernel))
+  (policy-gate policy))
+
+(deftest an-abort-with-a-green-stop-gate-is-done-too
+  ;; Outside a mission the governor's breach aborts the run (the CONTROL-POLICY
+  ;; default): a green gate is the same evidence there.
+  (with-log (log path)
+    (let* ((governor (make-instance 'governor :max-stalled-verify-cycles 1))
+           (kernel (make-kernel
+                    :environment (make-instance 'fake-environment :log log)
+                    :event-log log
+                    :governor governor
+                    :policy (make-instance 'gated-aborting-policy
+                                           :gate (make-instance 'yes-oracle)
+                                           :decisions (list (make-decision :kind :finish
+                                                                           :reason "never"))))))
+      (apply-interaction governor (%stall-interaction))
+      (ok (eq :done (run-kernel kernel)))
+      (ok (find :oracle-result (read-events path) :key #'event-type)))))
 
 (deftest governor-abort-is-recorded-as-give-up
   ;; Policy give-ups were already logged via the decision path, but a

@@ -229,7 +229,8 @@
                 #:kernel-last-action-error
                 #:kernel-step
                 #:run-kernel
-                #:handle-intervention)
+                #:handle-intervention
+                #:policy-stop-gate)
   (:import-from #:cl-harness/src/agent/scripted-policy
                 #:scripted-fix-policy
                 #:policy-state
@@ -452,6 +453,7 @@
    #:pending-human-requests
    #:perform-action
    #:policy-state
+   #:policy-stop-gate
    #:policy-system
    #:policy-test-system
    #:progress-stalled
