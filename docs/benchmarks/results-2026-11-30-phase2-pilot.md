@@ -377,7 +377,7 @@ The fix sizes are taken from the PRs:
   - The endpoint went down at 10:17. The sweep marked pr153-r4 invalid.
   - At 12:37 the endpoint came back serving another model, `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`. `/models` answered, so the sweep took the endpoint for up. Every call to Qwen3.8 then got a 404: the seven remaining r4 runs, and the first seven of P3a, "failed" in three seconds each. Those fourteen runs were moved to `invalid/`, each with a note.
   - `sweep.sh` now treats a server without the experiment's model as down (4e6a704).
-  - The maintainer chose to measure P2c, P3a and P3c afresh on the new model. This section stays as Qwen3.8's record.
+  - The maintainer chose to measure P2c, P3a and P3c afresh on the new model (`results-2026-11-30-phase3-ornith.md`). This section stays as Qwen3.8's record.
 
 | PR | r1 | r2 | r3 | r4 | done/n |
 |---|---|---|---|---|---|

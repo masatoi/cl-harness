@@ -156,6 +156,13 @@ Phase 3 の関門 1 は「実課題で legacy に並ぶ」ではなくなった�
 
 harness 側の不具合 F7・G1 と、返答形式の対策は Phase 2 の中で直した。
 
+**モデルの切り替え(2026-11-30 12:37):**
+- endpoint のモデルが、Qwen3.8 から `ornith-ai/Ornith-1.5-35B-A3B-NVFP4` に変わった。
+- P2c・P3a・P3c は Ornith で測り直す(`docs/benchmarks/results-2026-11-30-phase3-ornith.md`)。
+- Ornith の P2c は 2/40 だった。最大の層は存在しないパスで、全アクションの 24% を占めた。
+  パッケージ名 `cl-spec/tests/…` を、そのままパスとして書いている。
+- Qwen3.8 の P2c(33 run、8 完了)は、別の記録として残す。
+
 ### Phase 3 — legacy / next の一本化
 
 移行の関門は三つ:
