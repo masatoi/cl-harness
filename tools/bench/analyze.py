@@ -12,6 +12,9 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
                                        run with no edit or test run; runs never edited
        analyze.py paths    EXP...      paths that named nothing (refused), reads the
                                        environment re-rooted, runs done at the stop gate
+       analyze.py probe    EXP         per run: when the spectrum probe ran, what it
+                                       gave, the rank of the PR's first fix form among
+                                       its suspects; whether the model then named one
 
 EXP is an experiment id under CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench)
 or a path. Reads next dials' events.jsonl and legacy's transcript.jsonl. Used for
@@ -383,6 +386,93 @@ def cmd_paths(exps):
               f" in {runs_rerooted} runs; done at the stop gate {stop_gate}")
 
 
+PROBE_MARKER = "cl-harness: spectrum probe"
+
+
+def probe_report(run_dir):
+    """(the probe's 1-based action index, its report or None) in a next run's
+    events.jsonl, or (None, None) when the probe never ran (Phase 3a)."""
+    index, pending = 0, False
+    for line in open(os.path.join(run_dir, "events.jsonl")):
+        event = json.loads(line)
+        kind, payload = event["type"], event["payload"]
+        if kind == "action":
+            index += 1
+            code = (payload.get("arguments") or {}).get("code") or ""
+            pending = payload.get("tool") == "repl-eval" and PROBE_MARKER in code
+        elif kind == "observation" and pending:
+            result = payload.get("result") or {}
+            report = None
+            for out in (result.get("stdout") or "").splitlines():
+                if out.startswith('{"spectrum":'):
+                    report = json.loads(out)
+            return index, report
+    return None, None
+
+
+def _head_name(head):
+    """The name a form's first line defines: "(defclass foo ()" -> "foo"."""
+    parts = head.lower().split()
+    return parts[1].strip("()") if len(parts) > 1 else ""
+
+
+def _bare(name):
+    name = name.strip().lower()
+    return "setf" if name.startswith("(setf ") else name.split(":")[-1]
+
+
+def cmd_probe(exp):
+    """Per run: the probe's action index; what it gave (suspects, an error, or
+    nothing because it never ran); the rank of the PR's first fix form among the
+    suspects, or whether a missing name's mention points at one; whether the
+    model later read or edited a suspect by name."""
+    manifest = json.load(open(os.path.join(exp_dir(exp), "manifest.json")))
+    states, positions, right, named = collections.Counter(), [], 0, 0
+    for d in run_dirs(exp):
+        m = metadata(d)
+        _, forms, _, _ = fix_forms(os.path.join(manifest["task_root"], m["fixture"]))
+        fix = {f.split(" ", 1)[1].lower() for _, f in forms if " " in f}
+        index, report = probe_report(d)
+        rank, mention, used = None, False, False
+        if index is None:
+            state = "never ran"
+        elif report is None:
+            state = "no report"
+        elif report.get("error"):
+            state = "error: " + report["error"]
+        else:
+            suspects = report.get("suspects") or []
+            state = "suspects" if suspects or report.get("mentions") else "empty"
+            ranks = [i + 1 for i, s in enumerate(suspects) if _bare(s["name"]) in fix]
+            rank = min(ranks) if ranks else None
+            mention = any(_head_name(form.get("head") or "") in fix
+                          for item in report.get("mentions") or []
+                          for form in item.get("forms") or [])
+            names = {_bare(s["name"]) for s in suspects[:8]}
+            for act in actions(d)[index:]:
+                pattern = (act["args"].get("name_pattern") or "").lower().strip("^$")
+                form = (act["args"].get("form_name") or "").lower()
+                if (pattern and any(n and n in pattern for n in names)) or form in names:
+                    used = True
+                    break
+            right += bool((rank and rank <= 5) or mention)
+            named += used
+        states[state] += 1
+        if index is not None:
+            positions.append(index)
+        print(f"  {os.path.basename(d):20s} {m['outcome']} probe at "
+              f"{index if index is not None else '-':>3}  {state:40s} "
+              f"fix rank {rank or '-':>2}  mention {'yes' if mention else 'no ':3s}  "
+              f"named after {'yes' if used else 'no'}")
+    with_suspects = states["suspects"]
+    print(f"== {exp}: " + ", ".join(f"{state} {n}" for state, n in states.most_common()))
+    if positions:
+        print(f"   probe at action {min(positions)}-{max(positions)}, "
+              f"median {statistics.median(positions):g}")
+    print(f"   suspects right (fix form top 5, or a mention at one): {right} of "
+          f"{with_suspects}; the model named a suspect afterwards in {named}")
+
+
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
@@ -391,6 +481,8 @@ def main(argv):
         cmd_compare(*args)
     elif command == "evidence" and len(args) == 1:
         cmd_evidence(args[0])
+    elif command == "probe" and len(args) == 1:
+        cmd_probe(args[0])
     elif command in ("endings", "refusals", "repeats", "reads", "quiet", "paths") and args:
         globals()["cmd_" + command](args)
     else:

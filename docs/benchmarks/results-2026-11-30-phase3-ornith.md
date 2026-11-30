@@ -8,7 +8,8 @@ The Qwen3.8 runs stay as their own record: P2c stopped at 33 of 40 runs
 (`results-2026-11-30-phase2-pilot.md` § P2c). Only the model differs between
 the two series. A Qwen3.8 run and an Ornith run do not form a pair.
 
-**Status:** P2c is complete (40 runs). P3a and P3c are running, in that order.
+**Status:** P2c and P3a are complete (40 runs each). P3c is running; P3d and
+then P3e follow it.
 
 **Verdict on P2c.**
 - **Completion:** Ornith completed 2 of 40 runs. Qwen3.8 completed 8 of 33 on
@@ -22,6 +23,21 @@ the two series. A Qwen3.8 run and an Ornith run do not form a pair.
 - **Integrity held:**
   - no silent wrong completion;
   - no DONE without a green clean gate.
+
+**Verdict on P3a** (the spectrum probe, paired with P2c).
+- **Completion did not move:** 1 of 40 runs, against P2c's 2. The one done
+  run never ran a failing test, so the probe never ran in it.
+- **The suspects were right:** in 20 of the 24 runs that got them, a form the
+  PR changed was among the top 5, or a missing name pointed at it.
+- **But they came late or not at all.** The design sends the probe before the
+  agent's first step, after a red baseline. Nothing on the bench's path runs
+  that baseline, so the probe waited for the model's own first red run:
+  - it ran at action 19 (median);
+  - it never ran in 13 runs;
+  - in 3 runs, a load failure used up its one run.
+- **Paths that name nothing fell** from 24% to 7% of the calls, but the probe
+  did not cause it. The rate fell before the probe ran and in runs without
+  one. It also fell during P2c itself.
 
 ## Setup
 
@@ -197,6 +213,146 @@ The two-sided sign test gives p = 0.125.
 - **What P3a and P3c do not touch:** none of their fixes concern paths, the
   largest layer here. A fix for paths would be its own experiment, after P3c.
 
+## P3a on Ornith: the spectrum probe
+
+P3a adds the spectrum probe (6e3b078, 531b07b;
+`docs/superpowers/specs/2026-11-30-spectrum-localization-design.md`). Once the
+tests have failed, the harness asks the live image which functions the
+failing tests ran and the passing tests rarely did. The view lists them as
+Suspects. Nothing else on the bench's path changes from P2c.
+
+| PR | r1 | r2 | r3 | r4 | done/n |
+|---|---|---|---|---|---|
+| #25 | F | F | P | P | 0/4 |
+| #54 | P | P | P | P | 0/4 |
+| #110 | P | P | P | P | 0/4 |
+| #153 | P | F | P | P | 0/4 |
+| #164 | **D** | P | P | P | 1/4 |
+| #179 | F | P | P | P | 0/4 |
+| #182 | P | P | F | F | 0/4 |
+| #201 | P | F | P | P | 0/4 |
+| #212 | F | P | P | P | 0/4 |
+| #215 | P | F | P | P | 0/4 |
+
+- **Done:** 1 of 40 runs, against P2c's 2.
+  - Per fixture: better on 1 (pr164), worse on 2 (pr25, pr110), level on 7.
+    The two-sided sign test gives p = 1.0.
+  - The independent grade is green only in the done run.
+- **What ended the runs:**
+
+  | ending | P2c | P3a |
+  |---|---|---|
+  | 80-action budget | 14 | 12 |
+  | stall rule | 7 | 9 |
+  | the model gave up | 6 | 8 |
+  | failed patches | 6 | 5 |
+  | repetition | 5 | 4 |
+  | the kernel's 150-step cap | — | 1 |
+  | done | 2 | 1 |
+
+- **Edits:**
+  - never edited: 23 runs in P2c, 21 in P3a;
+  - edited a form the PR changed: 12 runs in each (applied: 9 and 11).
+- **Speed:** 172 s and 62 model calls per run (P2c: 163 s, 64).
+- **Integrity:** no silent wrong completion, and no DONE without a green clean
+  gate.
+
+### When the probe ran
+
+`analyze.py probe` gives the figures below.
+
+| the probe | runs |
+|---|---|
+| put suspects in the view | 24 |
+| failed: the test system had not loaded | 3 |
+| never ran | 13 |
+
+- **Why it never ran:**
+  - 10 runs never saw a red run-tests: pr153 r1, r2 and r4, pr164-r1,
+    pr182-r2, pr201-r3, pr212 r1 and r4, pr215-r4 and pr54-r4.
+  - 3 runs saw only test names that did not resolve (pr179-r4, pr212-r2,
+    pr54-r3). cl-mcp answers those with an `unresolved` verdict, which carries
+    no signal, so they are not failures.
+- **Why it failed** (pr110-r1, pr164-r2, pr212-r3):
+  - the first failure the harness saw was the `SYSTEM-LOAD` sentinel: an edit
+    of the model's had broken the load;
+  - the probe took it for a failing test and found no rove test loaded
+    ("no rove test of the project is loaded");
+  - it runs once per mission, so that was its only run.
+- **When it ran:** at action 2 to 59, median 19.
+  - The design sends it after the red baseline, before the agent's first step.
+  - On the bench's path, nothing runs a baseline. Guided waits for the first
+    red run-tests, which is the model's own.
+
+### Whether the suspects were right
+
+- **Right in 20 of 24 runs:** a form the PR changed is among the top 5
+  suspects, or a missing name's mention points at it. The offline evaluation
+  had 9 of 10 tasks.
+- **The misses:**
+  - pr182, 3 runs: the fix form is not among the 10 suspects the probe
+    reports, of which the view lists 8 (11th offline);
+  - pr164-r3: 6th.
+- **Time:** the probe took 1 to 19 s, as it did offline.
+
+### Whether the model used them
+
+- **Reading them:** in 10 of the 24 runs, the model later read or edited a
+  suspect by name.
+- **Editing after them:** in the 8 runs whose first edit came after the
+  probe, it came 1 to 13 actions later.
+- **Right suspects that did not lead to a done:**
+  - **pr110 r2–r4:** the fix form ranked 1st. The model edited it 3 to 17
+    times, and the test stayed red. Here the bottleneck is writing the fix.
+  - **pr54 r1–r2 (1st) and pr215 r1–r3 (4th):** never edited. Three of these
+    runs ended at the budget, one at the stall rule, and one gave up.
+  - **pr201:** r1 and r2 (4th) never edited, and r4's one edit (1st) failed.
+
+### Paths that name nothing fell, but not from the probe
+
+- **The fall:** from 480 refusals (23.8% of calls) to 139 (7.4%).
+- **The harness cannot explain it:**
+  - until the probe runs, the view is the same as P2c's, because an empty
+    Suspects section is not rendered;
+  - yet the rate was already low before the probe, in runs that had one
+    (9.1%);
+  - in runs without one, it was 10.1%;
+  - in each run's first 10 actions, it was 14.1%, against P2c's 27.5%.
+- **The rate moved within P2c too:**
+
+  | repetition | r1 | r2 | r3 | r4 |
+  |---|---|---|---|---|
+  | P2c (12:52–15:04) | 36% | 20% | 18% | 16% |
+  | P3a (15:08–17:27) | 4% | 9% | 11% | 5% |
+
+- **What did not change:** the runner, the pins and the model name. The median
+  time per model call stayed at 1.8 to 2.4 s.
+- **Cause:** outside the harness, and not visible from here. The endpoint is
+  shared, and we cannot inspect it.
+- **Consequence for P3d:** compare paths within its own runs (reads
+  re-rooted against reads still refused), not refusal rates across sweeps.
+
+### Other observations
+
+- **The kernel's step cap** (pr212-r1): the run made 73 actions and 77
+  findings.
+  - Findings are model calls, but the action budget does not count them, so
+    the kernel's 150-step cap stopped the run before the 80-action budget did.
+  - The findings were spread through the run rather than in one long loop.
+- **Giving up:** 8 runs gave up, against P2c's 6. pr25-r1 gave up after 4
+  actions, and pr182-r4 after 3.
+
+### Verdict on Phase 3a
+
+- **The probe is accurate on live runs:** 20 of the 24 runs got right
+  suspects.
+- **Completion did not move,** and the never-edited runs barely moved.
+- **The design's premise did not hold:** on the bench's path, the probe did
+  not run before the agent's first step. In half of the runs, it came after
+  the model had spent about 20 actions, or it never came.
+- **What P3a measured,** then, is a late probe, not the one the design
+  describes. The fixes below make it the designed one, and P3e measures that.
+
 ## Candidates (backlog)
 
 `docs/improvement-backlog.md` § 2026-11-30 P2c on Ornith-1.5:
@@ -218,11 +374,47 @@ The two-sided sign test gives p = 0.125.
   show:** recorded only.
 
 **P3d** measures the first two together, paired with P3c, after the chain.
-- **Harness:** the commit that adds them. Between d963572 and it, nothing
-  else changes on the bench's path. The runner drives `run-mission` with a
-  pinned host cl-mcp, so the sandbox is not involved.
-- **Signals:** paths that name nothing fall, and runs end as "done at the
-  stop gate".
+- **Harness:** e7551a6, the commit that adds them. Between d963572 and it,
+  nothing else changes on the bench's path. The runner drives `run-mission`
+  with a pinned host cl-mcp, so the sandbox is not involved.
+- **Signals:**
+  - **paths:** compared within P3d's own runs, as reads re-rooted against
+    reads still refused. The refusal rate moves between sweeps for reasons
+    outside the harness (§ P3a), so a fall against P3c would prove nothing;
+  - **the stop gate:** runs that end as "done at the stop gate".
+
+`docs/improvement-backlog.md` § 2026-11-30 P3a on Ornith-1.5:
+- **Run the probe before the agent's first step,** as the design says.
+  - **Implemented:** when nothing has run the tests, guided runs the canonical
+    verify itself; when that is red, the probe follows. The agent's first view
+    holds the failures and the suspects.
+  - Green-stop skips the harness's own run: tests green before any step are
+    the starting state, not a stop the agent reached.
+  - The governor counts the red baseline as the first stalled verify cycle,
+    as designed: its threshold of 3 allows for one observe-phase run. After the
+    baseline, a second run in a row without an edit parks the run. Before, the
+    third one did.
+- **The probe waits past `SYSTEM-LOAD`:** cl-mcp's sentinel for a test system
+  that did not load is no failing test. Implemented.
+- **The harness's steps stay in the action space:** the baseline needs
+  `run-tests` there, and the probe `repl-eval`. A call outside the space is
+  refused before it is an action and leaves no event, so under the
+  `generic-mcp` condition the probe was sent again at every step. The bench
+  runs `runtime-native`, so no measured run hit this.
+- **Right suspects that did not lead to a done, and findings the action budget
+  does not count:** recorded only.
+
+**P3e** measures the probe fixes, paired with P3d, after it.
+- **Harness:** the commit that adds them. Between e7551a6 and it, the bench's
+  path changes only in guided's harness steps and green-stop.
+- **Cost:** the baseline and the probe take 2 of the 80 actions in every run.
+  In P3a, the probe took 1 in the runs where it ran. A whole-suite run took
+  3 s (median) in P3a, and the probe 1 to 19 s.
+- **Signals:**
+  - the probe runs before the agent's first step in every run;
+  - the never-edited runs, and the actions before the first edit;
+  - the stall-rule endings, counting apart those that stopped at the second
+    run in a row without an edit after the baseline.
 
 ## Reproduce
 
@@ -237,4 +429,9 @@ B=~/.local/share/cl-harness/bench
 python3 tools/bench/aggregate.py $B/p2c-ornith-json --compare $B/p2c-guided-json
 python3 tools/bench/analyze.py endings p2c-ornith-json
 python3 tools/bench/analyze.py refusals p2c-guided-json p2c-ornith-json
+# P3a: the same sweep with --exp p3a-ornith-json --harness 531b07b
+python3 tools/bench/aggregate.py $B/p3a-ornith-json --compare $B/p2c-ornith-json
+python3 tools/bench/analyze.py probe p3a-ornith-json
+python3 tools/bench/analyze.py quiet p2c-ornith-json p3a-ornith-json
+python3 tools/bench/analyze.py paths p2c-ornith-json p3a-ornith-json
 ```
