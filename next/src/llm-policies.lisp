@@ -57,8 +57,10 @@
                 #:world-model-projection)
   (:import-from #:cl-harness/src/agent/verification-ledger
                 #:last-test
+                #:last-invocation-error
                 #:test-run-failed
                 #:test-run-passed
+                #:test-run-seq
                 #:clean-verified-p
                 #:active-failures
                 #:failure-record-test-name
@@ -353,10 +355,16 @@ source patch (003-missing-import's legitimate flow) stay allowed.
 Pass :protect-test-files nil to opt out.")
    (localize :initarg :localize :initform t :reader policy-localize-p
              :documentation "When true (the DEFAULT), the harness runs the
-spectrum probe once, after the red baseline and before the agent's first
-step: the functions the failing tests ran that the passing tests rarely ran
-become the view's Suspects (Phase 3a). It needs the environment's project
-root and rove tests. Pass :localize nil to opt out.")
+tests itself when nothing has run them (the red baseline), then the spectrum
+probe once, before the agent's first step: the functions the failing tests ran
+that the passing tests rarely ran become the view's Suspects (Phase 3a). It
+needs the environment's project root and rove tests. Pass :localize nil to opt
+out.")
+   (baseline :initform nil :accessor %baseline
+             :documentation "NIL until the harness sends its baseline run-tests,
+then :SENT, then the observation seq of the test run it made (or :NONE when it
+made none). Green-stop skips that run: tests green before any step are the
+starting state, not a stop the agent reached.")
    (green-stop-spent :initform nil :accessor %green-stop-spent
                      :documentation "Guards green-stop to fire at most
 once per mission: set on the first fire and never cleared.  This both
@@ -418,6 +426,16 @@ failed."
   (unless (policy-agenda policy)
     (setf (slot-value policy 'agenda) (default-fix-agenda))))
 
+(defun %baseline-run-seq (policy verification)
+  "The observation seq of the test run the harness's baseline made, or NIL. The
+first call after the baseline went out records it: the baseline is sent only
+when no test has run, so the latest run is its own."
+  (when (eq :sent (%baseline policy))
+    (let ((run (last-test verification)))
+      (setf (%baseline policy) (if run (test-run-seq run) :none))))
+  (let ((baseline (%baseline policy)))
+    (and (integerp baseline) baseline)))
+
 (defmethod policy-prompt-sections ((policy guided-policy) kernel)
   (let ((world-model (kernel-world-model kernel)))
     (format nil "## Agenda~%~{~A~%~}~@[## Invariants~%~{- ~A~%~}~]~A"
@@ -437,12 +455,17 @@ passed>0).  A weak model reaches green but then fails to emit :finish and
 overshoots — re-breaking the code; green-stop confirms via the mandatory
 clean gate (so no false done) and finishes at the right moment.  Fires at
 most once per mission, so a spurious green whose clean gate fails falls
-back to agent-driven steps."
+back to agent-driven steps.  The harness's own baseline run is skipped: it
+is the starting state, and green-stop waits for a run of the agent's, as it
+did before the harness ran one."
   (and (policy-green-stop-p policy)
        (not (%green-stop-spent policy))
-       (let ((run (last-test (world-model-projection
-                              (kernel-world-model kernel) :verification))))
+       (let* ((verification (world-model-projection (kernel-world-model kernel)
+                                                    :verification))
+              (run (last-test verification))
+              (baseline (%baseline-run-seq policy verification)))
          (and run
+              (not (and baseline (eql baseline (test-run-seq run))))
               (eql 0 (test-run-failed run))
               (plusp (or (test-run-passed run) 0))))))
 
@@ -473,27 +496,70 @@ re-run them with the canonical run-tests command instead of editing them."
         (when (and root (plusp (length (namestring root))))
           (uiop:native-namestring (uiop:ensure-directory-pathname root)))))))
 
+(defun %load-sentinel-p (failure)
+  "True when FAILURE is cl-mcp's SYSTEM-LOAD sentinel: the test system did not
+load, so no test ran."
+  (equalp "SYSTEM-LOAD" (failure-record-test-name failure)))
+
+(defun %offers-tool-p (kernel tool)
+  "True when KERNEL's environment offers TOOL in its action space. The harness's
+own steps use only such tools: a call outside the space is refused before it is
+an action, so nothing in the log would say it was tried, and the step would be
+sent again at every turn."
+  (and (find tool (environment-action-space (kernel-environment kernel))
+             :key (lambda (descriptor) (gethash "name" descriptor))
+             :test #'equal)
+       t))
+
 (defmethod %harness-step ((policy guided-policy) kernel)
-  "The spectrum probe, once (Phase 3a): when the tests have failed and no probe
-has run, the harness asks the worker which functions the failing tests ran and
-the passing tests rarely did, and the view lists them as Suspects. Whether it
-ran is read from the world model, so a resumed mission does not run it again."
+  "The harness's own steps before the agent's (Phase 3a), once each: the red
+baseline, then the spectrum probe.
+- The baseline: when nothing has run the tests yet, the harness runs the
+  canonical verify itself, so the agent's first view holds the failures. P3a on
+  Ornith waited for the agent's own red run instead: the probe came at its 19th
+  action (median), and never in 13 of 40 runs.
+- The probe: once the tests have failed, the harness asks the worker which
+  functions the failing tests ran and the passing tests rarely did, and the view
+  lists them as Suspects. cl-mcp's SYSTEM-LOAD sentinel is no failing test (the
+  test system did not load; P3a spent three runs' probe on it), so the probe
+  waits for one.
+Whether each ran is read from the world model, so a resumed mission does not run
+them again; the baseline is also marked on the policy, so a call that left no
+test record is not sent again. Each needs its tool in the action space
+(%OFFERS-TOOL-P)."
   (let* ((world-model (kernel-world-model kernel))
          (verification (world-model-projection world-model :verification))
          (localization (world-model-projection world-model :localization))
-         (failures (and verification (active-failures verification)))
+         (failures (and verification
+                        (remove-if #'%load-sentinel-p (active-failures verification))))
          (names (remove-duplicates (remove nil (mapcar #'failure-record-test-name failures))
                                    :test #'string-equal))
          (root (and (policy-localize-p policy) (%project-root kernel))))
-    (when (and root names localization (null (ledger-probe-seq localization)))
-      (make-decision
-       :kind :act
-       :tool "repl-eval"
-       :arguments (spectrum-probe-arguments
-                   :root root
-                   :failing-tests names
-                   :mentions (failure-mentions (mapcar #'failure-record-reason failures)))
-       :reason "localize: the functions the failing tests ran (spectrum probe)"))))
+    (when (and root localization (null (ledger-probe-seq localization)))
+      (cond
+        ((and names (%offers-tool-p kernel "repl-eval"))
+         (make-decision
+          :kind :act
+          :tool "repl-eval"
+          :arguments (spectrum-probe-arguments
+                      :root root
+                      :failing-tests names
+                      :mentions (failure-mentions (mapcar #'failure-record-reason failures)))
+          :reason "localize: the functions the failing tests ran (spectrum probe)"))
+        ((and verification
+              (%offers-tool-p kernel "run-tests")
+              (null (%baseline policy))
+              (null (last-test verification))
+              (null (last-invocation-error verification))
+              (null (active-failures verification)))
+         (setf (%baseline policy) :sent)
+         (make-decision
+          :kind :act
+          :tool "run-tests"
+          :arguments (alexandria:plist-hash-table
+                      (list "system" (policy-test-system policy))
+                      :test #'equal)
+          :reason "baseline: the tests before the agent's first step"))))))
 
 ;; --- Self-directed dial -----------------------------------------------------
 

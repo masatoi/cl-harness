@@ -58,6 +58,11 @@
 repl-eval answers this text on stdout (the spectrum probe's report).")
    (probe-codes :initform nil :accessor dial-probe-codes
                 :documentation "The code of every repl-eval, newest first.")
+   (load-failures :initarg :load-failures :initform 0 :accessor dial-load-failures
+                  :documentation "How many run-tests calls, the first ones, answer
+cl-mcp's SYSTEM-LOAD sentinel: the test system failed to load.")
+   (test-runs :initform 0 :accessor dial-test-runs
+              :documentation "The run-tests calls received.")
    (kill-count :initform 0 :accessor dial-kill-count)))
 
 (defmethod transport-send-request ((transport dial-transport) body)
@@ -97,7 +102,14 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
                       (setf (dial-fixed-p transport) t))
                     "{\"content\":[]}")
                    ((equal tool "run-tests")
+                    (incf (dial-test-runs transport))
                     (cond
+                      ((plusp (dial-load-failures transport))
+                       (decf (dial-load-failures transport))
+                       (concatenate 'string
+                                    "{\"verdict\":\"load-failed\",\"passed\":0,\"failed\":1,"
+                                    "\"failed_tests\":[{\"test_name\":\"SYSTEM-LOAD\","
+                                    "\"reason\":\"Failed to load test system s/tests\"}]}"))
                       ((dial-no-counts-p transport)
                        "{\"content\":[{\"type\":\"text\",\"text\":\"ran\"}]}")
                       ((dial-fixed-p transport) "{\"passed\":3,\"failed\":0}")
@@ -170,11 +182,13 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
        (let* ((,transport (apply #'make-instance 'dial-transport
                                  ,transport-args))
               (log (open-event-log log-path))
+              ;; ENVIRONMENT-ARGS first: the leftmost of a repeated keyword wins,
+              ;; so they can override the :condition
               (environment (apply #'make-cl-mcp-environment
-                                  :client (make-mcp-client ,transport)
-                                  :condition :runtime-native
-                                  :event-log log
-                                  ,environment-args))
+                                  (append ,environment-args
+                                          (list :client (make-mcp-client ,transport)
+                                                :condition :runtime-native
+                                                :event-log log))))
               (,kernel (make-kernel
                         :environment environment
                         :event-log log
@@ -393,25 +407,79 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
    "\"suspects\":[{\"name\":\"S::F\",\"file\":\"src/a.lisp\",\"line\":4,"
    "\"head\":\"(defun f (x)\",\"ef\":1,\"ep\":0,\"score\":1.0}],\"mentions\":[]}"))
 
-(deftest guided-runs-the-spectrum-probe-once-after-a-red-baseline
+(deftest guided-runs-a-red-baseline-and-the-probe-before-the-agents-first-step
+  ;; Phase 3a's P3a on Ornith: waiting for the agent's own red run, the probe
+  ;; came at its 19th action (median), and never in 13 of 40 runs. The harness
+  ;; runs the canonical verify itself, then the probe, so the agent's first view
+  ;; holds the failures and the suspects.
   (let ((prompts (list nil)))
-    (with-dial-kernel (kernel :responses (list *run-tests-json* *finding-json* *give-up-json*)
+    (with-dial-kernel (kernel :responses (list *finding-json* *give-up-json*)
                               :transport-args (list :probe-report *spectrum-report*)
                               :environment-args (list :project-root "/tmp/project")
                               :prompts-box prompts
                               :transport-var transport)
       (ok (eq :given-up (run-kernel kernel)))
-      ;; once, after the red run, with the failing test's name and the root
+      ;; one run-tests (the harness's) and one probe, with the failing test's
+      ;; name and the root
+      (ok (= 1 (dial-test-runs transport)))
       (ok (= 1 (length (dial-probe-codes transport))))
       (ok (search "(\"t-x\")" (first (dial-probe-codes transport))))
       (ok (search "\"/tmp/project/\"" (first (dial-probe-codes transport))))
-      ;; the agent's first prompt had no suspects, the later ones list them
-      (let ((in-order (reverse (car prompts))))
-        (ok (= 3 (length in-order)))
-        (ok (not (search "## Suspects" (first in-order))))
+      ;; the agent's first prompt already lists the failure and the suspects
+      (let ((first-prompt (first (last (car prompts)))))
+        (ok (search "t-x" first-prompt))
         (ok (search "- src/a.lisp:4 (defun f (x) — run by 1/1 failing, 0/2 passing"
-                    (second in-order)))
-        (ok (search "## Suspects" (third in-order)))))))
+                    first-prompt))))))
+
+(deftest guided-probe-waits-past-a-load-failure
+  ;; P3a: in three runs the probe took cl-mcp's SYSTEM-LOAD sentinel (an edit
+  ;; had broken the load) for a failing test, found no rove test loaded, and
+  ;; was spent. It waits for a failing test instead.
+  (with-dial-kernel (kernel :responses (list *run-tests-json* *finding-json* *give-up-json*)
+                            :transport-args (list :probe-report *spectrum-report*
+                                                  :load-failures 1)
+                            :environment-args (list :project-root "/tmp/project")
+                            :transport-var transport)
+    (ok (eq :given-up (run-kernel kernel)))
+    (ok (= 1 (length (dial-probe-codes transport))))
+    (ok (search "(\"t-x\")" (first (dial-probe-codes transport))))
+    (ok (not (search "SYSTEM-LOAD" (first (dial-probe-codes transport)))))))
+
+(deftest guided-green-stop-ignores-the-harness-baseline
+  ;; Tests green before any step are the starting state, not a stop the agent
+  ;; reached: green-stop waits for a run of the agent's, as it did before the
+  ;; harness ran a baseline (a mission whose acceptance is already met at the
+  ;; start would otherwise end at its first step).
+  (with-dial-kernel (kernel :responses (list *give-up-json*)
+                            :transport-args (list :fixed-p t
+                                                  :probe-report *spectrum-report*)
+                            :environment-args (list :project-root "/tmp/project")
+                            :transport-var transport)
+    (ok (eq :given-up (run-kernel kernel)))
+    (ok (= 1 (dial-test-runs transport)))
+    (ok (null (dial-probe-codes transport)))
+    (ok (zerop (dial-kill-count transport)))))
+
+(deftest guided-harness-steps-stay-inside-the-action-space
+  ;; A call outside the action space is refused before it is an action, so it
+  ;; leaves nothing in the log to say it was tried: a probe sent where repl-eval
+  ;; is not allowed (the generic-mcp condition) would be sent again at every
+  ;; step, and the agent would never get one. The baseline's run-tests is
+  ;; allowed there and still runs.
+  (let ((prompts (list nil)))
+    (with-dial-kernel (kernel :responses (list *finding-json* *give-up-json*)
+                              :transport-args (list :probe-report *spectrum-report*)
+                              :environment-args (list :project-root "/tmp/project"
+                                                      :condition :generic-mcp)
+                              :prompts-box prompts
+                              :transport-var transport)
+      (multiple-value-bind (status reason) (run-kernel kernel)
+        (ok (eq :given-up status))
+        (ok (not (search "maximum steps" reason))))
+      ;; the agent was asked twice: its finding, then its give-up
+      (ok (= 2 (length (car prompts))))
+      (ok (= 1 (dial-test-runs transport)))
+      (ok (null (dial-probe-codes transport))))))
 
 (deftest guided-localization-can-be-opted-out
   (with-dial-kernel (kernel :responses (list *run-tests-json* *give-up-json*)
@@ -420,6 +488,8 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
                             :policy-extra-args (list :localize nil)
                             :transport-var transport)
     (ok (eq :given-up (run-kernel kernel)))
+    ;; nor a baseline: the one run-tests is the agent's
+    (ok (= 1 (dial-test-runs transport)))
     (ok (null (dial-probe-codes transport)))))
 
 (deftest guided-localization-needs-a-project-root
@@ -427,6 +497,7 @@ repl-eval answers this text on stdout (the spectrum probe's report).")
                             :transport-args (list :probe-report *spectrum-report*)
                             :transport-var transport)
     (ok (eq :given-up (run-kernel kernel)))
+    (ok (= 1 (dial-test-runs transport)))
     (ok (null (dial-probe-codes transport)))))
 
 (deftest self-directed-happy-path

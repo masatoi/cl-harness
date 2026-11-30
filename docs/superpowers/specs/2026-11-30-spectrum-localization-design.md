@@ -1,7 +1,7 @@
 # Phase 3a 局所化の部品 — スペクトラム局所化 design
 
 日付: 2026-11-30
-状態: 実装済み(6e3b078、531b07b)。P3a(P2c と対の計測)は P2c の後に自動で始まる。
+状態: 実装済み(6e3b078、531b07b)。P3a(Ornith-1.5、P2c と対)は計測済みで、結果は §6。§6 の直し(ハーネスがベースラインを取り、probe は SYSTEM-LOAD を待ち越す)を P3e で測る。
 上位文書: `2026-11-29-practical-readiness-roadmap-design.md` §2 チェックポイント、Phase 3。
 
 ## 0. 何を解くか
@@ -70,6 +70,10 @@ python3 tools/bench/localize-eval.py --out ~/.local/share/cl-harness/localize/p3
 - **guided-policy:**
   - `:localize`(既定 t)と `%harness-step`(モデルの手番の前にハーネスが打つ手)を足した。
   - 必要なもの: environment の project root(`environment-project-root` を export した)と、失敗中のテスト名。
+  - **ベースライン(§6 の直し):** テストがまだ一度も走っていなければ、ハーネスが canonical の verify(`run-tests {"system": <test-system>}`)を自分で 1 回走らせる。赤なら、次の手で probe を送る。どちらも、モデルの最初の手の前に済む。
+  - **SYSTEM-LOAD は失敗テストではない:** cl-mcp の番兵 `SYSTEM-LOAD`(テストシステムが読み込めなかった)は、probe の失敗テスト名にも、足りない名前の理由にも入れない。probe は本物の失敗テストを待つ。
+  - **green-stop はベースラインを数えない:** ハーネス自身のベースラインが緑でも、green-stop は発火しない。発火するのは、従来どおりモデル自身の緑の run である。開始時点で受け入れ条件を満たすミッション(緑のスイートに契約や API の条件を足したもの)が、最初の手で終わらないようにするため。
+  - **ハーネスの手は action space の中だけ:** ベースラインは `run-tests` が、probe は `repl-eval` が action space にあるときだけ送る。action space の外の呼び出しは、行動になる前に拒否されるので、event log に何も残らない。そのため、たとえば `generic-mcp` の条件(`repl-eval` を許さない)では、probe が毎ステップ送り直され、モデルに手番が回らなかった。この穴は P3a のコードにもあった。
   - 新しい依存はない。worker 側は CL・UIOP・SB-INT・SB-INTROSPECT だけを使い、rove は名前で探す。
 
 ## 4. 不変条件と制約
@@ -80,6 +84,10 @@ python3 tools/bench/localize-eval.py --out ~/.local/share/cl-harness/localize/p3
 - **対応範囲:** SBCL と rove のテストだけに対応する。FiveAM は後続。
 - **取りこぼし:** インライン展開された関数と、包む前に取り出された関数オブジェクト(`#'f` の保存)は記録できない。
 - **generic function:** GF 単位でしか記録しない。どのメソッドが実行されたかは分からない。
+- **governor の停滞の数え方:** ベースラインの赤は、governor の「停滞した検証」の 1 回目に数える。governor は、最初の観測フェーズの赤い検証を 1 回目と数える設計で、既定の閾値 3 はそれを見込んでいる(`stalled-verify-cycles` の説明)。ハーネスのベースラインは、その観測フェーズにあたる。
+  - そのため、ベースラインの後にモデルが編集せずに続けてテストを走らせると、2 回目で park になる。P3a までは、モデル自身の最初の実行が 1 回目だったので、3 回目で park になった。
+  - ベースラインの直後にモデルがテストを走らせ直しても、何も新しく分からない。それを停滞と数えるのは、設計の意図どおりである。
+  - P3e では、この差が stall rule の終わり方に出うる。P3a の記録で数え直すと、ベースラインが 1 回目を占めていれば、40 run 中 5 run で stall rule がより早く発火していた(モデルの手が同じだったと仮定した場合)。P3e では、stall rule で終わった run のうち、ベースラインの後の編集なしの 2 回で止まったものを別に数える。
 
 ## 5. 計測
 
@@ -110,3 +118,25 @@ python3 tools/bench/localize-eval.py --out ~/.local/share/cl-harness/localize/p3
   - **評価の過程で直した不具合(531b07b):**
     - SBCL の定義位置の offset は文字数ではなくバイト数だった。日本語などを含むファイルで、定義の 1 行目がずれていた。
     - 足りない名前の参照先の枠(3 件)を、defpackage の export が使い切っていた。
+
+## 6. P3a の結果(Ornith-1.5)と直し
+
+結果文書: `docs/benchmarks/results-2026-11-30-phase3-ornith.md` § P3a。モデルは Ornith-1.5(12:37 に endpoint が切り替わった)。P2c(probe なし)と対にして、10 課題 × n=4。
+
+- **完了は動かなかった:** 1/40(P2c は 2/40)。符号検定は p = 1.0。唯一の完了 run は赤いテストを一度も走らせておらず、probe は走っていない。
+- **Suspects は正しかった:** Suspects が出た 24 run のうち 20 run で、修正フォームが上位 5 位以内にあるか、足りない名前の参照先が修正フォームを指した。オフライン評価(9/10)と同じ水準である。
+- **だが、遅いか、来なかった:**
+  - probe が走ったのは action 2〜59(中央値 19)。§1 の「エージェントの最初の手の前」ではなかった。
+  - 13 run では走らなかった。10 run はモデルが赤いテストを一度も走らせず、3 run は解決しないテスト名(`unresolved`、信号なし)しか走らせなかった。
+  - 3 run では、モデルの編集でテストシステムが読み込めなくなり、cl-mcp の番兵 `SYSTEM-LOAD` を失敗テストと取り違えた。probe は「no rove test of the project is loaded」で終わり、一度きりの機会を使い切った。
+- **原因:** §1 は「ベースラインの赤を観測した後」に probe を送る。だが bench の経路(`run-mission`)では、誰もベースラインを走らせない。guided はモデル自身の最初の赤い run を待っていた。
+
+**直し(§3 に記載):**
+- ハーネスが、テストがまだ一度も走っていなければ、canonical の verify を自分で走らせる。赤なら、続けて probe を送る。
+- probe の失敗テスト名から、`SYSTEM-LOAD` を除く。
+- green-stop は、ハーネス自身のベースラインの run を数えない。
+
+**P3e** で、P3d と対にして測る。見るもの:
+- probe が 40 run すべてで、モデルの最初の手の前に走るか;
+- 編集しなかった run の数と、最初の編集までの手数;
+- stall rule の終わり方(§4 の governor の数え方を参照)。
