@@ -109,6 +109,27 @@
           (nth-value 1 (extract-method-body "(declare (ignore x)) \"doc\" 0"
                                             :head "m ((x c))")))))
 
+(deftest body-extraction-keeps-the-original-docstring
+  ;; Replacing a body must not drop the definition's documentation: the
+  ;; replaced definition's docstring goes back in front of a body that
+  ;; brings none, and a reply with its own docstring is not doubled.
+  (let ((form (extract-method-body "(max lo (min hi x))" :head "clamp (x lo hi)"
+                                   :form-type "defun" :docstring "Limit \"X\" to [LO, HI].")))
+    (ok (equal (format nil "(defun clamp (x lo hi)~%  \"Limit \\\"X\\\" to [LO, HI].\"~%  ~
+(max lo (min hi x)))")
+               form)))
+  ;; (a bare leading string reads as prose and is dropped; a whole-definition
+  ;; reply keeps its own docstring)
+  (let ((form (extract-method-body "(defun clamp (x lo hi) \"Mine.\" (max lo (min hi x)))"
+                                   :head "clamp (x lo hi)"
+                                   :form-type "defun" :docstring "Original.")))
+    (ok (search "Mine." form))
+    (ng (search "Original." form)))
+  ;; no docstring given: the form is as before
+  (ok (equal (format nil "(defun clamp (x lo hi)~%  (max lo (min hi x)))")
+             (extract-method-body "(max lo (min hi x))" :head "clamp (x lo hi)"
+                                  :form-type "defun"))))
+
 ;;; --- The body-template protocol methods ------------------------------------
 
 (defun %result (&key failed failed-tests)

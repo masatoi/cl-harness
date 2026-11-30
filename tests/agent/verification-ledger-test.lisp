@@ -16,6 +16,7 @@
                 #:last-test
                 #:load-result-ok-p
                 #:load-result-seq
+                #:load-result-summary
                 #:test-run-passed
                 #:test-run-seq
                 #:test-run-clean-p
@@ -58,6 +59,44 @@
     (ok (= 2 (load-result-seq (last-load ledger))))
     (%feed ledger "load-system" 4 :error "compile failed")
     (ok (not (load-result-ok-p (last-load ledger))))))
+
+(deftest a-failed-load-keeps-the-compilers-caught-error
+  ;; P15b 020: the load line said only "COMPILE-FILE-ERROR while compiling
+  ;; ..."; the cause sat in compiler_output, and the agent re-read and
+  ;; reloaded ~60 times without editing again.
+  (let ((ledger (make-instance 'verification-ledger))
+        (output (format nil "~{~A~%~}"
+                        (list "; file: /x/src/main.lisp"
+                              "; in: DEFUN DEDUPE"
+                              ";     (LOOP :FOR ITEM ...)"
+                              "; "
+                              "; caught ERROR:"
+                              ";   during macroexpansion of (LOOP :FOR ITEM ...). Use *BREAK-ON-SIGNALS* to"
+                              ";   intercept."
+                              ";   "
+                              ";    A compound form was expected, but :RETURN found."
+                              ";   current LOOP context: :FINALLY :RETURN RESULT."
+                              "; "
+                              "; compilation unit aborted"))))
+    (%feed ledger "load-system" 5
+           :result (%hash "status" "error"
+                          "message" (format nil "COMPILE-FILE-ERROR while~%compiling #<CL-SOURCE-FILE ~
+\"demo/src/main\" \"lisp\">")
+                          "compiler_output" output))
+    (let ((summary (load-result-summary (last-load ledger))))
+      (ng (load-result-ok-p (last-load ledger)))
+      (ok (search "COMPILE-FILE-ERROR while compiling" summary) "the message, on one line")
+      (ok (search "in: DEFUN DEDUPE" summary))
+      (ok (search "A compound form was expected, but :RETURN found." summary))
+      (ok (search ":FINALLY :RETURN RESULT" summary))))
+  ;; a full WARNING (an undefined variable) fails compile-file the same way
+  (let ((ledger (make-instance 'verification-ledger)))
+    (%feed ledger "load-system" 6
+           :result (%hash "status" "error" "message" "COMPILE-FILE-ERROR while compiling"
+                          "compiler_output"
+                          (format nil "; in: DEFUN ADD~%; caught WARNING:~%;   undefined variable: ~
+SMOKE/SRC/ADD::ZZZ~%; ~%; compilation unit finished~%")))
+    (ok (search "undefined variable: SMOKE/SRC/ADD::ZZZ" (load-result-summary (last-load ledger))))))
 
 (deftest dirty-run-is-not-clean
   (let ((ledger (make-instance 'verification-ledger)))

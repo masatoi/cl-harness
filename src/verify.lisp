@@ -70,7 +70,10 @@ run-tests tools/call result, or NIL when load failed and tests were
 skipped. Missing or zero pass counts in TEST-RESULT are treated as a
 failure so an empty or confused test runner cannot silently pass."
   (cond
-    ((or (null load-result) (%is-error load-result))
+    ((or (null load-result) (%is-error load-result)
+         ;; load-system reports a compile failure as {"status":"error"}
+         ;; with no isError (cl-mcp 2026-07 .. 3.3.0, compat golden E4)
+         (equal (gethash "status" load-result) "error"))
      (make-instance 'verify-result
                     :status :load-failed
                     :load-result load-result))

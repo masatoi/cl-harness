@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":19,"result":{"content":[{"type":"text","text":"Worker killed and replaced with a fresh one. Run load-system to restore your environment."}],"killed":true,"reset":true}}

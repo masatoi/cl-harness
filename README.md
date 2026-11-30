@@ -152,6 +152,29 @@ insert-definition → clean green) completed successfully. Full detail,
 per-fixture tables, and the two real harness bugs found and fixed along
 the way: `docs/benchmarks/results-2026-07-17-template-vocabulary.md`.
 
+#### cl-mcp compatibility, CI, and cl-spec contracts (2026-11-29)
+
+- **Compat suite** (`tests/compat/`): golden cl-mcp responses per revision
+  (`tests/compat/golden/<sha>/`) run through cl-harness's real ledgers,
+  oracles and parsers inside `cl-harness/tests`; the same expectations run
+  live against a real cl-mcp (`tools/compat/run-live.lisp`). It found and
+  pinned six cl-mcp 3.3 drifts (see
+  `docs/superpowers/specs/2026-11-29-practical-readiness-roadmap-design.md`
+  §1.1), among them `agent_id` on every tool schema, which a weak model
+  invented on 39% of its guided calls.
+- **CI** (`.github/workflows/`): unit suites, a compile-warning check
+  (`tools/ci/compile-check.lisp`), mallet, and the live compat suite against
+  cl-mcp main and v3.3.0.
+- **Reproducible benchmarks** (`tools/bench/`): sequential sweeps on pinned
+  snapshots of cl-harness, cl-mcp and cl-spec, with manifests, an I3 audit of
+  every DONE, and independent grading.
+- **cl-spec contracts as acceptance oracles**
+  (`docs/superpowers/specs/2026-11-29-cl-spec-oracle-design.md`): every next
+  dial's gates can require tests AND verified contracts in the same fresh
+  image; failing contracts reach the agent's view with their shrunk
+  counterexample and replay call; contract files are frozen and a changed
+  definition digest fails the gate. Walkthrough: `next/README.md` §8.5.
+
 ## Quick start
 
 ### Prerequisites

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":33,"result":{"path":"$ROOT/src/add.lisp","operation":"insert_after","form_type":"defun","form_name":"add","would_change":true,"bytes":399,"content":[{"type":"text","text":"Applied insert_after to defun add in $ROOT/src/add.lisp (399 chars)"}]}}

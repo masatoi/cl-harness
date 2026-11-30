@@ -106,18 +106,30 @@
   (- a b))")))))
     (let ((fact (first (source-facts ledger))))
       (ok (search "(- a b)" (source-fact-content fact)))))
-  ;; Long results are truncated at the capture boundary.
+  ;; A fixture-sized file is kept whole: at 480 chars the excerpt stopped
+  ;; before the buggy form and the agent re-read the same file until the
+  ;; governor parked it (S3 guided, 2026-11-29).
   (let ((ledger (make-instance 'change-ledger))
-        (long-text (make-string 2000 :initial-element #\x)))
+        (text (make-string 2000 :initial-element #\x)))
     (apply-interaction
-     ledger (%interaction "lisp-read-file"
+     ledger (%interaction "fs-read-file"
+                          :arguments (%hash "path" "src/main.lisp")
+                          :result (%hash "content" (list (%hash "type" "text" "text" text)))))
+    (ok (equal text (source-fact-content (first (source-facts ledger))))))
+  ;; A long read keeps its head and says how to read the rest.
+  (let ((ledger (make-instance 'change-ledger))
+        (long-text (make-string 20000 :initial-element #\x)))
+    (apply-interaction
+     ledger (%interaction "fs-read-file"
                           :arguments (%hash "path" "src/big.lisp")
                           :result (%hash "content"
                                          (list (%hash "type" "text"
                                                       "text" long-text)))))
     (let ((content (source-fact-content (first (source-facts ledger)))))
-      (ok (< (length content) 600))
-      (ok (search "truncated" content)))))
+      (ok (< (length content) 8400))
+      (ok (search "truncated: 8000 of 20000 chars" content))
+      (ok (search "lisp-read-file name_pattern" content))
+      (ok (search "fs-read-file offset 8000" content)))))
 
 (deftest read-tools-create-source-facts
   (let ((ledger (make-instance 'change-ledger)))
@@ -223,3 +235,41 @@
                                                       "text" text)))
                           :observation-seq 2))
     (ok (equal text (source-fact-content (first (source-facts ledger)))))))
+
+(deftest a-long-named-read-keeps-the-form-and-shortens-the-outline
+  ;; P2c (2026-11-30): lisp-read-file with name_pattern returns the file's whole
+  ;; collapsed outline with the matching form expanded in place. On a large file
+  ;; the outline alone passed the 8000-char capture, so the asked-for form was
+  ;; cut, and the runs that never edited read such files again and again.
+  (let* ((outline (loop for i from 1 to 60
+                        collect (format nil "~4D: (defun helper-~D (alpha beta gamma) ... ;; ~
+Helper number ~D, which does something long enough to fill an outline line.)"
+                                        (* 10 i) i i)))
+         (form (cons " 699: (defun target (x)"
+                     (loop for i from 0 below 30
+                           collect (format nil "~4D:   (step-~D)" (+ 700 i) i))))
+         (text (format nil "~{~A~%~}~{~A~%~}" outline form))
+         (ledger (make-instance 'change-ledger)))
+    (ok (> (length text) 8000))
+    (apply-interaction ledger
+                       (%interaction "lisp-read-file"
+                                     :arguments (%hash "path" "src/big.lisp"
+                                                       "name_pattern" "^target$")
+                                     :result (%hash "content"
+                                                    (list (%hash "type" "text" "text" text)))))
+    (let ((content (source-fact-content (first (source-facts ledger)))))
+      (ok (<= (length content) 8000) "it fits the capture")
+      (ok (search " 699: (defun target (x)" content) "the asked-for form is whole")
+      (ok (search " 729:   (step-29)" content))
+      (ok (search "  10: (defun helper-1 ...)" content) "the outline keeps each form's name")
+      (ok (search " 600: (defun helper-60 ...)" content))
+      (ok (not (search "Helper number" content)) "but not its arguments and docstring")))
+  (testing "a short read is kept as it came"
+    (let ((ledger (make-instance 'change-ledger))
+          (text (format nil "  10: (defun helper-1 (alpha) ... ;; Helper.)~% 20: (defun f (x)~% 21:   x)")))
+      (apply-interaction ledger
+                         (%interaction "lisp-read-file"
+                                       :arguments (%hash "path" "src/small.lisp" "name_pattern" "^f$")
+                                       :result (%hash "content"
+                                                      (list (%hash "type" "text" "text" text)))))
+      (ok (equal text (source-fact-content (first (source-facts ledger))))))))

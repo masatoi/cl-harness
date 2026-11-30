@@ -1,0 +1,16 @@
+{
+  "id": "023-contract-sum-positive",
+  "description": "F-B: sum-positive skips the first element; the example tests pass, only the cl-spec contract catches it.",
+  "system": "contract-sum-positive",
+  "test-system": "contract-sum-positive/tests",
+  "issue": "sum-positive (src/main.lisp) must return the sum of the strictly positive elements of NUMBERS; it is wrong for some inputs. Fix the source.",
+  "fixture-dir": "fixture",
+  "contracts": {
+    "spec-system": "contract-sum-positive/specs",
+    "functions": ["contract-sum-positive/src/main::sum-positive"],
+    "properties": [],
+    "seed": "42",
+    "trials": 200,
+    "protected": ["specs/"]
+  }
+}

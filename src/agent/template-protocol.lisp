@@ -47,7 +47,9 @@
            #:extract-definition-body
            #:degenerate-body-p
            #:entry-mentions-p
-           #:default-symbol-resolved-p))
+           #:default-symbol-resolved-p
+           ;; restore
+           #:undo-edit-arguments))
 
 (in-package #:cl-harness/src/agent/template-protocol)
 
@@ -57,8 +59,11 @@
 operator name (upcased string) used for done evidence; FILE the source
 path; FORM-TYPE / FORM-NAME the lisp-edit-form matcher of the EXISTING
 form (for :insert-definition the anchor is chosen by the harness);
-HEAD / CONTRACT / ORIGINAL-BODY as in the body template; PAYLOAD a
-kind-specific plist; EDITED-P is set once an edit landed (drives
+HEAD / CONTRACT as in the body template; ORIGINAL-BODY, when set, the
+text of the existing definition the body template quotes (a contract
+target fixes a wrong body instead of filling a stub); PAYLOAD a
+kind-specific plist (a contract target carries :contract, the failing
+spec's qualified name); EDITED-P is set once an edit landed (drives
 park-time snapshot restore)."
   (kind :body) symbol file (form-type "defmethod") form-name head
   contract original-body payload (edited-p nil))
@@ -189,6 +194,71 @@ lambda-list (e.g. defvar, defpackage)."
                 (nreverse quals)
                 (first rest))))))
 
+(defun %form-identity (text package)
+  "(values FORM-TYPE FORM-NAME) of the first form in TEXT as lisp-edit-form
+matches it — a defmethod by its head (specializers included), anything else
+by its name — or NIL when TEXT holds no named form."
+  (let ((form (first (first (read-spans text package)))))
+    (when (and (consp form) (symbolp (first form)) (consp (cdr form)))
+      (let ((operator (string-downcase (symbol-name (first form))))
+            (name (second form)))
+        (values operator
+                (if (string= operator "defmethod")
+                    (definition-head-text form package)
+                    (string-downcase (if (symbolp name)
+                                         (symbol-name name)
+                                         (princ-to-string name)))))))))
+
+(defun %original-form-text (snapshot form-type form-name package)
+  "Text of the FORM-TYPE form named FORM-NAME in SNAPSHOT, or NIL. Overloaded
+defmethods are told apart by their head."
+  (let* ((spans (find-named-spans snapshot (bare-form-name form-name) package form-type))
+         (span (or (and (cdr spans)
+                        (find-if (lambda (span)
+                                   (string-equal form-name
+                                                 (or (definition-head-text (first span) package)
+                                                     "")))
+                                 spans))
+                   (first spans))))
+    (when span
+      (string-trim +whitespace+ (subseq snapshot (second span) (third span))))))
+
+(defun undo-edit-arguments (tool arguments snapshot)
+  "lisp-edit-form arguments that undo the template edit TOOL/ARGUMENTS on a
+file whose text before the edit was SNAPSHOT, or NIL when the edited form
+cannot be located there. cl-mcp refuses fs-write-file over an existing .lisp
+file, so a restore is the structural inverse of the edit: an inserted form is
+deleted, a replaced or patched form gets its SNAPSHOT text back (found by its
+identity after the edit)."
+  (let ((package (find-package :cl-user))
+        (file (gethash "file_path" arguments))
+        (operation (gethash "operation" arguments)))
+    (flet ((edit (&rest plist)
+             (alexandria:plist-hash-table (list* "file_path" file plist) :test #'equal))
+           (original ()
+             (%original-form-text snapshot (gethash "form_type" arguments)
+                                  (gethash "form_name" arguments) package)))
+      (cond
+        ((not (and (stringp snapshot) (stringp file)))
+         nil)
+        ((and (equal tool "lisp-edit-form")
+              (member operation '("insert_after" "insert_before") :test #'equal))
+         (multiple-value-bind (form-type form-name)
+             (%form-identity (gethash "content" arguments) package)
+           (and form-type (edit "form_type" form-type "form_name" form-name
+                                "operation" "delete"))))
+        ((and (equal tool "lisp-edit-form") (equal operation "replace"))
+         (let ((text (original)))
+           (multiple-value-bind (form-type form-name)
+               (%form-identity (gethash "content" arguments) package)
+             (and text form-type (edit "form_type" form-type "form_name" form-name
+                                       "operation" "replace" "content" text)))))
+        ((equal tool "lisp-patch-form")
+         (let ((text (original)))
+           (and text (edit "form_type" (gethash "form_type" arguments)
+                           "form_name" (gethash "form_name" arguments)
+                           "operation" "replace" "content" text))))))))
+
 (defun extract-definition-body (form)
   "Body forms of a whole (defmethod ...)/(defun ...) FORM; header discarded."
   (let ((rest (cddr form)))
@@ -212,8 +282,38 @@ constant remains."
              (let ((f (first rest)))
                (or (null f) (eq f t) (keywordp f) (numberp f) (stringp f)))))))
 
+(defun %token-break-p (char)
+  "True for the characters that end a printed symbol token."
+  (member char '(#\Space #\Tab #\Newline #\Return #\Page
+                 #\( #\) #\' #\" #\` #\, #\;)))
+
+(defun %strip-package-prefixes (text)
+  "TEXT with every PACKAGE: / PACKAGE:: qualifier removed from each token, so
+a symbol name is matched only where it names a symbol. A leading colon (a
+keyword) is kept."
+  (with-output-to-string (out)
+    (let ((start 0)
+          (n (length text)))
+      (loop while (< start n)
+            do (let* ((end (or (position-if #'%token-break-p text :start start) n))
+                      (colon (position #\: text :start start :end end :from-end t)))
+                 (write-string text out
+                               :start (if (and colon (> colon start)) (1+ colon) start)
+                               :end end)
+                 (when (< end n)
+                   (write-char (char text end) out))
+                 (setf start (1+ end)))))))
+
 (defun %mentions (sym-name text)
-  (and (stringp text) (search sym-name text :test #'char-equal) t))
+  "True when TEXT mentions SYM-NAME (case-insensitive substring) outside
+any package qualifier. The substring rule is the July behaviour; stripping
+qualifiers first keeps it under cl-mcp >= 3.3, which prints failure
+descriptions package-qualified (SMOKE/SRC/ADD:SUB) — the package part is
+often named after the very operator being matched, so another test's
+failure read as this target's (2026-11-29 compat golden E8)."
+  (and (stringp text)
+       (search sym-name (%strip-package-prefixes text) :test #'char-equal)
+       t))
 
 (defun entry-mentions-p (entry sym-name)
   "True when a failed_tests ENTRY names SYM-NAME in its form/description/name."

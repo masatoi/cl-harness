@@ -20,6 +20,8 @@
                 #:verdict-pass-p)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:with-acceptance)
   (:import-from #:cl-harness/src/agent/context-compiler
                 #:compile-context
                 #:render-tool-schemas)
@@ -69,6 +71,12 @@ MAKE-JUDGE-FN to build a :diagnose-fn from a provider.")
     :reader %clear-fasls-p
     :documentation "Threaded into both verification oracles — see
 ORACLE-CLEAR-FASLS-P.")
+   (acceptance-oracles-fn
+    :initarg :acceptance-oracles-fn :initform nil
+    :reader policy-acceptance-oracles-fn
+    :documentation "Optional function MODE (:incremental / :clean) → list of
+oracles ANDed with the verification oracle of that mode — a mission's
+acceptance contracts (SPEC-ORACLE's CONTRACT-ACCEPTANCE builds one).")
    (state :initform :init :accessor policy-state)
    (incremental-oracle :accessor %incremental-oracle)
    (clean-oracle :accessor %clean-oracle))
@@ -76,16 +84,16 @@ ORACLE-CLEAR-FASLS-P.")
 owns WHAT happens next; the LLM only proposes patch content."))
 
 (defmethod initialize-instance :after ((policy scripted-fix-policy) &key)
-  (setf (%incremental-oracle policy)
-          (make-instance 'verification-oracle :system (policy-system policy)
-                         :test-system (policy-test-system policy)
-                         :mode :incremental
-                         :clear-fasls (%clear-fasls-p policy))
-        (%clean-oracle policy)
-          (make-instance 'verification-oracle :system (policy-system policy)
-                         :test-system (policy-test-system policy)
-                         :mode :clean
-                         :clear-fasls (%clear-fasls-p policy))))
+  (flet ((gate (mode)
+           (with-acceptance (make-instance 'verification-oracle
+                                           :system (policy-system policy)
+                                           :test-system (policy-test-system policy)
+                                           :mode mode
+                                           :clear-fasls (%clear-fasls-p policy))
+                            (policy-acceptance-oracles-fn policy)
+                            mode)))
+    (setf (%incremental-oracle policy) (gate :incremental)
+          (%clean-oracle policy) (gate :clean))))
 
 (defun %give-up (control &rest arguments)
   (make-decision :kind :give-up

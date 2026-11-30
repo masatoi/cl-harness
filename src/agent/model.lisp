@@ -13,7 +13,8 @@
   (:import-from #:dexador
                 #:http-request-failed
                 #:response-status
-                #:response-body)
+                #:response-body
+                #:response-headers)
   (:import-from #:usocket
                 #:timeout-error
                 #:connection-refused-error
@@ -23,6 +24,7 @@
   (:export #:model-provider
            #:openai-compatible-provider
            #:make-openai-provider
+           #:default-llm-transport
            #:provider-base-url
            #:provider-api-key
            #:provider-model
@@ -44,9 +46,11 @@
            #:model-error
            #:model-error-message
            #:model-error-type
+           #:model-error-raw
            #:chat-build-request-body
            #:chat-parse-response
            #:complete-chat
+           #:provider-endpoint
            #:%classify-llm-failure))
 
 (in-package #:cl-harness/src/agent/model)
@@ -124,8 +128,9 @@ Override per-provider via MAKE-OPENAI-PROVIDER's :READ-TIMEOUT kwarg.")
   "POST BODY to URL with HEADERS hash-table using dexador.
 
 Returns (values RESPONSE-BODY STATUS RESPONSE-HEADERS). HTTP-level errors
-surface as their captured body so the caller can extract a model-error
-via CHAT-PARSE-RESPONSE.
+surface as their captured body and headers so the caller can extract a
+model-error via CHAT-PARSE-RESPONSE and read retry hints such as
+retry-after.
 
 Connection reuse is disabled so repeated calls against an LLM endpoint
 that closes idle sockets do not surface stale streams.
@@ -148,7 +153,7 @@ model-error :KIND which the retry layer can recover from."
       (http-request-failed (c)
         (values (response-body c)
                 (response-status c)
-                (make-hash-table :test 'equal))))))
+                (response-headers c))))))
 
 (defparameter +classifiable-status-codes+
   '((401 . :auth-failed)
@@ -352,6 +357,15 @@ Signals MODEL-ERROR on an OpenAI error envelope ({\"error\": {...}})."
                  path
                  (concatenate 'string "/" path))))
     (concatenate 'string trim suf)))
+
+(defgeneric provider-endpoint (provider)
+  (:documentation "The URL PROVIDER's requests go to, for the limit on requests in
+flight to one endpoint (src/agent/endpoint-limit.lisp); NIL when it names none
+(a test's provider), which no limit holds back.")
+  (:method ((provider t))
+    nil)
+  (:method ((provider openai-compatible-provider))
+    (provider-base-url provider)))
 
 (defgeneric complete-chat (provider messages &key temperature max-tokens)
   (:documentation "Send a chat completion request and return a CHAT-RESPONSE

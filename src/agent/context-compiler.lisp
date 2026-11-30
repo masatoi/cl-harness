@@ -51,6 +51,7 @@
                 #:last-test
                 #:load-result-ok-p
                 #:load-result-summary
+                #:load-result-seq
                 #:test-run-passed
                 #:test-run-failed
                 #:test-run-clean-p
@@ -66,6 +67,25 @@
                 #:failure-record-seq
                 #:failure-record-patch-seq
                 #:failure-record-resolved-seq)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:contract-results
+                #:active-counterexamples
+                #:last-spec-call-error
+                #:contract-result-name
+                #:contract-result-kind
+                #:contract-result-seed
+                #:contract-result-verified
+                #:contract-result-counterexample
+                #:contract-result-failure-reason
+                #:contract-result-replay
+                #:contract-result-seq)
+  (:import-from #:cl-harness/src/agent/localization
+                #:ledger-spectrum
+                #:ledger-probe-error)
+  (:import-from #:cl-harness/src/agent/governor
+                #:governor-max-actions
+                #:governor-action-count
+                #:governor-quiet-run)
   (:export #:compile-context
            #:estimate-tokens
            #:render-tool-schemas))
@@ -87,51 +107,103 @@ current-source echo within the view's token budget for large forms.")
   (ceiling (length string) 4))
 
 (defparameter +schema-noise-keys+
-  '("readtable" "dry_run" "normalize_blank_lines")
+  '("readtable" "dry_run" "normalize_blank_lines"
+    ;; cl-mcp 3.3 (2026-11): agent_id routes a call to another REPL worker
+    ;; and was on every schema — a weak model invented one on 39% of its
+    ;; guided calls; the rest are expert or safety knobs (edit guards,
+    ;; multi-patch mode, unparseable overwrites, relaxed dependency warnings).
+    "agent_id" "guard" "guard_token" "patches" "allow_unparseable_overwrite"
+    "dependency_warnings")
   "Optional tool-schema keys omitted from RENDER-TOOL-SCHEMAS: niche knobs a
 weak model fills with a hallucinated value — notably readtable, which it sets
 to :common-lisp / :cl / :standard etc. and cl-mcp then rejects (\"Readtable :X
 not found\"), stalling the patch loop. Dropping them removes the bait without
-hiding any required or routinely-used argument.")
+hiding any required or routinely-used argument. The environment also strips
+the harness-owned ones from every call (+HARNESS-OWNED-ARGUMENTS+).")
+
+(defparameter +schema-type-abbreviations+
+  '(("string" . "str") ("integer" . "int") ("boolean" . "bool") ("number" . "num")
+    ("array" . "array") ("object" . "object"))
+  "How RENDER-TOOL-SCHEMAS writes a JSON-schema type.")
+
+(defun %word-start (word text)
+  "Index of the first occurrence of WORD in TEXT that begins a word, or NIL."
+  (loop for start = (search word text) then (search word text :start2 (1+ start))
+        while start
+        when (or (zerop start) (not (alpha-char-p (char text (1- start)))))
+          return start))
+
+(defun %property-unit (property)
+  "\"chars\" or \"lines\" when integer PROPERTY's description says it counts
+characters or lines (whichever it names first), else NIL. fs-read-file counts
+characters and lisp-read-file lines under the same offset/limit keys."
+  (let ((description (gethash "description" property)))
+    (when (and (equal "integer" (gethash "type" property)) (stringp description))
+      (let* ((text (string-downcase description))
+             (chars (%word-start "character" text))
+             (lines (%word-start "line" text)))
+        (cond ((and chars (or (null lines) (< chars lines))) "chars")
+              (lines "lines"))))))
+
+(defun %render-property (key property required-p)
+  "KEY as RENDER-TOOL-SCHEMAS lists it: * when REQUIRED-P, then its choices
+(a|b) or its type, an integer's unit, an array's item type ([str])."
+  (let* ((name (if required-p (concatenate 'string key "*") key))
+         (property (if (hash-table-p property) property (make-hash-table :test #'equal)))
+         (choices (coerce (or (gethash "enum" property) '()) 'list))
+         (type (gethash "type" property))
+         (items (gethash "items" property))
+         (item-type (and (hash-table-p items) (gethash "type" items))))
+    (flet ((abbreviation (type)
+             (or (cdr (assoc type +schema-type-abbreviations+ :test #'equal)) type)))
+      (cond ((and choices (every #'stringp choices))
+             (format nil "~A: ~{~A~^|~}" name choices))
+            ((and (equal type "array") (stringp item-type))
+             (format nil "~A: [~A]" name (abbreviation item-type)))
+            ((stringp type)
+             (format nil "~A: ~A~@[ ~A~]" name (abbreviation type) (%property-unit property)))
+            (t name)))))
 
 (defun render-tool-schemas (descriptors)
   "Render allowed tool DESCRIPTORS (tools/list hash-tables carrying
 'name' and an optional 'inputSchema') as a compact block listing each
-tool with its parameter keys — required ones marked with '*'. Injected
-into the decision view so the model uses the right argument names
+tool with its parameter keys — required ones marked with '*' — and each
+key's JSON type, its choices, and the unit an offset or limit counts in.
+Injected into the decision view so the model uses the right argument names
 (different cl-mcp tools use different keys, e.g. lisp-edit-form's
-file_path vs lisp-read-file's path) instead of guessing. Keys in
-+SCHEMA-NOISE-KEYS+ are omitted so a weak model is not tempted to fill
-them. Returns NIL when DESCRIPTORS is empty."
+file_path vs lisp-read-file's path), the right JSON types (true/false, not
+\"false\"; 40, not \"40\") and the right unit (fs-read-file counts characters,
+lisp-read-file lines) instead of guessing. Keys in +SCHEMA-NOISE-KEYS+ are
+omitted so a weak model is not tempted to fill them. Returns NIL when
+DESCRIPTORS is empty."
   (when descriptors
     (with-output-to-string (stream)
       (write-string
-       "TOOLS (allowed actions — use these exact argument keys; * = required):"
+       "TOOLS (allowed actions — use these exact argument keys and JSON types; * = required, a|b = one of):"
        stream)
       (dolist (descriptor descriptors)
         (let* ((name (gethash "name" descriptor))
                (schema (gethash "inputSchema" descriptor))
                (properties
-                (and (hash-table-p schema) (gethash "properties" schema)))
+                 (and (hash-table-p schema) (gethash "properties" schema)))
                (required
-                (and (hash-table-p schema)
-                     (coerce (gethash "required" schema) 'list)))
+                 (and (hash-table-p schema)
+                      (coerce (gethash "required" schema) 'list)))
                (keys
-                (when (hash-table-p properties)
-                  (let ((acc 'nil))
-                    (maphash
-                     (lambda (key value)
-                       (declare (ignore value))
-                       (unless (member key +schema-noise-keys+ :test #'equal)
-                         (push key acc)))
-                     properties)
-                    (sort acc #'string<)))))
+                 (when (hash-table-p properties)
+                   (let ((acc 'nil))
+                     (maphash
+                      (lambda (key value)
+                        (declare (ignore value))
+                        (unless (member key +schema-noise-keys+ :test #'equal)
+                          (push key acc)))
+                      properties)
+                     (sort acc #'string<)))))
           (format stream "~%- ~A(~{~A~^, ~})" name
                   (mapcar
                    (lambda (key)
-                     (if (member key required :test #'equal)
-                         (concatenate 'string key "*")
-                         key))
+                     (%render-property key (gethash key properties)
+                                       (member key required :test #'equal)))
                    keys)))))))
 
 (defun %take (n list)
@@ -166,16 +238,33 @@ red-but-outdated run as \"still broken\" and loops re-checking the
 source instead of re-running the tests (guided live run 3,
 2026-06-13).")
 
+(alexandria:define-constant +contract-pre-patch-note+
+    " [predates the last patch — load-system, then re-check it with the replay]"
+  :test #'equal
+  :documentation "Annotation for a contract result observed before the most
+recent successful patch. +PRE-PATCH-NOTE+'s \"re-run tests\" is wrong here:
+run-tests never refreshes a contract, and the agent re-ran the tests until
+the governor parked it on a correct fix (P15 guided-contracts 023, 2026-11-29).")
+
 (defun %verification-lines (verification changes)
   (when verification
     (let ((lines '())
           (patch-seq (%latest-successful-patch-seq changes)))
-      (let ((load (last-load verification)))
+      (let ((load (last-load verification))
+            (run (last-test verification)))
         (when load
-          (push (format nil "load-system: ~A~@[ (~A)~]"
-                        (if (load-result-ok-p load) "OK" "FAILED")
-                        (load-result-summary load))
-                lines)))
+          (let ((after-patch (and patch-seq (> (load-result-seq load) patch-seq)))
+                (untested (or (null run) (< (test-run-seq run) (load-result-seq load)))))
+            ;; 2026-11-29 sweeps: most guided parks were load-system repeated
+            ;; after a patch; say which code is loaded and what comes next.
+            (push (format nil "load-system: ~A (seq ~A~:[~;, after the latest patch~])~@[ (~A)~]~@[~A~]"
+                          (if (load-result-ok-p load) "OK" "FAILED")
+                          (load-result-seq load)
+                          after-patch
+                          (load-result-summary load)
+                          (when (and (load-result-ok-p load) after-patch untested)
+                            " — the patched code is loaded; run the canonical run-tests command next (loading again changes nothing)"))
+                  lines))))
       (let ((run (last-test verification)))
         (when run
           (push (format nil "run-tests: passed ~A, failed ~A (~A)~@[~A~]"
@@ -221,6 +310,64 @@ invocation was wrong, not the code; use the canonical run-tests command"
                                       patch-seq))
                           +pre-patch-note+)))
               (active-failures verification)))))
+
+(defconstant +suspect-limit+ 8
+  "Suspects the view lists from the spectrum probe's report.")
+
+(defun %suspect-lines (localization)
+  "The spectrum probe's report (Phase 3a): the functions the failing tests ran,
+those the passing tests ran least first, then the forms that mention a name a
+failure says is missing. One line when the probe found nothing."
+  (when localization
+    (let ((report (ledger-spectrum localization))
+          (error-text (ledger-probe-error localization)))
+      (cond
+        (error-text
+         (list (format nil "(the spectrum probe found no suspects: ~A)" error-text)))
+        (report
+         (let ((suspects (%take +suspect-limit+ (gethash "suspects" report)))
+               (failing (gethash "failing" report))
+               (passing (gethash "passing" report)))
+           (append
+            (when suspects
+              (cons (format nil "Functions the failing tests ran, those the ~D passing tests ran ~
+least first. Read these forms first, by name:" passing)
+                    (mapcar (lambda (suspect)
+                              (format nil "- ~A:~A ~A — run by ~A/~A failing, ~A/~A passing"
+                                      (gethash "file" suspect) (gethash "line" suspect)
+                                      (gethash "head" suspect)
+                                      (gethash "ef" suspect) failing
+                                      (gethash "ep" suspect) passing))
+                            suspects)))
+            (loop for mention in (gethash "mentions" report)
+                  append (mapcar (lambda (form)
+                                   (format nil "- ~A is missing; ~A:~A mentions it: ~A"
+                                           (gethash "name" mention) (gethash "file" form)
+                                           (gethash "line" form) (gethash "head" form)))
+                                 (gethash "forms" mention))))))))))
+
+(defconstant +quiet-warning-threshold+ 30
+  "Actions since the last edit or test run from which the Budget section warns.
+The completed Phase 2 guided runs read 6 to 46 actions before their first edit,
+most of them under 30; the runs that never edited read until the budget ended
+(74 to 79 actions; 2026-11-30-budget-view-design.md §1).")
+
+(defun %budget-lines (governor)
+  "The Budget section (2026-11-30-budget-view-design.md §2): when GOVERNOR has an
+action budget, the actions used and left, and, once the actions since the last
+edit or test run reach +QUIET-WARNING-THRESHOLD+, a warning that more reading
+will not fix the failure."
+  (when (and governor (governor-max-actions governor))
+    (let ((max-actions (governor-max-actions governor))
+          (used (governor-action-count governor))
+          (quiet (governor-quiet-run governor)))
+      (cons (format nil "- Actions: ~D of ~D used; ~D left."
+                    used max-actions (max 0 (- max-actions used)))
+            (when (>= quiet +quiet-warning-threshold+)
+              (list (format nil "- ~D actions since the last edit or test run. More reading ~
+will not fix the failure: make the edit you believe fixes it (the Suspects and your ~
+findings say where), or give up with a summary of what blocks you."
+                            quiet)))))))
 
 (defun %decision-lines (goal)
   (when goal
@@ -370,17 +517,65 @@ older distinct facts from the view (blind-guided re-read loop,
                       (failure-record-resolved-seq failure)))
             (%take +resolved-limit+ (resolved-failures verification)))))
 
+(defun %replay-json (replay)
+  (if (hash-table-p replay)
+      (with-output-to-string (out) (yason:encode replay out))
+      ""))
+
+(defun %contract-lines (spec changes)
+  "cl-spec contract state for the view (cl-spec oracle design §2.3): every
+failing contract or property with the half that broke and its shrunk
+counterexample — the concrete input a weak model can reason from — then the
+verified ones, then the latest refusal. NIL (no section) when the mission
+never ran a spec tool."
+  (when spec
+    (let ((patch-seq (%latest-successful-patch-seq changes)))
+      (append
+       (mapcar (lambda (result)
+                 (format nil "- FAILED ~A (~A~@[, ~A~]) on~:[ (no counterexample kept)~;~:*~{ ~A~}~] ~
+(seed ~A, seq ~A)~@[~A~]~@[ — replay: spec-check ~A~]"
+                         (contract-result-name result)
+                         (contract-result-kind result)
+                         (contract-result-failure-reason result)
+                         (mapcar (lambda (binding)
+                                   (format nil "~A=~A" (car binding) (cdr binding)))
+                                 (contract-result-counterexample result))
+                         (contract-result-seed result)
+                         (contract-result-seq result)
+                         (when (and patch-seq (< (contract-result-seq result) patch-seq))
+                           +contract-pre-patch-note+)
+                         (let ((json (%replay-json (contract-result-replay result))))
+                           (and (plusp (length json)) json))))
+               (active-counterexamples spec))
+       (let ((verified (remove-if-not #'contract-result-verified (contract-results spec))))
+         (when verified
+           (list (format nil "- verified: ~{~A~^, ~}"
+                         (mapcar (lambda (result)
+                                   (format nil "~A (seed ~A)" (contract-result-name result)
+                                           (contract-result-seed result)))
+                                 verified)))))
+       (let ((refusal (last-spec-call-error spec)))
+         (when refusal
+           (list (format nil "- last spec call produced no verdict: ~A"
+                         (%bounded-excerpt refusal 240)))))))))
+
 ;; --- Section selection per decision point ----------------------------------
 
 (defun %normal-sections (world-model)
   (let ((goal (world-model-projection world-model :goal))
         (exploration (world-model-projection world-model :exploration))
         (changes (world-model-projection world-model :changes))
-        (verification (world-model-projection world-model :verification)))
+        (verification (world-model-projection world-model :verification))
+        (spec (world-model-projection world-model :spec))
+        (localization (world-model-projection world-model :localization))
+        (governor (world-model-projection world-model :governor)))
     (list (cons "Goal" (%goal-lines goal))
+          (cons "Budget" (%budget-lines governor))
           (cons "Verification" (%verification-lines verification changes))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
+          (cons "Suspects" (%suspect-lines localization))
+          (cons "Contracts" (%contract-lines spec changes))
           (cons "Decisions" (%decision-lines goal))
           (cons "Findings" (%finding-lines exploration))
           (cons "Recent patches" (%patch-lines changes))
@@ -395,10 +590,16 @@ patches; fresh probes only; explicit next-step guidance."
   (let ((goal (world-model-projection world-model :goal))
         (exploration (world-model-projection world-model :exploration))
         (changes (world-model-projection world-model :changes))
-        (verification (world-model-projection world-model :verification)))
+        (verification (world-model-projection world-model :verification))
+        (spec (world-model-projection world-model :spec))
+        (localization (world-model-projection world-model :localization))
+        (governor (world-model-projection world-model :governor)))
     (list (cons "Goal" (%take 1 (%goal-lines goal)))
+          (cons "Budget" (%budget-lines governor))
           (cons "Active failures"
                 (%active-failure-lines verification changes))
+          (cons "Suspects" (%suspect-lines localization))
+          (cons "Contracts" (%contract-lines spec changes))
           (cons "Recent patches" (%patch-lines changes))
           (cons "Verification"
                 (%verification-lines verification changes))

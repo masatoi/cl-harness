@@ -14,11 +14,22 @@
                 #:control-policy
                 #:decide
                 #:make-decision
+                #:decision-tool
+                #:decision-arguments
                 #:kernel-last-result
                 #:kernel-last-action-error
                 #:kernel-last-verdict)
   (:import-from #:cl-harness/src/agent/oracle
-                #:verdict-pass-p)
+                #:verdict-pass-p
+                #:verdict-reason
+                #:verdict-evidence)
+  (:import-from #:cl-harness/src/agent/spec-oracle
+                #:spec-oracle
+                #:narrow-spec-oracle)
+  (:import-from #:cl-harness/src/agent/projection
+                #:result-status-error-message)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:with-acceptance)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
   (:import-from #:cl-harness/src/agent/template-protocol
@@ -47,6 +58,7 @@
                 #:extract-definition-body
                 #:degenerate-body-p
                 #:entry-mentions-p
+                #:undo-edit-arguments
                 #:+whitespace+)
   (:import-from #:cl-harness/src/agent/template-body
                 #:extract-method-body
@@ -65,6 +77,7 @@
            #:target-contract
            #:target-original-body
            #:discover-targets
+           #:contract-targets
            #:policy-state
            #:policy-system
            #:policy-test-system
@@ -96,6 +109,13 @@ caller-supplied :kind is ignored; this constructor always builds the
 (defun %target-template (tgt)
   "The template instance for TGT's kind."
   (find-template (target-kind tgt)))
+
+(defun %docstring-payload (body)
+  "(:docstring DOC) when the definition BODY forms open with a documentation
+string (a string with more forms after it), else NIL: the body template puts
+DOC back in front of the filled body."
+  (when (and (stringp (first body)) (rest body))
+    (list :docstring (first body))))
 
 (defun discover-targets (source file &key (package (find-package :cl-user)))
   "Parse SOURCE (text of FILE) and return (values TARGETS CLASS-TEXT
@@ -141,7 +161,8 @@ a constant / declare-only (reuses DEGENERATE-BODY-P)."
                            :kind :body
                            :symbol sym :file file :form-type ft
                            :form-name (if (string= ft "defmethod") head sym)
-                           :head head :contract (gethash sym contracts))
+                           :head head :contract (gethash sym contracts)
+                           :payload (%docstring-payload body))
                           targets)))))))
         (values (nreverse targets)
                 (format nil "~{~A~^~2%~}" (nreverse class-parts))
@@ -199,8 +220,15 @@ text as pre-edit when the original snapshot read failed.")
                       :documentation "Candidate held while the :snapshot
 read is in flight.")
    (pending-restore :initform nil :accessor policy-pending-restore
-                    :documentation "File whose snapshot a park requested
-to be written back, or NIL.")
+                    :documentation "The undo decision (a lisp-edit-form)
+a park requested before advancing, or NIL.")
+   (pending-edit :initform nil :accessor policy-pending-edit
+                 :documentation "(tool . arguments) of the edit decision in
+flight, until it lands.")
+   (last-edit :initform nil :accessor policy-last-edit
+              :documentation "(tool . arguments) of the current target's
+last landed edit: what a restore undoes (UNDO-EDIT-ARGUMENTS). Cleared by a
+restore and when the next target starts.")
    (restore-continuation :initform :advance
                          :accessor policy-restore-continuation
                          :documentation "What the :restore state does
@@ -217,6 +245,11 @@ old_text edits match again).")
               :documentation "Count of failed_tests entries mentioning the
 current target's symbol at the moment the target began — the baseline a
 shared (overloaded) symbol's done-detection compares against.")
+   (acceptance-oracles-fn
+    :initarg :acceptance-oracles-fn :initform nil
+    :reader policy-acceptance-oracles-fn
+    :documentation "Optional function MODE → list of oracles ANDed with the
+final clean verification (a mission's acceptance contracts).")
    (clean-oracle :accessor %clean-oracle))
   (:documentation "The lowest dial rung: the FSM owns all agency; the
 LLM only fills a method body. Targets are discovered from SOURCE-FILES
@@ -276,7 +309,9 @@ the failure back and re-sample (bounded by the attempts cap) or park."
         (template-edit-decision (%target-template tgt) tgt candidate
                                 :file-text (%snapshot-for policy tgt))
       (cond (decision
-             (setf (policy-state policy) :await-edit)
+             (setf (policy-state policy) :await-edit
+                   (policy-pending-edit policy) (cons (decision-tool decision)
+                                                      (decision-arguments decision)))
              decision)
             (t
              (setf (policy-feedback policy) feedback)
@@ -292,54 +327,64 @@ the failure back and re-sample (bounded by the attempts cap) or park."
   (make-decision :kind :consult :oracle (%clean-oracle policy)
                  :reason "final clean verification"))
 
+(defun %undo-decision (policy tgt reason)
+  "The lisp-edit-form decision that undoes TGT's last landed edit from its
+file's pre-edit snapshot (UNDO-EDIT-ARGUMENTS), or NIL when no edit landed,
+no snapshot exists or the edited form cannot be located. A whole-file
+fs-write-file restore is refused by cl-mcp for an existing .lisp file, which
+silently left every wrong edit on disk (all 28 restores in S3, 2026-11-29)."
+  (let ((edit (policy-last-edit policy))
+        (snapshot (%snapshot-for policy tgt)))
+    (when (and edit snapshot)
+      (let ((arguments (undo-edit-arguments (car edit) (cdr edit) snapshot)))
+        (when arguments
+          (make-decision :kind :act :tool "lisp-edit-form" :arguments arguments
+                         :reason reason))))))
+
 (defun %park-current (policy reason)
   "Park the current target under REASON. When an edit already landed on
-its file and a pre-edit snapshot exists, request a restore write
-\(picked up by %MAYBE-RESTORE-THEN-ADVANCE)."
+its file and a pre-edit snapshot exists, request the undo of that edit
+\(picked up by %MAYBE-RESTORE-THEN-ADVANCE), so a parked target never
+leaves its wrong edit on disk."
   (let ((tgt (policy-current policy)))
     (when tgt
       (push (cons (target-symbol tgt) reason) (policy-parked policy))
-      (when (and (target-edited-p tgt) (%snapshot-for policy tgt))
-        (setf (policy-pending-restore policy) (target-file tgt))))))
+      (when (target-edited-p tgt)
+        (setf (policy-pending-restore policy)
+              (%undo-decision policy tgt "restore parked target's form"))))))
 
 (defun %maybe-restore-then-advance (policy)
-  "If a park requested a restore, emit the fs-write-file first; else advance.
-After the restore write the in-image code still carries the parked (bad)
-patch until the next target's reload or the final clean gate — that is
-fine, because the clean oracle re-verifies from source with the policy's
+  "If a park requested a restore, emit its undo edit first; else advance.
+After the restore the in-image code still carries the parked (bad) patch
+until the next target's reload or the final clean gate — that is fine,
+because the clean oracle re-verifies from source with the policy's
 :clear-fasls setting (default T) before judging."
-  (let ((file (policy-pending-restore policy)))
-    (if file
+  (let ((undo (policy-pending-restore policy)))
+    (if undo
         (progn
          (setf (policy-pending-restore policy) nil
+               (policy-last-edit policy) nil
                (policy-restore-continuation policy) :advance
                (policy-state policy) :restore)
-         (make-decision :kind :act :tool "fs-write-file" :arguments
-          (alexandria:plist-hash-table
-           (list "path" file "content"
-                 (gethash file (policy-snapshots policy)))
-           :test #'equal)
-          :reason "restore parked target's file"))
+         undo)
         (%advance policy))))
 
 (defun %restore-then-gen (policy)
-  "Re-sample after a landed-but-wrong edit: first write the current
-target's pre-edit snapshot back to its file, so text-anchored old_text
-edits (the clause template's lisp-patch-form) match the on-disk text
-again — without the restore every retry after a landed edit fails to
-patch until K is spent. Targets without a landed edit or without a
-snapshot generate directly."
-  (let ((tgt (policy-current policy)))
-    (if (and tgt (target-edited-p tgt) (%snapshot-for policy tgt))
+  "Re-sample after a landed-but-wrong edit: first undo that edit from the
+current target's pre-edit snapshot, so text-anchored old_text edits (the
+clause template's lisp-patch-form) match the on-disk text again — without
+the restore every retry after a landed edit fails to patch until K is spent.
+Targets without a landed edit, a snapshot or a locatable form generate
+directly."
+  (let* ((tgt (policy-current policy))
+         (undo (and tgt (target-edited-p tgt)
+                    (%undo-decision policy tgt "restore pre-edit form before retry"))))
+    (if undo
         (progn
          (setf (policy-restore-continuation policy) :gen
+               (policy-last-edit policy) nil
                (policy-state policy) :restore)
-         (make-decision :kind :act :tool "fs-write-file" :arguments
-          (alexandria:plist-hash-table
-           (list "path" (target-file tgt) "content"
-                 (%snapshot-for policy tgt))
-           :test #'equal)
-          :reason "restore pre-edit text before retry"))
+         undo)
         (%gen policy))))
 
 (defun %refresh-snapshot-then-advance (policy)
@@ -381,7 +426,9 @@ semantics) instead of rolling back the resolved fix with stale text."
   "Move to the next target and return its first decision."
   (setf (policy-current policy) (pop (policy-queue policy))
         (policy-attempts policy) 0
-        (policy-feedback policy) nil)
+        (policy-feedback policy) nil
+        (policy-last-edit policy) nil
+        (policy-pending-edit policy) nil)
   (%snapshot-pre-count policy)
   (%start-target policy))
 
@@ -498,7 +545,9 @@ cost up to K² snippet calls before parking."
             (progn (%park-current policy "edit kept failing")
                    (%maybe-restore-then-advance policy))))
       (let ((tgt (policy-current policy)))
-        (setf (target-edited-p tgt) t
+        (setf (policy-last-edit policy) (policy-pending-edit policy)
+              (policy-pending-edit policy) nil
+              (target-edited-p tgt) t
               (gethash (target-file tgt) (policy-edited-files policy)) t
               (policy-state policy) :verify)
         (make-decision
@@ -514,18 +563,21 @@ cost up to K² snippet calls before parking."
 says \"error\", or NIL when RESULT looks like a clean load. A load-system
 call can fail WITHOUT tripping KERNEL-LAST-ACTION-ERROR: the tool call
 succeeds at the MCP layer and reports the compile failure via this
-status/message shape instead of a protocol-level isError."
-  (when (and (hash-table-p result) (equal (gethash "status" result) "error"))
-    (or (gethash "message" result) (%result-text result) "load failed")))
+status/message shape instead of a protocol-level isError. Delegates to the
+shared RESULT-STATUS-ERROR-MESSAGE (the kernel now also surfaces this shape
+as KERNEL-LAST-ACTION-ERROR; the check stays for results a policy reads
+directly)."
+  (result-status-error-message result))
 
 (defun %verify (policy kernel)
   "After the reload: if load-system errored, the patched body did not build —
 feed that back and retry/park. Running tests here would clear the load error
 (`kernel-last-action-error`) before `%check` sees it and could mark a form
 that never loaded as resolved (run-tests on the stale image). Only a clean
-load proceeds to run-tests. A load-system call can also fail without
-tripping KERNEL-LAST-ACTION-ERROR (see %LOAD-STATUS-ERROR-MESSAGE), so
-that shape is checked too."
+load proceeds to the target's check: its own contract for a contract target
+(:check-contract), run-tests otherwise. A load-system call can also fail
+without tripping KERNEL-LAST-ACTION-ERROR (see %LOAD-STATUS-ERROR-MESSAGE),
+so that shape is checked too."
   (let ((load-error (or (kernel-last-action-error kernel)
                         (%load-status-error-message (kernel-last-result kernel)))))
     (if load-error
@@ -538,14 +590,23 @@ that shape is checked too."
               (progn
                 (%park-current policy "the patch kept failing to load")
                 (%maybe-restore-then-advance policy))))
-        (progn
-          (setf (policy-state policy) :check)
-          (make-decision
-           :kind :act :tool "run-tests"
-           :arguments (alexandria:plist-hash-table
-                       (list "system" (policy-test-system policy))
-                       :test #'equal)
-           :reason "verify the patched form")))))
+        (let* ((contract (getf (target-payload (policy-current policy)) :contract))
+               (oracle (and contract (%acceptance-spec-oracle policy))))
+          (if oracle
+              (progn
+                (setf (policy-state policy) :check-contract)
+                (make-decision
+                 :kind :consult
+                 :oracle (narrow-spec-oracle oracle :functions (list contract))
+                 :reason (format nil "does ~A hold now" contract)))
+              (progn
+                (setf (policy-state policy) :check)
+                (make-decision
+                 :kind :act :tool "run-tests"
+                 :arguments (alexandria:plist-hash-table
+                             (list "system" (policy-test-system policy))
+                             :test #'equal)
+                 :reason "verify the patched form")))))))
 
 (defun %form-resolved-p (policy result)
   "True only on positive evidence that the current target now passes,
@@ -628,6 +689,18 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
                                        (target-symbol (policy-current policy)))
                    (policy-pre-count policy))))))
 
+(defun %retry-or-park (policy feedback park-reason)
+  "The current target's edit landed and loaded but is wrong: count the
+attempt, feed FEEDBACK back and re-sample from the restored snapshot, or
+park under PARK-REASON once the K budget is spent."
+  (incf (policy-attempts policy))
+  (setf (policy-feedback policy) feedback)
+  (if (< (policy-attempts policy) (policy-k policy))
+      (%restore-then-gen policy)
+      (progn
+        (%park-current policy park-reason)
+        (%maybe-restore-then-advance policy))))
+
 (defun %check (policy kernel)
   (let ((result (kernel-last-result kernel)))
     (setf (policy-last-tests-result policy) result)
@@ -640,15 +713,21 @@ snapshot/revert is the path to full precision (tracked, docs/improvement-backlog
             (and (not (%run-tests-errored-p result))
                  (%form-resolved-p policy result)))
         (%refresh-snapshot-then-advance policy)
-        (progn
-          (incf (policy-attempts policy))
-          (setf (policy-feedback policy)
-                "the tests still fail for this target; the edit is wrong")
-          (if (< (policy-attempts policy) (policy-k policy))
-              (%restore-then-gen policy)
-              (progn
-                (%park-current policy "wrong edit after retries")
-                (%maybe-restore-then-advance policy)))))))
+        (%retry-or-park policy "the tests still fail for this target; the edit is wrong"
+                        "wrong edit after retries"))))
+
+(defun %check-contract (policy kernel)
+  "Judge a contract target by its own contract (cl-spec oracle design §2.4):
+resolved only when the narrowed spec check passed and is verified, never by
+a symbol-name match against failing tests; otherwise retry with the new
+failure as feedback, or park."
+  (let ((verdict (kernel-last-verdict kernel)))
+    (if (and verdict (verdict-pass-p verdict))
+        (%refresh-snapshot-then-advance policy)
+        (%retry-or-park policy
+                        (format nil "the contract still fails: ~A"
+                                (if verdict (verdict-reason verdict) "no verdict"))
+                        "the contract still fails after retries"))))
 
 (defun %final (policy kernel)
   (let ((verdict (kernel-last-verdict kernel)))
@@ -770,13 +849,112 @@ absent/empty failure data, keep all."
                        (entry-mentions-p entry (target-symbol tgt)))
                      (coerce failed 'list)))
              (policy-targets policy)))))
-  ;; Discovery found nothing (or the cross-check emptied it): hand the
-  ;; diagnosis to the dispatcher when one is wired. Injected-targets
-  ;; runs never reach this empty (they are never filtered), and stub
-  ;; auto-discovered targets take precedence over dispatch.
-  (if (and (null (policy-targets policy)) (policy-dispatch-fn policy))
-      (%dispatch policy)
-      (%finish-discovery policy)))
+  ;; Discovery found nothing (or the cross-check emptied it): the mission's
+  ;; failing contracts name their functions directly, so ask them first;
+  ;; then the dispatcher when one is wired. Injected-targets runs never
+  ;; reach this empty (they are never filtered), and stub auto-discovered
+  ;; targets take precedence over both.
+  (cond ((policy-targets policy) (%finish-discovery policy))
+        ((%acceptance-spec-oracle policy) (%contract-discovery policy))
+        ((policy-dispatch-fn policy) (%dispatch policy))
+        (t (%finish-discovery policy))))
+
+(defun %acceptance-spec-oracle (policy)
+  "The incremental spec oracle among the mission's acceptance oracles, or NIL."
+  (let ((acceptance (policy-acceptance-oracles-fn policy)))
+    (and acceptance
+         (find-if (lambda (oracle) (typep oracle 'spec-oracle))
+                  (funcall acceptance :incremental)))))
+
+(defun %split-qualified (name)
+  "(values PACKAGE-NAME SYMBOL-NAME) of a qualified symbol NAME such as
+\"PKG::SYM\"; PACKAGE-NAME is NIL for a bare name."
+  (let ((colon (position #\: name :from-end t)))
+    (if colon
+        (values (string-right-trim ":" (subseq name 0 colon)) (subseq name (1+ colon)))
+        (values nil name))))
+
+(defun %file-package (text)
+  "The package name TEXT's first (in-package ...) form names, or NIL."
+  (loop for (form) in (read-spans text (find-package :cl-user))
+        when (and (consp form) (symbolp (first form))
+                  (string= (symbol-name (first form)) "IN-PACKAGE")
+                  (or (symbolp (second form)) (stringp (second form))))
+          return (string (second form))))
+
+(defun %locate-defun (source-texts package-name symbol-name)
+  "(values FILE TEXT SPAN) of the defun named SYMBOL-NAME in SOURCE-TEXTS
+\((path . text) ...), preferring a file whose in-package is PACKAGE-NAME;
+SPAN is (form start end). NIL when no text defines it with a defun."
+  (let ((fallback nil))
+    (loop for (file . text) in source-texts
+          for span = (find-named-span text symbol-name (find-package :cl-user) "defun")
+          when span
+            do (if (and package-name (string-equal package-name (or (%file-package text) "")))
+                   (return-from %locate-defun (values file text span))
+                   (unless fallback (setf fallback (list file text span)))))
+    (values-list fallback)))
+
+(defun contract-targets (evidence source-texts)
+  "Body EDIT-TARGETs for the function contracts that fail in EVIDENCE (a spec
+oracle's verdict evidence), each on the defun SOURCE-TEXTS ((path . text) ...)
+holds for the contract's function. A target quotes the current definition,
+the failure and its shrunk counterexample, and carries the contract's
+qualified name as :contract in its payload, so the policy judges it by that
+contract alone. Failing properties, and functions no defun in SOURCE-TEXTS
+defines, yield no target."
+  (let ((package (find-package :cl-user))
+        (targets '()))
+    (dolist (item (and (hash-table-p evidence) (gethash "items" evidence)))
+      (when (and (hash-table-p item)
+                 (equal "contract" (gethash "kind" item))
+                 (member (gethash "status" item) '("failed" "error") :test #'equal)
+                 (stringp (gethash "name" item)))
+        (let ((name (gethash "name" item)))
+          (multiple-value-bind (package-name symbol-name) (%split-qualified name)
+            (multiple-value-bind (file text span)
+                (%locate-defun source-texts package-name symbol-name)
+              (when span
+                (destructuring-bind (form start end) span
+                  (let ((symbol (symbol-name (second form)))
+                        (counterexample (gethash "counterexample" item)))
+                    (push (make-edit-target
+                           :kind :body :symbol symbol :file file :form-type "defun"
+                           :form-name symbol
+                           :head (definition-head-text form package)
+                           :contract (format nil "the cl-spec contract ~A fails~@[ (~A)~]~
+~@[ on ~A~]~@[ (seed ~A)~]. The contract is fixed; change the body so it holds."
+                                             name (gethash "failure_reason" item)
+                                             (and (stringp counterexample)
+                                                  (plusp (length counterexample))
+                                                  counterexample)
+                                             (gethash "seed" item))
+                           :original-body (subseq text start end)
+                           :payload (list* :contract name
+                                           (%docstring-payload (cdddr form))))
+                          targets)))))))))
+    (nreverse targets)))
+
+(defun %contract-discovery (policy)
+  "Ask the mission's contracts which functions they fail on: an incremental
+consult of the acceptance spec oracle, read back in :disc-contracts."
+  (setf (policy-state policy) :disc-contracts)
+  (make-decision :kind :consult :oracle (%acceptance-spec-oracle policy)
+                 :reason "which acceptance contracts fail"))
+
+(defun %disc-contracts (policy kernel)
+  "Queue a body target per failing function contract (CONTRACT-TARGETS); with
+none, fall back to the dispatcher when one is wired, else go on to the final
+clean gate."
+  (let* ((verdict (kernel-last-verdict kernel))
+         (targets (and verdict (not (verdict-pass-p verdict))
+                       (contract-targets (verdict-evidence verdict)
+                                         (policy-source-texts policy)))))
+    (cond (targets
+           (setf (policy-targets policy) targets)
+           (%finish-discovery policy))
+          ((policy-dispatch-fn policy) (%dispatch policy))
+          (t (%finish-discovery policy)))))
 
 (defun %init (policy)
   "Injected-targets start: mark injected and run a baseline load+test so the
@@ -799,6 +977,7 @@ is skipped for explicit targets (see %disc-filter)."
     (:disc (%disc policy kernel))
     (:disc-baseline-test (%baseline-test policy))
     (:disc-filter (%disc-filter policy kernel))
+    (:disc-contracts (%disc-contracts policy kernel))
     (:snapshot (%snapshot policy kernel))
     ;; The restore write's result is deliberately not inspected: even if the
     ;; write fails we continue — a park proceeds to the final clean gate,
@@ -813,12 +992,15 @@ is skipped for explicit targets (see %disc-filter)."
     (:await-edit (%await-edit policy kernel))
     (:verify (%verify policy kernel))
     (:check (%check policy kernel))
+    (:check-contract (%check-contract policy kernel))
     (:final (%final policy kernel))))
 
 (defmethod initialize-instance :after ((policy template-fix-policy) &key)
   (setf (%clean-oracle policy)
-        (make-instance 'verification-oracle
-                       :system (policy-system policy)
-                       :test-system (policy-test-system policy)
-                       :mode :clean
-                       :clear-fasls (%clear-fasls-p policy))))
+        (with-acceptance (make-instance 'verification-oracle
+                                        :system (policy-system policy)
+                                        :test-system (policy-test-system policy)
+                                        :mode :clean
+                                        :clear-fasls (%clear-fasls-p policy))
+                         (policy-acceptance-oracles-fn policy)
+                         :clean)))

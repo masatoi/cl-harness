@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":17,"result":{"path":"$ROOT/src/main.lisp","operation":"replace","form_type":"defun","form_name":"clamp","would_change":true,"bytes":290,"content":[{"type":"text","text":"Applied replace to defun clamp (line 9) in $ROOT/src/main.lisp (290 chars)"}],"line":9}}

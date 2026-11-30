@@ -189,22 +189,28 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 (defparameter *test-system* "clh-demo/tests")
 
 ;;; --- 1. LLM プロバイダ -----------------------------------------------------
-;;; enable_thinking:false は Qwen3 の thinking を止め、completion 予算を隠れた
-;;; 推論で食い潰させないための指定（実機実験 III/IV の知見）。
-(defun thinking-off-extra-body ()
-  (let ((ctk (make-hash-table :test 'equal))
-        (top (make-hash-table :test 'equal)))
-    (setf (gethash "enable_thinking" ctk) 'yason:false)
-    (setf (gethash "chat_template_kwargs" top) ctk)
-    top))
+;;; make-profiled-provider はモデル ID からプロファイル（*model-profiles*）を選ぶ。
+;;; Qwen3 系なら enable_thinking:false（隠れた推論に completion 予算を食い潰させない。
+;;; 実機実験 III/IV）と、返答をアクションとして読む呼び出しでの
+;;; response_format json_object（「次は〜を読む」と散文で予告して止まるのを防ぐ。
+;;; 2026-11-30 Phase 2）を付ける。返答が Lisp コードの呼び出し（template の
+;;; snippet、authoring の author-fn）には JSON モードを付けない :purpose :code の
+;;; provider を別に作る。
+;;; Claude のモデル（"claude-opus-5-5" など）は Anthropic Messages API に送る
+;;; （有料）。:base-url を省くと https://api.anthropic.com、:api-key は
+;;; ANTHROPIC_API_KEY の値。effort high・max_tokens 16000、temperature は送らない
+;;; （docs/superpowers/specs/2026-11-30-anthropic-adapter-design.md）。費用の上限は
+;;; governor の :max-usd（mission spec では budget.usd。料金の分かるモデルでは必須）。
+;;; 呼び出しごとの使用量は event log の :metric に残る（2026-11-30-cost-budget-design.md）。
+(defun provider (purpose)
+  (make-profiled-provider
+   :base-url (env-or-die "CL_HARNESS_LLM_BASE_URL")
+   :api-key  (env-or-die "CL_HARNESS_LLM_API_KEY")
+   :model    (env-or-die "CL_HARNESS_LLM_MODEL")
+   :purpose  purpose))
 
-(defparameter *provider*
-  (make-openai-provider
-   :base-url   (env-or-die "CL_HARNESS_LLM_BASE_URL")
-   :api-key    (env-or-die "CL_HARNESS_LLM_API_KEY")
-   :model      (env-or-die "CL_HARNESS_LLM_MODEL")
-   :max-tokens 8192
-   :extra-body (thinking-off-extra-body)))
+(defparameter *provider* (provider :action))       ; scripted / guided / review
+(defparameter *code-provider* (provider :code))    ; template snippet / author-fn
 
 ;;; --- 2. system prompt ------------------------------------------------------
 ;;; 注: 現行版では診断ビューに **パッチツールの引数スキーマが自動注入** され
@@ -297,10 +303,12 @@ export MCP_PROJECT_ROOT=/home/you/.roswell/local-projects/clh-demo
 | 部品 | 関数 / クラス | 役割 |
 |------|---------------|------|
 | LLM プロバイダ | `make-openai-provider` | `base-url` / `api-key` / `model` は必須。`max-tokens`（既定 8192）、`extra-body`、`reasoning-effort` は任意。 |
+| Claude | `make-anthropic-provider` | Anthropic Messages API。`api-key` は必須。`model`（既定 `claude-opus-5-5`）、`max-tokens`（既定 16000）、`effort`、`fallbacks`（対応するモデルでは既定 `"default"`）、`betas` は任意。`temperature` と `thinking` は送らない。 |
+| モデル別の既定値 | `make-profiled-provider` | `make-openai-provider` と同じ必須キーに `:purpose`（`:action` / `:code`）。`find-model-profile` が選んだプロファイル（`*model-profiles*`）の thinking・JSON モード・effort・max-tokens を付ける。Claude のモデルなら `make-anthropic-provider` を使う（`:base-url` は省ける）。 |
 | diagnose-fn | `make-judge-fn` | `provider` と `:system-prompt` から「文字列→文字列」関数を作る。scripted の `:diagnose-fn` 契約に一致。 |
-| environment | `make-cl-mcp-environment` | `:command` 省略で既定 stdio cl-mcp を spawn。`:condition` で許可ツール集合を選ぶ（`:file-only` / `:generic-mcp` / `:runtime-native`）。`:event-log` で記録。 |
+| environment | `make-cl-mcp-environment` | `:command` 省略で既定 stdio cl-mcp を spawn。`:condition` で許可ツール集合を選ぶ（`:file-only` / `:generic-mcp` / `:runtime-native`）。`:event-log` で記録。`:project-root` があると、読み取り系のツールに渡されたパスが何も指さない場合、指すはずだったパスに付け替える（先頭のシステム名 `cl-spec/…` を落とすか、架空のルートの後ろにある、実在する末尾を使う）。 |
 | policy | `scripted-fix-policy` | 必須 `:system` `:test-system` `:diagnose-fn`。`:clear-fasls t` は両検証オラクルに伝播。 |
-| governor | `governor` | `:max-actions` / `:max-patches` / `:max-consecutive-failed-patches`（既定3）/ `:max-consecutive-identical-actions`（既定4）。停滞・予算超過で介入。 |
+| governor | `governor` | `:max-actions` / `:max-patches` / `:max-consecutive-failed-patches`（既定3）/ `:max-consecutive-identical-actions`（既定4）。停滞・予算超過で介入。介入で止める前に policy の stop gate（`policy-stop-gate`）を確かめ、緑なら done にする（guided・self-directed は、ソースへのパッチが入っていれば clean gate）。 |
 | 実行 | `run-mission` | `mission` と `queue` に 3 つの factory を渡す。`(values mission-status reason)` を返す（`:done` / `:parked` / `:failed`）。 |
 
 `:condition` は許可ツールのゲートです: `:file-only`（フルファイル書き換えのみ）/
@@ -332,6 +340,110 @@ ros run --load run-next-mission.lisp
 
 終了コードは 0。`clh-demo/src/main.lisp` の `add` が `(- a b)` から `(+ a b)` へ
 修正され、クリーンイメージでテストが緑になりました。
+
+### mission spec / 計画のファイルから走らせる（2026-11-30〜）
+
+ランナースクリプトを書かずに、JSON のファイル 1 つで走らせることもできます。
+
+- **mission spec:** 1 つの課題。`kind` は `"fix"`（既定）か `"tdd"`（テストを書いてから実装する）。
+- **計画:** `steps` を持つファイル。ステップを 1 本のブランチで順に走らせ、完了しなかったステップで止まります。
+
+project の作業ツリーには書きません。git worktree と `cl-harness/<id>-<stamp>` ブランチの上で作業し、証拠つきの報告（`report.md`、計画なら `plan.md`）を返します。
+
+```bash
+CL_HARNESS_LLM_BASE_URL=... CL_HARNESS_LLM_API_KEY=... CL_HARNESS_LLM_MODEL=... \
+CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
+```
+
+形式は次の設計メモにあります。
+
+- `docs/superpowers/specs/2026-11-30-mission-spec-and-report-design.md` §1
+- `docs/superpowers/specs/2026-11-30-mission-plan-design.md` §2
+
+計画のステップは、モデルに書かせることもできます（`tools/mission-plan.lisp`、3b-2）。
+
+1. 人が、steps のない計画のファイル（head）を書く。中身は id、goal、project、system、test_system と、全ステップが受け継ぐ budget・isolation・protected・keep_api。
+2. モデルが、goal と project の目録（git の管理下の `.asd` と `.lisp`、それぞれのパッケージと export）から、ステップを書く。
+   - モデルが書くのは、各ステップの id・goal・kind・ファイルだけです。範囲・予算・隔離は head のものが使われます。
+3. 計画のファイルの検証（と、`CLH_PLAN_REVIEW=1` なら同じモデルの厳しい審査）を通らなければ、その理由を返して書き直させる（`CLH_PLAN_ATTEMPTS`、既定 3 回）。
+4. 計画は `CLH_PLAN_OUT` に書かれます。人が読んで（必要なら直して）から、`tools/mission-run.lisp` で走らせます。
+
+```bash
+CL_HARNESS_LLM_BASE_URL=... CL_HARNESS_LLM_API_KEY=... CL_HARNESS_LLM_MODEL=... \
+CLH_PLAN_HEAD=head.json CLH_PLAN_OUT=plan.json ros run --load tools/mission-plan.lisp
+CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
+```
+
+goal が曖昧すぎるか大きすぎると、モデルは計画の代わりに足りないことを返し、終了コードは 1 になります。
+
+`CLH_MISSION_DRY_RUN=1` では、モデルを呼ばずに、worktree・cl-mcp・報告のつなぎだけを確かめます。
+
+`CL_HARNESS_ESCALATE_MODEL=<model>` を足すと、mission が完了しなかったときに、そのモデルでやり直します（例: ローカルの Qwen で試し、届かなければ Claude）。計画では、完了しなかったステップだけを、そのステップの前のコミットからやり直します。後続のステップは、最初のモデルで続けます。
+
+- やり直しは元のコードから、別のブランチで始めます。
+- goal には、前の試行が止まった理由・怪しい箇所・試したこと・残った失敗を添えます。
+- 設計は `docs/superpowers/specs/2026-11-30-escalation-design.md` にあります。
+- Claude のモデルは有料で、spec に `budget.usd` が要ります。
+
+### いくつもの mission をまとめて走らせる（2026-11-30〜）
+
+`CLH_MISSION_SPEC` に、空白で区切って複数のファイル（mission spec でも計画でもよい）を書くと、一括実行になります。
+
+```bash
+CLH_MISSION_SPEC="fix-a.json fix-b.json plan-c.json" CLH_MISSION_CONCURRENCY=2 \
+ros run --load tools/mission-run.lisp
+```
+
+- **並べる数:** `CLH_MISSION_CONCURRENCY`（既定 1）。
+- **出力:** 各 mission の出力は `<state>/batch-<stamp>/<id>.log` に書かれます。`batch.md` に、それぞれの結果・ブランチ・報告が並びます。
+- **endpoint の上限:** モデルの要求は、endpoint ごとの上限を守ります。ローカルの endpoint は同時に 1 つで、並列の要求で落ちるからです。ある mission がテストを走らせているあいだに、別の mission がモデルを呼べます。
+  - 上限が効くのは、1 つのプロセスの中だけです。計測の sweep が使っている endpoint に、一括実行を向けないでください。
+- **始められない mission:** 準備の誤りなど、始められない mission があっても、ほかの mission は続きます。終了コードは、すべてが done のときだけ 0 です。
+
+### サンドボックスで走らせる（2026-11-30〜）
+
+モデルの書いたコードは、cl-mcp の worker で動きます。mission では、その cl-mcp を docker のコンテナに閉じ込められます。
+
+- **ネットワーク:** 外へ出られない。
+- **書き込み:** 作業ツリーにだけ書ける。spec の保護したパスと `.git` は、読み取り専用。
+- **上限:** メモリ、CPU、プロセス数。
+
+まず、イメージを一度作ります。
+
+```bash
+tools/sandbox/build.sh                       # cl-harness-sandbox:latest（数分）
+ros run --load tools/sandbox/smoke.lisp      # 30 項目の実地確認
+```
+
+- 作り方: ホストの SBCL と、ホストで解決した cl-mcp・cl-spec・rove とその依存を焼き込む。quicklisp もネットワークも使わない。
+- 作り直す時: cl-mcp を更新したとき。題材の依存が増えたときは、その system を `CLH_SANDBOX_SYSTEMS="my-app/tests"` に入れて作り直す。
+
+spec の `"isolation"` で決めます。
+
+| 値 | 動き |
+|---|---|
+| `"preferred"`（既定） | docker とイメージがあればコンテナで走る。なければホストで走り、その理由を報告に書く。 |
+| `"required"` | コンテナで走る。走れなければ、作業ツリーを作る前に終了コード 2 で止まる。 |
+| `"none"` | ホストで走る。 |
+
+環境変数は次のとおりです。
+
+- `CL_HARNESS_ISOLATION=required`: すべての mission にコンテナを求める。放置して回すとき向け。spec を弱める向きには効かない。
+- `CL_HARNESS_SANDBOX_IMAGE`、`CL_HARNESS_SANDBOX_MEMORY`（4g）、`CL_HARNESS_SANDBOX_CPUS`（4）、`CL_HARNESS_SANDBOX_PIDS`（512）: イメージと上限を変える。
+
+報告の `- isolation:` の行に、どこで走ったかが出ます。
+
+- コンテナ: イメージ、焼き込んだ cl-mcp の版、上限、読み取り専用のパス。
+- ホスト: その理由。
+
+コンテナで走った mission が done になると、そのテストを新しいコンテナでもう一度走らせます（`- independent-check:`）。新しいコンテナは、作業ツリーを読み取り専用で見ます。
+
+- mission のコンテナに何かが残っていても、その結果は変えられません。
+- 赤なら、mission は done ではなく failed になります。
+
+mission のコミットでは、ハーネスは作業ツリーの `.git` を読まず、プロジェクトのフックも走らせません。フックがコンテナの外で mission のコードを動かさないようにするためです。
+
+設計は `docs/superpowers/specs/2026-11-30-sandbox-design.md` にあります。
 
 ---
 
@@ -415,7 +527,7 @@ grep clean-verification /tmp/clh-next-*.jsonl
    :source-file "src/main.lisp" :test-file "tests/main-test.lisp"
    :test-package "clh-demo/tests/main-test"
    :author-fn (make-judge-fn
-               *provider*
+               *code-provider*
                :system-prompt cl-harness-next/src/authoring-policy:+test-author-system-prompt+)
    :reviewer (make-instance 'cl-harness-next/src/review-oracle:review-oracle
               :judge-fn (make-judge-fn *provider*)
@@ -424,7 +536,7 @@ grep clean-verification /tmp/clh-next-*.jsonl
    :fix-policy (make-instance 'cl-harness-next/src/template-policy:template-fix-policy
                 :system "clh-demo" :test-system "clh-demo/tests"
                 :snippet-fn (make-judge-fn
-                             *provider*
+                             *code-provider*
                              :system-prompt cl-harness-next/src/template-policy:+template-snippet-system-prompt+)
                 :source-files (list "src/main.lisp") :clear-fasls t :k 3)
    :clear-fasls t :k 3))
@@ -474,7 +586,7 @@ scripted でも「修正フォームを正しく組み立てる」エージェ�
 ;; LLM は「メソッド本体だけ」を返す body オラクル。専用 system prompt を使う。
 (defparameter *snippet-fn*
   (make-judge-fn
-   *provider*
+   *code-provider*
    :system-prompt cl-harness-next/src/template-policy:+template-snippet-system-prompt+))
 
 (defun policy-factory (mission)
@@ -570,6 +682,59 @@ scripted）が give-up した時に自動でここへ落ちます（§1 の demo
 
 ---
 
+## 8.5 cl-spec の契約を受入条件にする（2026-11-29〜）
+
+テストに加えて、[cl-spec](https://github.com/masatoi/cl-spec) の契約
+（`defspec-function` = 1 関数の入出力の約束、`defproperty` = 法則）を mission の
+受入条件にできます。ゲートは「同じ fresh image でテストが緑 **かつ** 契約が verified」
+になり、失敗した契約は**縮小済みの反例**（例: `NUMBERS=(-1)`）と seed つきで
+モデルの view に出ます。設計: [`../docs/superpowers/specs/2026-11-29-cl-spec-oracle-design.md`](../docs/superpowers/specs/2026-11-29-cl-spec-oracle-design.md)。
+
+前提: 契約は別システム（慣習として `<system>/specs`、`specs/` 以下）に置き、
+cl-spec 1.0 系と `cl-spec/check-it` が ASDF から見えること。cl-mcp の spec ツールは
+**オプションのツールグループ**なので、サーバーを `MCP_ENABLE_TOOL_GROUPS=cl-spec` で
+起動します（`make-cl-mcp-environment :tool-groups '("cl-spec")` が付けます）。
+
+```lisp
+;; 1. 受入条件: どの契約が verified でなければならないか（seed は固定して記録）
+(defparameter *acceptance*
+  (cl-harness-agent:contract-acceptance
+   :spec-system "my-app/specs"
+   :functions '("my-app/src/main::max-of")
+   :properties '()
+   :seed "42" :trials 200))
+
+;; 2. environment: ツールグループ有効化、契約ファイルを凍結、開始前に baseline
+(defun environment-factory (mission log)
+  (declare (ignore mission))
+  (let ((env (make-cl-mcp-environment
+              :condition :runtime-native :event-log log
+              :tool-groups '("cl-spec")
+              :project-root *project-root*
+              :protected-paths '("specs/"))))   ; 契約を書き換えるパッチは dispatch 前に拒否
+    ;; 契約の definition_digest を記録（最終ゲートで一致を要求 = 弱めた契約は不合格）。
+    ;; このイベントで開始時点の反例が最初の view に載る。
+    (cl-harness-agent:capture-contract-baseline (first (funcall *acceptance* :incremental)) env)
+    env))
+
+;; 3. policy: どのダイヤルも :acceptance-oracles-fn を受け取る
+(defun policy-factory (mission)
+  (declare (ignore mission))
+  (make-instance 'guided-policy
+                 :system *system* :test-system *test-system*
+                 :step-fn *step-fn* :clear-fasls t
+                 :acceptance-oracles-fn *acceptance*))
+```
+
+- 合格は正の証拠だけ: batch が `completed` かつ `verified`、要求した全契約が passed かつ
+  verified、digest が baseline と一致。`skipped`・`timeout`・試行 0・未登録名・
+  ツールグループ無効はすべて不合格です（理由つき）。
+- 凍結された契約ファイルへの書き込みは、失敗パッチとして記録・計数されます
+  （繰り返すモデルは governor が park / demote）。
+- ベンチ: `tools/bench/sweep.sh --acceptance contracts`（fixture 018〜023）。
+  契約つき fixture は mission 後に、テストと契約を fixture 原本に戻したコピーで、
+  mission の seed と非公開の seed の両方で独立採点されます（`tools/bench/README.md`）。
+
 ## 9. トラブルシューティング（実機由来）
 
 - **`:parked` "consecutive failed patches"**: モデルがパッチツールの引数スキーマを
@@ -590,7 +755,12 @@ scripted）が give-up した時に自動でここへ落ちます（§1 の demo
   **必ず standalone プロセス**（`ros run --load`）から走らせてください。
 - **thinking 暴走 / `content` 空**: 推論モデル（Qwen3 系・gpt-oss・o1）は thinking で
   completion 予算を使い切り `content=""`（`:empty-content`）を返すことがあります。
-  §5 の `enable_thinking:false`、`:max-tokens` を上げる、診断ビューを薄くしすぎない、で緩和します。
+  §5 の `make-profiled-provider`（Qwen3 プロファイルの `enable_thinking:false`）、`:max-tokens` を
+  上げる、診断ビューを薄くしすぎない、で緩和します。
+- **散文で答えて止まる**: アクションを読む呼び出しで「次は〜を読む」とだけ返し、JSON を出さない
+  ことがあります（3 回続くと guided は終了）。`make-profiled-provider` の `:purpose :action` が
+  `response_format: json_object` を付けて防ぎます（サーバーが対応していること。vLLM・llama.cpp・
+  OpenAI は対応）。
 - **`file_path` が解決しない / パッチが当たらない**: `MCP_PROJECT_ROOT` を対象プロジェクトの
   絶対パスに設定し、パッチの `file_path` も絶対パスにします（§4・§5）。
 

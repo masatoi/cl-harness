@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":10,"result":{"path":"$ROOT/src/add.lisp","operation":"replace","form_type":"defun","form_name":"add","would_change":true,"bytes":384,"content":[{"type":"text","text":"Applied replace to defun add (line 14) in $ROOT/src/add.lisp (384 chars)"}],"line":14}}

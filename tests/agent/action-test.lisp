@@ -20,7 +20,9 @@
                 #:agent-action-thought
                 #:agent-action-hypothesis
                 #:agent-action-decision
-                #:action-parse-error))
+                #:action-parse-error)
+  (:import-from #:cl-harness/src/agent/usage
+                #:model-budget-exhausted))
 
 (in-package #:cl-harness/tests/agent/action-test)
 
@@ -129,6 +131,20 @@ applied. Returns the (repaired) AGENT-ACTION."
       (ok (stringp err))
       (ok (= 2 calls)))))
 
+(deftest obtain-action-passes-a-budget-refusal-on-at-once
+  ;; Another sample cannot help, and the kernel parks the mission on it.
+  (let ((calls 0))
+    (ok (typep (handler-case
+                   (progn (obtain-action (lambda (prompt)
+                                           (declare (ignore prompt))
+                                           (incf calls)
+                                           (error 'model-budget-exhausted :message "over"))
+                                         "view")
+                          nil)
+                 (model-budget-exhausted (condition) condition))
+               'model-budget-exhausted))
+    (ok (= 1 calls))))
+
 (deftest obtain-action-feeds-error-back-and-keeps-view
   ;; On retry the prompt still carries the original view and a corrective note.
   (let* ((prompts '())
@@ -143,6 +159,22 @@ applied. Returns the (repaired) AGENT-ACTION."
     (let ((retry-prompt (first prompts)))  ; most recent push = 2nd call's prompt
       (ok (search "MY-UNIQUE-VIEW" retry-prompt))
       (ok (search "valid" retry-prompt)))))
+
+(deftest obtain-action-says-how-the-unparseable-reply-began
+  ;; Three prose replies in a row end a guided run, and the log kept only the
+  ;; decoder's complaint (#\I fell through ECASE), not what the model wrote
+  ;; (2026-11-29 Phase 2 pilot pr164, P2b pr54). The give-up reason and the
+  ;; retry prompt quote the reply's start.
+  (let* ((prompts '())
+         (prose (format nil "I need to look at validate-fixture-replay first, then ~
+fixture-evidence-data, and only then decide what to patch in ~A."
+                        (make-string 300 :initial-element #\x)))
+         (fn (lambda (prompt) (push prompt prompts) prose)))
+    (multiple-value-bind (action err) (obtain-action fn "VIEW" :max-tries 2)
+      (ng action)
+      (ok (search "I need to look at validate-fixture-replay" err) "the reason quotes the reply")
+      (ok (< (length err) 400) "and only its start")
+      (ok (search "I need to look at" (first prompts)) "the retry prompt shows it too"))))
 
 (deftest repair-coerces-invalid-operation-to-replace
   ;; A weak model emits operation:"overwrite" (or edit/delete-and-replace/…);

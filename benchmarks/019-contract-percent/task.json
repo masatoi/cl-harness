@@ -1,0 +1,16 @@
+{
+  "id": "019-contract-percent",
+  "description": "F-A: percent divides the wrong way round; the Rove test and the cl-spec contract both catch it.",
+  "system": "contract-percent",
+  "test-system": "contract-percent/tests",
+  "issue": "percent (src/main.lisp) must return PART as a percentage of WHOLE; the contract-percent/tests/main-test::percent-of-a-whole rove test is failing. Fix the source.",
+  "fixture-dir": "fixture",
+  "contracts": {
+    "spec-system": "contract-percent/specs",
+    "functions": ["contract-percent/src/main::percent"],
+    "properties": [],
+    "seed": "42",
+    "trials": 200,
+    "protected": ["specs/"]
+  }
+}

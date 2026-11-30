@@ -807,28 +807,28 @@ order. Helper for tests that assert against the on-disk transcript."
   ;; Backlog #56: when the agent's stalled-verify-streak reaches the
   ;; configured threshold, check-limits returns :max-stalled-verify-cycles
   ;; so the run-agent loop can abort before max-patches gets burned.
-  (let* ((limits (make-instance 'cl-harness/src/config:run-limits
-                                :max-turns 99 :max-tool-calls 99
-                                :max-patches 99 :max-read-files 99
-                                :max-repl-evals 99
-                                :max-wall-clock-seconds 600
-                                :max-action-parse-errors 99
-                                :max-consecutive-failed-patches 99
-                                :max-stalled-verify-cycles 3))
-         (state (make-instance 'cl-harness/src/agent:agent-state)))
+  (let ((limits (make-instance 'cl-harness/src/config:run-limits
+                               :max-turns 99 :max-tool-calls 99
+                               :max-patches 99 :max-read-files 99
+                               :max-repl-evals 99
+                               :max-wall-clock-seconds 600
+                               :max-action-parse-errors 99
+                               :max-consecutive-failed-patches 99
+                               :max-stalled-verify-cycles 3))
+        (state (make-instance 'cl-harness/src/agent:agent-state)))
     (setf (cl-harness/src/agent:agent-state-stalled-verify-streak state) 3)
     (ok (eq :max-stalled-verify-cycles
             (cl-harness/src/agent:check-limits state limits))
         "limit fires at exactly the configured threshold"))
-  (let* ((limits (make-instance 'cl-harness/src/config:run-limits
-                                :max-turns 99 :max-tool-calls 99
-                                :max-patches 99 :max-read-files 99
-                                :max-repl-evals 99
-                                :max-wall-clock-seconds 600
-                                :max-action-parse-errors 99
-                                :max-consecutive-failed-patches 99
-                                :max-stalled-verify-cycles 3))
-         (state (make-instance 'cl-harness/src/agent:agent-state)))
+  (let ((limits (make-instance 'cl-harness/src/config:run-limits
+                               :max-turns 99 :max-tool-calls 99
+                               :max-patches 99 :max-read-files 99
+                               :max-repl-evals 99
+                               :max-wall-clock-seconds 600
+                               :max-action-parse-errors 99
+                               :max-consecutive-failed-patches 99
+                               :max-stalled-verify-cycles 3))
+        (state (make-instance 'cl-harness/src/agent:agent-state)))
     (setf (cl-harness/src/agent:agent-state-stalled-verify-streak state) 2)
     (ok (null (cl-harness/src/agent:check-limits state limits))
         "limit does not fire below threshold")))

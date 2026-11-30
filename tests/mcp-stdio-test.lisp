@@ -64,6 +64,33 @@ timing without needing a live subprocess."
       (ok (= 7 (gethash "id" parsed)))
       (ok (= 42 (gethash "value" (gethash "result" parsed)))))))
 
+(deftest stdio-transport-early-wakeup-keeps-waiting
+  ;; CONDITION-WAIT may return before any response arrived (a spurious
+  ;; wakeup, or a signal handled in the waiting thread); that must not read
+  ;; as a timeout (the agent core's copy failed CI this way).
+  (let* ((tr (%make-test-transport :timeout 5))
+         (out (cons nil nil))
+         (sender (bordeaux-threads:make-thread
+                  (lambda ()
+                    (handler-case
+                        (setf (car out)
+                              (transport-send-request
+                               tr "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"x\"}"))
+                      (error (c) (setf (cdr out) c))))
+                  :name "stdio-test-early-wakeup")))
+    (sleep 0.1)
+    ;; wake the waiter with no response for it (internal access: the test
+    ;; plays the part of the runtime's spurious wakeup)
+    (bordeaux-threads:with-lock-held ((cl-harness/src/mcp-stdio::stdio-lock tr))
+      (bordeaux-threads:condition-notify
+       (cl-harness/src/mcp-stdio::%pending-cv
+        (gethash 5 (cl-harness/src/mcp-stdio::stdio-pending tr)))))
+    (sleep 0.2)
+    (%route-response-line tr "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"value\":1}}")
+    (bordeaux-threads:join-thread sender)
+    (ok (null (cdr out)) (format nil "no error (got ~A)" (cdr out)))
+    (ok (search "\"value\":1" (or (car out) "")))))
+
 (deftest stdio-transport-notification-fire-and-forget
   ;; A JSON-RPC notification has no "id"; transport-send-request must
   ;; write the line and return "" immediately, never blocking on a

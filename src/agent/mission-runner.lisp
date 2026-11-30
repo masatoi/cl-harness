@@ -26,6 +26,7 @@
                 #:control-policy
                 #:decide
                 #:handle-intervention
+                #:policy-stop-gate
                 #:make-kernel
                 #:run-kernel)
   (:import-from #:cl-harness/src/agent/mission
@@ -44,10 +45,14 @@
 (defclass %mission-policy (control-policy)
   ((inner :initarg :inner :reader %inner)
    (mission :initarg :mission :reader %mission)
-   (queue :initarg :queue :reader %queue))
-  (:documentation "Wraps the mission's policy: DECIDE delegates; an
-inner :abort-run intervention becomes park + a queued human request
-(spec §9 escalation)."))
+   (queue :initarg :queue :reader %queue)
+   (escalation :initform nil :accessor %escalation
+               :documentation "The reason of the inner :abort-run that this
+wrapper turned into a park, or NIL. RUN-MISSION queues it for the human once
+the run has parked: a run that the stop gate finishes asks no one."))
+  (:documentation "Wraps the mission's policy: DECIDE and the stop gate
+delegate; an inner :abort-run intervention becomes park + a queued human
+request (spec §9 escalation)."))
 
 (defmethod decide ((policy %mission-policy) kernel)
   (decide (%inner policy) kernel))
@@ -56,10 +61,12 @@ inner :abort-run intervention becomes park + a queued human request
   (let ((choice (handle-intervention (%inner policy) condition)))
     (if (eq :abort-run choice)
         (progn
-          (queue-human-request (%queue policy) (%mission policy)
-                               (intervention-reason condition))
+          (setf (%escalation policy) (intervention-reason condition))
           :park-mission)
         choice)))
+
+(defmethod policy-stop-gate ((policy %mission-policy) kernel)
+  (policy-stop-gate (%inner policy) kernel))
 
 (defun %run-start-payload (mission)
   (let ((payload (make-hash-table :test #'equal)))
@@ -96,20 +103,23 @@ envelope on resume (spent budgets replay as spent). Only :created and
                          (mission-log-path mission)
                          :world-model (make-standard-world-model
                                        :extra-projections extras)))
+           (policy (make-instance '%mission-policy
+                                  :inner inner
+                                  :mission mission
+                                  :queue queue))
            (kernel (make-kernel
                     :environment (funcall environment-factory mission
                                           log)
                     :event-log log
-                    :policy (make-instance '%mission-policy
-                                           :inner inner
-                                           :mission mission
-                                           :queue queue)
+                    :policy policy
                     :governor governor
                     :world-model world-model)))
       (mission-transition mission :running)
       (unwind-protect
            (multiple-value-bind (status reason)
                (run-kernel kernel :max-steps max-steps)
+             (when (and (eq :parked status) (%escalation policy))
+               (queue-human-request queue mission (%escalation policy)))
              (ecase status
                (:done (mission-transition mission :done :reason reason))
                (:parked (mission-transition mission :parked

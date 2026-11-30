@@ -56,7 +56,8 @@
                 #:make-stdio-mcp-client
                 #:stdio-mcp-error
                 #:stdio-mcp-error-message
-                #:*default-stdio-command*)
+                #:*default-stdio-command*
+                #:pinned-stdio-command)
   (:import-from #:cl-harness/src/agent/action-space
                 #:action-space
                 #:make-action-space
@@ -103,10 +104,29 @@
                 #:make-verdict
                 #:verdict-oracle
                 #:verdict-pass-p
-                #:verdict-reason)
+                #:verdict-reason
+                #:verdict-evidence)
   (:import-from #:cl-harness/src/agent/invariant-oracle
                 #:invariant-oracle
                 #:oracle-invariants)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:all-of-oracle
+                #:oracle-children
+                #:with-acceptance)
+  (:import-from #:cl-harness/src/agent/spec-oracle
+                #:spec-oracle
+                #:oracle-spec-system
+                #:oracle-contract-functions
+                #:oracle-contract-properties
+                #:oracle-baseline-digests
+                #:capture-contract-baseline
+                #:contract-acceptance)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:spec-ledger
+                #:contract-results
+                #:find-contract-result
+                #:active-counterexamples
+                #:contracts-verified-p)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle
                 #:oracle-system
@@ -148,6 +168,20 @@
                 #:model-error
                 #:model-error-message
                 #:model-error-type)
+  (:import-from #:cl-harness/src/agent/anthropic
+                #:anthropic-provider
+                #:make-anthropic-provider)
+  (:import-from #:cl-harness/src/agent/mission-planner
+                #:plan-mission
+                #:project-inventory
+                #:planner-gap
+                #:planner-failed)
+  (:import-from #:cl-harness/src/agent/sandbox
+                #:sandbox
+                #:make-sandbox
+                #:sandbox-from-environment
+                #:check-sandbox
+                #:sandbox-stdio-command)
   (:import-from #:cl-harness/src/agent/action
                 #:parse-action
                 #:agent-action
@@ -161,6 +195,13 @@
                 #:action-parse-error-message)
   (:import-from #:cl-harness/src/agent/judge
                 #:make-judge-fn)
+  (:import-from #:cl-harness/src/agent/model-profile
+                #:model-profile
+                #:make-model-profile
+                #:*model-profiles*
+                #:find-model-profile
+                #:profile-extra-body
+                #:make-profiled-provider)
   (:import-from #:cl-harness/src/agent/kernel
                 #:control-policy
                 #:decide
@@ -188,7 +229,8 @@
                 #:kernel-last-action-error
                 #:kernel-step
                 #:run-kernel
-                #:handle-intervention)
+                #:handle-intervention
+                #:policy-stop-gate)
   (:import-from #:cl-harness/src/agent/scripted-policy
                 #:scripted-fix-policy
                 #:policy-state
@@ -222,6 +264,24 @@
                 #:run-mission)
   (:export
    #:*default-stdio-command*
+   #:pinned-stdio-command
+   ;; cl-spec contracts as acceptance oracles (2026-11-29)
+   #:all-of-oracle
+   #:oracle-children
+   #:with-acceptance
+   #:spec-oracle
+   #:oracle-spec-system
+   #:oracle-contract-functions
+   #:oracle-contract-properties
+   #:oracle-baseline-digests
+   #:capture-contract-baseline
+   #:contract-acceptance
+   #:spec-ledger
+   #:contract-results
+   #:find-contract-result
+   #:active-counterexamples
+   #:contracts-verified-p
+   #:verdict-evidence
    #:+event-types+
    #:+scripted-fix-system-prompt+
    #:+test-author-system-prompt+
@@ -335,6 +395,23 @@
    #:make-kernel
    #:make-mcp-client
    #:make-openai-provider
+   #:make-anthropic-provider
+   #:anthropic-provider
+   #:plan-mission
+   #:project-inventory
+   #:planner-gap
+   #:planner-failed
+   #:sandbox
+   #:make-sandbox
+   #:sandbox-from-environment
+   #:check-sandbox
+   #:sandbox-stdio-command
+   #:make-profiled-provider
+   #:make-model-profile
+   #:model-profile
+   #:*model-profiles*
+   #:find-model-profile
+   #:profile-extra-body
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-verdict
@@ -376,6 +453,7 @@
    #:pending-human-requests
    #:perform-action
    #:policy-state
+   #:policy-stop-gate
    #:policy-system
    #:policy-test-system
    #:progress-stalled

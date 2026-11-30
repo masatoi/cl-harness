@@ -18,12 +18,17 @@
            #:make-verdict
            #:verdict-oracle
            #:verdict-pass-p
-           #:verdict-reason))
+           #:verdict-reason
+           #:verdict-evidence))
 
 (in-package #:cl-harness/src/agent/oracle)
 
 (defstruct (verdict (:conc-name verdict-))
-  oracle pass-p reason)
+  oracle pass-p reason
+  ;; Optional EQUAL hash-table of machine-readable evidence (seeds,
+  ;; digests, counterexamples, child verdicts), recorded with the
+  ;; :oracle-result event so it survives in the log.
+  (evidence nil))
 
 (defclass oracle ()
   ()
@@ -39,14 +44,17 @@ no event recording (that is CONSULT's job)."))
 
 (defun consult (oracle subject &key event-log)
   "Evaluate ORACLE on SUBJECT; when EVENT-LOG is supplied, record the
-verdict as an :oracle-result event. Returns the VERDICT."
+verdict as an :oracle-result event (with its evidence, when the verdict
+carries any). Returns the VERDICT."
   (let ((verdict (evaluate oracle subject)))
     (when event-log
-      (emit-event event-log :oracle-result
-                  (alexandria:plist-hash-table
-                   (list "oracle" (string-downcase
-                                   (symbol-name (oracle-name oracle)))
-                         "pass" (and (verdict-pass-p verdict) t)
-                         "reason" (or (verdict-reason verdict) ""))
-                   :test #'equal)))
+      (let ((payload (alexandria:plist-hash-table
+                      (list "oracle" (string-downcase
+                                      (symbol-name (oracle-name oracle)))
+                            "pass" (and (verdict-pass-p verdict) t)
+                            "reason" (or (verdict-reason verdict) ""))
+                      :test #'equal)))
+        (when (verdict-evidence verdict)
+          (setf (gethash "evidence" payload) (verdict-evidence verdict)))
+        (emit-event event-log :oracle-result payload)))
     verdict))

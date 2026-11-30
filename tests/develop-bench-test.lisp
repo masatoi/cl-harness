@@ -28,13 +28,12 @@
 (in-package #:cl-harness/tests/develop-bench-test)
 
 (defun %suite-dir ()
-  (let ((this-file (or *load-pathname* *compile-file-pathname*)))
-    (if this-file
-        (uiop:ensure-directory-pathname
-         (merge-pathnames "../develop-benchmarks/"
-                          (uiop:pathname-directory-pathname this-file)))
-        ;; Fallback for interactive runs: assume CWD is the project root.
-        (uiop:ensure-directory-pathname "develop-benchmarks/"))))
+  ;; Resolve against the system's source directory, never against
+  ;; *default-pathname-defaults*: tests run long after load time (so
+  ;; *load-pathname* is NIL here), and cl-mcp workers since 3.x keep
+  ;; the dpd at the server's start directory rather than the project
+  ;; root, so a dpd-relative fallback silently finds nothing.
+  (asdf:system-relative-pathname "cl-harness" "develop-benchmarks/"))
 
 (defun %tmp-dir (name)
   (let ((d (merge-pathnames

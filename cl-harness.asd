@@ -60,6 +60,9 @@
                "cl-harness/tests/review-test"
                "cl-harness/tests/scaffold-test"
                "cl-harness/tests/agent/action-test"
+               "cl-harness/tests/agent/all-of-oracle-test"
+               "cl-harness/tests/agent/anthropic-test"
+               "cl-harness/tests/agent/api-oracle-test"
                "cl-harness/tests/agent/action-space-test"
                "cl-harness/tests/agent/authoring-policy-test"
                "cl-harness/tests/agent/change-ledger-test"
@@ -67,6 +70,7 @@
                "cl-harness/tests/agent/environment-test"
                "cl-harness/tests/agent/event-test"
                "cl-harness/tests/agent/event-log-test"
+               "cl-harness/tests/agent/endpoint-limit-test"
                "cl-harness/tests/agent/exploration-ledger-test"
                "cl-harness/tests/agent/goal-projection-test"
                "cl-harness/tests/agent/governor-test"
@@ -74,15 +78,24 @@
                "cl-harness/tests/agent/json-test"
                "cl-harness/tests/agent/judge-test"
                "cl-harness/tests/agent/kernel-test"
+               "cl-harness/tests/agent/localization-test"
                "cl-harness/tests/agent/mcp-client-test"
                "cl-harness/tests/agent/mcp-stdio-test"
                "cl-harness/tests/agent/mission-test"
+               "cl-harness/tests/agent/mission-spec-test"
+               "cl-harness/tests/agent/mission-plan-test"
+               "cl-harness/tests/agent/mission-planner-test"
+               "cl-harness/tests/agent/mission-report-test"
                "cl-harness/tests/agent/mission-runner-test"
                "cl-harness/tests/agent/model-test"
+               "cl-harness/tests/agent/model-profile-test"
                "cl-harness/tests/agent/oracle-test"
                "cl-harness/tests/agent/projection-test"
                "cl-harness/tests/agent/review-oracle-test"
+               "cl-harness/tests/agent/sandbox-test"
                "cl-harness/tests/agent/scripted-policy-test"
+               "cl-harness/tests/agent/spec-ledger-test"
+               "cl-harness/tests/agent/spec-oracle-test"
                "cl-harness/tests/agent/template-body-test"
                "cl-harness/tests/agent/template-clause-test"
                "cl-harness/tests/agent/template-dispatch-test"
@@ -90,9 +103,11 @@
                "cl-harness/tests/agent/template-insert-test"
                "cl-harness/tests/agent/template-policy-test"
                "cl-harness/tests/agent/template-protocol-test"
+               "cl-harness/tests/agent/usage-test"
                "cl-harness/tests/agent/verification-ledger-test"
                "cl-harness/tests/agent/verification-oracle-test"
-               "cl-harness/tests/agent/world-model-test")
+               "cl-harness/tests/agent/world-model-test"
+               "cl-harness/tests/compat/golden-test")
   :perform (test-op (o c)
                     (declare (ignore o))
                     (let ((test-packages
@@ -102,6 +117,18 @@
                                    (uiop:string-prefix-p "cl-harness/tests/" dep)))
                             (asdf:system-depends-on c))))
                       (uiop:symbol-call :rove :run test-packages))))
+
+(asdf:defsystem "cl-harness/compat"
+  :description "Live compat suite: the compat scenarios against a real cl-mcp
+subprocess, judged by the same expectations as the golden suite. Run
+standalone with tools/compat/run-live.lisp (cl-harness CI and cl-mcp CI)."
+  :class :package-inferred-system
+  :depends-on ("rove"
+               "cl-harness"
+               "cl-harness/tests/compat/live-test")
+  :perform (test-op (o c)
+                    (declare (ignore o c))
+                    (uiop:symbol-call :rove :run :cl-harness/tests/compat/live-test)))
 
 (asdf:defsystem "cl-harness/binary"
   :description "Build target that produces a `cl-harness` executable.

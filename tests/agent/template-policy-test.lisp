@@ -10,7 +10,10 @@
                 #:template-fix-policy
                 #:make-fix-target
                 #:discover-targets
+                #:contract-targets
                 #:target-symbol
+                #:target-file
+                #:target-original-body
                 #:target-form-type
                 #:target-form-name
                 #:target-head
@@ -20,6 +23,11 @@
                 #:policy-snapshots)
   (:import-from #:cl-harness/src/agent/template-protocol
                 #:make-edit-target
+                #:target-payload
+                #:find-named-spans
+                #:bare-form-name
+                #:definition-head-text
+                #:+whitespace+
                 #:register-template
                 #:*templates*
                 #:template-system-prompt
@@ -29,6 +37,15 @@
   ;; side-effect dependencies: register the :head / :defpackage-clause
   ;; templates
   (:import-from #:cl-harness/src/agent/template-head)
+  ;; load dependencies of the acceptance-gate test
+  (:import-from #:cl-harness/src/agent/oracle)
+  (:import-from #:cl-harness/src/agent/spec-oracle
+                #:contract-acceptance
+                #:capture-contract-baseline)
+  (:import-from #:cl-harness/tests/compat/scenarios
+                #:read-golden)
+  (:import-from #:cl-harness/src/agent/all-of-oracle)
+  (:import-from #:cl-harness/src/agent/verification-oracle)
   (:import-from #:cl-harness/src/agent/template-clause)
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
@@ -76,6 +93,18 @@
       (ok (not (find "DONE-METHOD" targets :key #'target-symbol :test #'equal)))
       (ok (not (find "HELPER" targets :key #'target-symbol :test #'equal))))))
 
+(deftest a-discovered-stub-carries-its-docstring
+  ;; a leading string followed by more forms is documentation, kept for the
+  ;; filled body; a lone string is the stub's return value, not documentation
+  (let ((source (format nil "~{~A~%~}"
+                        (list "(in-package #:cl-user)"
+                              "(defun total (h) \"Sum of counts.\" (declare (ignore h)) 0)"
+                              "(defun lone (h) (declare (ignore h)) \"value\")"))))
+    (let ((targets (discover-targets source "src/main.lisp")))
+      (ok (equal '(:docstring "Sum of counts.")
+                 (target-payload (find "TOTAL" targets :key #'target-symbol :test #'equal))))
+      (ok (null (target-payload (find "LONE" targets :key #'target-symbol :test #'equal)))))))
+
 (deftest discover-handles-overloaded-methods
   ;; Form-by-form parsing means an overloaded generic's two stub methods
   ;; become two distinct targets (distinct specializer form-names) — no
@@ -104,6 +133,9 @@
 returns it, lisp-patch-form applies old_text→new_text to it, and
 fs-write-file replaces it — enough disk fidelity for the snapshot
 refresh/restore tests.")
+   (original-source :initform nil :accessor tt-original-source
+                    :documentation "SOURCE as given: an edit whose content is
+one of its forms is a restore, which leaves its target unresolved.")
    (resolved :initform (make-hash-table :test 'equal) :reader tt-resolved)
    (bad-p :initform nil :accessor tt-bad-p)
    (load-fail-p :initform nil :accessor tt-load-fail-p)
@@ -122,6 +154,42 @@ calls after the Nth return isError — models a snapshot refresh read
 failing while the initial snapshot read succeeded.")
    (calls :initform nil :accessor tt-calls
           :documentation "tools/call log, most recent first: (tool . args).")))
+
+(defmethod initialize-instance :after ((transport template-transport) &key source)
+  (setf (tt-original-source transport) source))
+
+(defun %tt-apply-edit-form (source arguments)
+  "SOURCE with the lisp-edit-form ARGUMENTS applied to the named form —
+replace, delete or insert_after, on the form's own text so the whitespace
+around it is kept — or SOURCE unchanged when the form is not there (the
+model cl-mcp's structural editor stands in for)."
+  (let* ((package (find-package :cl-user))
+         (form-type (gethash "form_type" arguments))
+         (form-name (or (gethash "form_name" arguments) ""))
+         (content (or (gethash "content" arguments) ""))
+         (spans (and (stringp source)
+                     (find-named-spans source (bare-form-name form-name) package form-type)))
+         (span (or (and (cdr spans)
+                        (find-if (lambda (span)
+                                   (string-equal form-name
+                                                 (or (definition-head-text (first span) package)
+                                                     "")))
+                                 spans))
+                   (first spans))))
+    (flet ((blank-p (char) (member char +whitespace+)))
+      (if (null span)
+          source
+          (let* ((text (subseq source (second span) (third span)))
+                 (start (+ (second span) (or (position-if-not #'blank-p text) 0)))
+                 (end (+ (second span) 1
+                         (or (position-if-not #'blank-p text :from-end t) -1))))
+            (alexandria:switch ((gethash "operation" arguments) :test #'equal)
+              ("replace" (concatenate 'string (subseq source 0 start) content
+                                      (subseq source end)))
+              ("delete" (concatenate 'string (subseq source 0 start) (subseq source end)))
+              ("insert_after" (concatenate 'string (subseq source 0 end) (string #\Newline)
+                                           content (subseq source end)))
+              (t source)))))))
 
 (defun %tt-run-tests-result (transport)
   (let ((unresolved (loop for (fn . sym) in (tt-symbols transport)
@@ -207,10 +275,19 @@ the compile failure through its own \"status\"/\"message\" fields."
                     (tt-aggregate-only-p transport) (and (search "NODETAIL" content) t))
               (when fn
                 (setf (gethash fn (tt-resolved transport))
-                      (not (or (search "BAD" content) (search "NOCOMPILE" content)
-                               (search "NODETAIL" content)))))
-              ;; model the disk: apply a patch's old_text→new_text to
-              ;; the source once (lisp-edit-form edits stay unmodeled)
+                      ;; writing back a form of the original source (or
+                      ;; deleting an inserted one) is a restore: unresolved
+                      (and (not (and (equal tool "lisp-edit-form")
+                                     (or (equal (gethash "operation" args) "delete")
+                                         (and (plusp (length content))
+                                              (stringp (tt-original-source transport))
+                                              (search content (tt-original-source transport))))))
+                           (not (or (search "BAD" content) (search "NOCOMPILE" content)
+                                    (search "NODETAIL" content))))))
+              ;; model the disk: a lisp-edit-form edits the named form, a
+              ;; patch applies its old_text→new_text once
+              (when (equal tool "lisp-edit-form")
+                (setf (tt-source transport) (%tt-apply-edit-form (tt-source transport) args)))
               (when (equal tool "lisp-patch-form")
                 (let ((old (gethash "old_text" args))
                       (src (tt-source transport)))
@@ -241,11 +318,16 @@ the compile failure through its own \"status\"/\"message\" fields."
                 (%tt-encode id (%tt-error "test system failed to load"))
                 (%tt-encode id (%tt-run-tests-result transport))))
            ((equal tool "fs-write-file")
-            ;; model the disk: a write replaces the whole source
-            (let ((content (gethash "content" args)))
-              (when (stringp content)
-                (setf (tt-source transport) content)))
-            (%tt-encode id (%tt-ok)))
+            ;; like cl-mcp (since 2026-02): an existing Lisp file is never
+            ;; overwritten whole; other writes replace the modeled source
+            (let ((content (gethash "content" args))
+                  (path (or (gethash "path" args) "")))
+              (if (or (uiop:string-suffix-p path ".lisp") (uiop:string-suffix-p path ".asd"))
+                  (%tt-encode id (%tt-error "Cannot overwrite existing .lisp/.asd with fs-write-file; use lisp-edit-form."))
+                  (progn
+                    (when (stringp content)
+                      (setf (tt-source transport) content))
+                    (%tt-encode id (%tt-ok))))))
            ((equal tool "fs-read-file")
             (incf (tt-read-count transport))
             (if (or (tt-read-fail-p transport)
@@ -726,29 +808,39 @@ user prompt; the system prompt is ignored."
 
 (deftest park-after-edit-restores-snapshot
   ;; A target whose edit landed (edited-p set) but which keeps failing
-  ;; verification is parked AND its file's pre-edit snapshot is written
-  ;; back (fs-write-file with the snapshot text) before the run proceeds
-  ;; to the clean gate.
+  ;; verification is parked AND its wrong edit is undone before the run
+  ;; proceeds to the clean gate. cl-mcp refuses fs-write-file over an
+  ;; existing .lisp file, so the undo is a lisp-edit-form that puts the
+  ;; form's pre-edit text back; the file ends as it started.
   (with-template-kernel (kernel :targets (list (first (%hist-targets)))
                                 :class-text *hist-class*
                                 :symbols (list (first *hist-symbols*))
                                 :snippet-fn (lambda (system prompt)
                                               (declare (ignore system prompt))
                                               "(progn 'BAD 0)")
-                                :source "ORIGINAL-SOURCE"
+                                :source *hist-source*
                                 :transport-var tr)
     (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
       (ok (eq :given-up status))
       (ok (and (stringp reason) (search "OBSERVE" reason))))
     (let* ((calls (reverse (tt-calls tr)))
            (names (mapcar #'car calls))
-           (restore (find "fs-write-file" calls :key #'car :test #'equal)))
-      (ok restore)
-      (ok (equal "src/main.lisp" (gethash "path" (cdr restore))))
-      (ok (equal "ORIGINAL-SOURCE" (gethash "content" (cdr restore))))
-      ;; the restore write precedes the clean gate's kill→load→test
-      (ok (< (position "fs-write-file" names :test #'equal)
-             (position "pool-kill-worker" names :test #'equal))))))
+           (restores (remove-if-not (lambda (call)
+                                      (and (equal "lisp-edit-form" (car call))
+                                           (not (search "BAD" (or (gethash "content" (cdr call)) "")))))
+                                    calls))
+           (last-restore (car (last restores))))
+      (ok (not (find "fs-write-file" names :test #'equal)) "no whole-file write")
+      (ok last-restore)
+      (when last-restore
+        (ok (equal "src/main.lisp" (gethash "file_path" (cdr last-restore))))
+        (ok (equal "replace" (gethash "operation" (cdr last-restore))))
+        (ok (search (gethash "content" (cdr last-restore)) *hist-source*)
+            "the restore writes the form's original text"))
+      ;; the restore precedes the clean gate's kill→load→test
+      (ok (< (position last-restore calls)
+             (position "pool-kill-worker" names :test #'equal)))
+      (ok (equal *hist-source* (tt-source tr)) "the file ends as it started"))))
 
 (deftest clause-retry-restores-snapshot-before-repatching
   ;; A clause edit lands (its lisp-patch-form old_text is anchored on
@@ -794,21 +886,24 @@ user prompt; the system prompt is ignored."
                               when (equal "lisp-patch-form" (car c))
                                 collect i))
                (writes (loop for c in calls-chrono for i from 0
-                             when (equal "fs-write-file" (car c))
+                             when (equal "lisp-edit-form" (car c))
                                collect i)))
           (ok (= 2 (length patches)))
-          ;; a restore write sits between the two patches...
+          ;; a restore edit sits between the two patches...
           (let ((between (remove-if-not (lambda (i)
                                           (< (first patches) i
                                              (second patches)))
                                         writes)))
             (ok (= 1 (length between))
-                "one fs-write-file between the two lisp-patch-form calls")
-            ;; ...and writes back the exact pre-edit snapshot
+                "one restore lisp-edit-form between the two lisp-patch-form calls")
+            ;; ...and puts the defpackage's exact pre-edit text back
             (when between
               (let ((args (cdr (nth (first between) calls-chrono))))
-                (ok (equal "src/main.lisp" (gethash "path" args)))
-                (ok (equal clause-source (gethash "content" args))))))
+                (ok (equal "src/main.lisp" (gethash "file_path" args)))
+                (ok (equal "defpackage" (gethash "form_type" args)))
+                (ok (equal "replace" (gethash "operation" args)))
+                (ok (search (gethash "content" args) clause-source))
+                (ok (search "#:add-1)" (gethash "content" args))))))
           ;; the second patch anchors on the ORIGINAL clause text again
           (let ((args2 (cdr (nth (second patches) calls-chrono))))
             (ok (equal (format nil "(:import-from #:util-pkg~%~:
@@ -876,7 +971,7 @@ user prompt; the system prompt is ignored."
                                                  (gethash "form_name" (cdr c))))
                                   collect i))
                (writes (loop for c in calls-chrono for i from 0
-                             when (equal "fs-write-file" (car c))
+                             when (equal "lisp-edit-form" (car c))
                                collect i)))
           (ok (= 2 (length b-patches)))
           (let ((between (remove-if-not (lambda (i)
@@ -884,16 +979,17 @@ user prompt; the system prompt is ignored."
                                              (second b-patches)))
                                         writes)))
             (ok (= 1 (length between))
-                "one restore write between B's two patches")
+                "one restore edit between B's two patches")
             (when between
-              (let ((content (gethash "content"
-                                      (cdr (nth (first between)
-                                                calls-chrono)))))
-                ;; the restore carries A's landed fix, not pre-A text
-                (ok (search "#:add-one" content))
-                (ok (not (search "#:add-1" content)))
-                ;; and B's own clause is still the original there
-                (ok (search "(:export #:main-b)" content))))))))))
+              (let ((args (cdr (nth (first between) calls-chrono))))
+                ;; the restore touches B's defpackage only, with its
+                ;; original clause, never A's landed fix
+                (ok (equal "sib-b" (gethash "form_name" args)))
+                (ok (search "(:export #:main-b)" (gethash "content" args)))
+                (ok (not (search "the-BAD-export" (gethash "content" args)))))))
+          ;; A's fix is still on disk at the end
+          (ok (search "#:add-one" (tt-source tr)))
+          (ok (not (search "#:add-1" (tt-source tr)))))))))
 
 (deftest refresh-read-failure-degrades-to-no-restore
   ;; When the post-resolve snapshot refresh read fails, the STALE
@@ -1105,3 +1201,152 @@ can never locate its target."))
                   (ok (not (find "lisp-edit-form" names :test #'equal)))
                   (ok (not (find "lisp-patch-form" names :test #'equal))))))))
       (remhash :lost *templates*))))
+
+(defclass marker-oracle (cl-harness/src/agent/oracle:oracle) ())
+
+(deftest acceptance-oracles-join-the-final-clean-gate
+  (let ((policy (make-instance 'template-fix-policy
+                               :system "s" :test-system "s/tests"
+                               :snippet-fn (constantly "")
+                               :acceptance-oracles-fn
+                               (lambda (mode)
+                                 (declare (ignore mode))
+                                 (list (make-instance 'marker-oracle))))))
+    (ok (typep (cl-harness/src/agent/template-policy::%clean-oracle policy)
+               'cl-harness/src/agent/all-of-oracle:all-of-oracle)))
+  (ok (typep (cl-harness/src/agent/template-policy::%clean-oracle
+              (make-instance 'template-fix-policy :system "s" :test-system "s/tests"
+                                                  :snippet-fn (constantly "")))
+             'cl-harness/src/agent/verification-oracle:verification-oracle)))
+
+;;; --- contract targets (cl-spec oracle design §2.4) ---------------------------
+
+(defclass contract-transport (template-transport) ()
+  (:documentation "TEMPLATE-TRANSPORT whose cl-spec batch answers are the
+real golden responses for the clamp contract: red until an edit to clamp
+lands, green after."))
+
+(defmethod transport-send-request ((transport contract-transport) body)
+  (let* ((parsed (yason:parse body))
+         (params (gethash "params" parsed)))
+    (if (and (equal (gethash "method" parsed) "tools/call")
+             (equal (gethash "name" params) "spec-check-batch"))
+        (progn
+          (push (cons "spec-check-batch" (gethash "arguments" params)) (tt-calls transport))
+          (%tt-encode (gethash "id" parsed)
+                      (gethash "result"
+                               (read-golden
+                                "e22cf9e" :spec
+                                (if (loop for name being the hash-keys of (tt-resolved transport)
+                                            using (hash-value resolved)
+                                          thereis (and resolved (string-equal name "clamp")))
+                                    "batch-green" "batch-red")))))
+        (call-next-method))))
+
+(defparameter *clamp-source*
+  (format nil "~{~A~%~}"
+          (list "(defpackage #:clh-compat-clamp/src/main (:use #:cl) (:export #:clamp))"
+                "(in-package #:clh-compat-clamp/src/main)"
+                "(defun clamp (x lo hi)"
+                "  \"Return X limited to the closed interval [LO, HI].\""
+                "  (cond ((< x lo) lo) ((> x hi) lo) (t x)))")))
+
+(defmacro with-contract-kernel ((kernel transport snippet-fn) &body body)
+  "Run BODY with KERNEL driving a template-fix-policy over *CLAMP-SOURCE*
+through a CONTRACT-TRANSPORT bound to TRANSPORT; the clamp function contract
+is the acceptance, its baseline captured first (as run-fixture does)."
+  `(uiop:with-temporary-file (:pathname log-path :type "jsonl")
+     (uiop:delete-file-if-exists log-path)
+     (let* ((,transport (make-instance 'contract-transport :source *clamp-source*))
+            (log (open-event-log log-path))
+            (environment (make-cl-mcp-environment :client (make-mcp-client ,transport)
+                                                  :condition :runtime-native :event-log log))
+            (acceptance (contract-acceptance :spec-system "clh-compat-clamp/specs"
+                                             :functions '("clh-compat-clamp/src/main::clamp")))
+            (,kernel (make-kernel
+                      :environment environment :event-log log
+                      :policy (make-instance 'template-fix-policy
+                                             :system "s" :test-system "s/tests"
+                                             :source-files (list "src/main.lisp")
+                                             :snippet-fn ,snippet-fn
+                                             :acceptance-oracles-fn acceptance))))
+       (capture-contract-baseline (first (funcall acceptance :incremental)) environment)
+       ,@body)))
+
+(deftest contract-targets-come-from-failing-function-contracts-only
+  (flet ((item (&rest plist) (alexandria:plist-hash-table plist :test #'equal)))
+    (let* ((source (format nil "~A(defun lower (x) x)~%" *clamp-source*))
+           (evidence
+             (item "items"
+                   (list (item "name" "CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP" "kind" "contract"
+                               "status" "failed" "failure_reason" "postcondition"
+                               "counterexample" "X=93 LO=0 HI=1" "seed" "42")
+                         ;; a property names no production function
+                         (item "name" "CLH-COMPAT-CLAMP/SPECS/MAIN::CLAMP-HITS-THE-UPPER-BOUND"
+                               "kind" "property" "status" "failed")
+                         ;; no defun for it in the sources
+                         (item "name" "CLH-COMPAT-CLAMP/SRC/MAIN::GHOST" "kind" "contract"
+                               "status" "failed")
+                         ;; holds already
+                         (item "name" "CLH-COMPAT-CLAMP/SRC/MAIN::LOWER" "kind" "contract"
+                               "status" "passed"))))
+           (targets (contract-targets evidence (list (cons "src/main.lisp" source))))
+           (target (first targets)))
+      (ok (= 1 (length targets)) "only the failing contract whose defun exists")
+      (ok (equal "CLAMP" (target-symbol target)))
+      (ok (equal "src/main.lisp" (target-file target)))
+      (ok (equal "defun" (target-form-type target)))
+      (ok (equal "clamp (x lo hi)" (target-head target)))
+      (ok (search "postcondition" (target-contract target)))
+      (ok (search "on X=93 LO=0 HI=1 (seed 42)" (target-contract target)))
+      (ok (eql 0 (search "(defun clamp" (target-original-body target))))
+      (ng (search "lower" (target-original-body target)) "only clamp's own definition")
+      (ok (equal "CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP" (getf (target-payload target) :contract))))))
+
+(deftest a-failing-contract-becomes-the-target-and-its-contract-judges-the-fix
+  ;; Tests are green and no stub exists (family F-B): without contracts the
+  ;; template dial has nothing to fix. The failing function contract names
+  ;; the target, the prompt quotes the current definition and the shrunk
+  ;; counterexample, and the target is judged by that contract, not run-tests.
+  (let ((prompts '()))
+    (with-contract-kernel (kernel transport (lambda (system user)
+                                              (declare (ignore system))
+                                              (push user prompts)
+                                              "(max lo (min hi x))"))
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 60)
+        (ok (eq :done status) (format nil "status ~A (~A)" status reason))
+        (ok (= 1 (length prompts)) "one generation: the first body satisfied the contract")
+        (ok (search "X=93" (first prompts)) "the counterexample reached the prompt")
+        (ok (search "((> x hi) lo)" (first prompts)) "the prompt quotes the current definition")
+        (let ((calls (%tt-call-names transport))
+              (batches (reverse (remove "spec-check-batch" (tt-calls transport)
+                                        :key #'car :test-not #'equal))))
+          (ok (member "lisp-edit-form" calls :test #'equal))
+          (ok (search "\"Return X limited to the closed interval [LO, HI].\""
+                      (gethash "content" (cdr (find "lisp-edit-form" (tt-calls transport)
+                                                    :key #'car :test #'equal))))
+              "the edit keeps the definition's docstring")
+          (ok (= 2 (count "run-tests" calls :test #'equal))
+              "baseline and clean gate only: the target was judged by its contract")
+          ;; mission baseline, discovery, the target's own check, the clean gate
+          (ok (= 4 (length batches)))
+          (ok (equal '("CLH-COMPAT-CLAMP/SRC/MAIN::CLAMP")
+                     ;; the transport sees the request as parsed JSON
+                     (coerce (gethash "functions" (cdr (third batches))) 'list))
+              "the target's check asks for its contract alone"))))))
+
+(deftest a-contract-that-keeps-failing-parks-its-target-and-gives-up
+  (let ((prompts '()))
+    (with-contract-kernel (kernel transport (lambda (system user)
+                                              (declare (ignore system))
+                                              (push user prompts)
+                                              ;; BAD keeps the modeled contract red
+                                              "(progn \"BAD\" x)"))
+      (multiple-value-bind (status reason) (run-kernel kernel :max-steps 80)
+        (ok (eq :given-up status) (format nil "status ~A (~A)" status reason))
+        (ok (and (stringp reason) (search "CLAMP" reason)) "the parked target is named")
+        (ok (= 3 (length prompts)) "K = 3 attempts")
+        (ok (search "the contract still fails" (first prompts))
+            "the new failure was fed back")
+        (ok (equal *clamp-source* (tt-source transport))
+            "the wrong edit was rolled back: the file ends as it started")))))

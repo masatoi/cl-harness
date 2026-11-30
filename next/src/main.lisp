@@ -126,6 +126,10 @@
                 #:make-kernel
                 #:make-mcp-client
                 #:make-openai-provider
+                #:make-anthropic-provider
+                #:anthropic-provider
+                #:make-profiled-provider
+                #:find-model-profile
                 #:make-standard-world-model
                 #:make-stdio-mcp-client
                 #:make-verdict
@@ -167,6 +171,7 @@
                 #:pending-human-requests
                 #:perform-action
                 #:policy-state
+                #:policy-stop-gate
                 #:policy-system
                 #:policy-test-system
                 #:progress-stalled
@@ -230,6 +235,18 @@
                 #:default-fix-agenda
                 #:+guided-system-prompt+
                 #:+self-directed-system-prompt+)
+  (:import-from #:cl-harness-next/src/mission-run
+                #:run-mission-spec
+                #:run-mission-plan)
+  (:import-from #:cl-harness/src/agent/mission-plan
+                #:read-mission-file)
+  (:import-from #:cl-harness-next/src/mission-batch
+                #:run-missions)
+  (:import-from #:cl-harness/src/agent/mission-planner
+                #:plan-mission
+                #:project-inventory
+                #:planner-gap
+                #:planner-failed)
   (:import-from #:cl-harness-next/src/adaptive-policy
                 #:adaptive-policy
                 #:policy-levels
@@ -404,6 +421,18 @@
    #:make-kernel
    #:make-mcp-client
    #:make-openai-provider
+   #:make-anthropic-provider
+   #:anthropic-provider
+   #:make-profiled-provider
+   #:find-model-profile
+   #:run-mission-spec
+   #:run-mission-plan
+   #:read-mission-file
+   #:run-missions
+   #:plan-mission
+   #:project-inventory
+   #:planner-gap
+   #:planner-failed
    #:make-standard-world-model
    #:make-stdio-mcp-client
    #:make-subgoal
@@ -472,6 +501,7 @@
    #:policy-pack-invalid-message
    #:policy-pack-invalid-path
    #:policy-state
+   #:policy-stop-gate
    #:policy-system
    #:policy-test-system
    #:progress-stalled

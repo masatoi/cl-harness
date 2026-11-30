@@ -37,6 +37,7 @@
                 #:make-decision
                 #:decision-kind
                 #:handle-intervention
+                #:policy-stop-gate
                 #:make-kernel
                 #:kernel-world-model
                 #:run-kernel)
@@ -139,6 +140,23 @@
             (handle-intervention adaptive
                                  (make-condition 'budget-exhausted))))
     (ok (zerop (policy-level-index adaptive)))))
+
+(defclass gated-level (control-policy)
+  ((gate :initarg :gate :reader level-gate)))
+
+(defmethod policy-stop-gate ((policy gated-level) kernel)
+  (declare (ignore kernel))
+  (level-gate policy))
+
+(deftest the-stop-gate-is-the-current-levels
+  ;; The adaptive dial decides through its current level, so the gate the kernel
+  ;; consults before a halt is that level's too.
+  (let ((adaptive (make-instance 'adaptive-policy
+                                 :levels (%levels (make-instance 'gated-level :gate :upper)
+                                                  (make-instance 'gated-level :gate :lower)))))
+    (ok (eq :upper (policy-stop-gate adaptive nil)))
+    (setf (policy-level-index adaptive) 1)
+    (ok (eq :lower (policy-stop-gate adaptive nil)))))
 
 (deftest stalled-self-directed-demotes-to-scripted-and-finishes
   (uiop:with-temporary-file (:pathname log-path :type "jsonl")

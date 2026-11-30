@@ -2193,3 +2193,306 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 バグではないが、まっさらな新規プロジェクトへの `insert-definition` 単体
 ブートストラップは現状サポート外という制約として明記しておく。低優先
 (通常は既存コードベースに何らかの定義があるため)。
+
+## 2026-11-29 Phase 1 / 1.5(cl-mcp 3.3 互換・cl-spec 契約)由来
+
+ロードマップ `docs/superpowers/specs/2026-11-29-practical-readiness-roadmap-design.md`、
+互換スイート `tests/compat/`、計測 `tools/bench/` 由来の項目。✅ は同日に修正済み。
+
+- ✅ **F1–F5**: unresolved verdict の破棄、status:error ロードの一本化、修飾 description の
+  resolved-p、clean gate の正の証拠、repl-close の締め出し(互換ゴールデン E2/E4/E8/E9/E12)。
+- ✅ **F6 agent_id**: cl-mcp 3.3 が全ツールに追加した agent_id を guided が 39% の呼び出しで
+  捏造。environment で除去、view から非表示(E14)。**教訓**: ゴールデンは「ルールがツールに
+  一致するか」だけでなく「スキーマがモデルに何を埋めさせるか」も見る。
+- ✅ **N-1 本体だけの replace**: cl-mcp(全版)は defun を本体で置き換える replace を受理して
+  定義を消す。environment で拒否し、失敗パッチとして記録(governor が数える)。
+- ✅ **H-load(要計測 S4)**: guided の PARK の主因は「パッチ後の load-system 5 連続」。view の
+  ロード行に seq・「最新パッチの後」・次の手(run-tests)を出した。S4 で効果を測る。
+- **fs-set-project-root が agent の action space にある**(中、Phase 5): モデルがルートを
+  別ディレクトリに変えられる(cl-mcp は / /tmp/ /home/ だけ拒否)。harness がルートを
+  握るので、fix mission では action space から外すべき。比較計測のため Phase 1 では据え置き。
+- ✅ **template の契約対応**(v1): dispatcher は失敗テストしか見ないので、F-B(テスト緑・契約赤)
+  では対象を選べなかった。stub が無いとき、受入の spec oracle に一度問い合わせ、失敗した
+  関数契約ごとにその defun を body 対象にする(`contract-targets`: 現行定義・失敗理由・
+  縮小済み反例・seed をプロンプトに入れる)。対象の完了判定はその契約だけの spec-check-batch
+  (`narrow-spec-oracle`: 同じ seed・試行数・baseline digest、verified 必須)で、run-tests の
+  記号部分一致は使わない。契約対象が無ければ従来どおり dispatcher へ。
+  残り: (1) 反例そのものへの `spec-check-input` を完了条件に足す(設計 §2.4)、
+  (2) spec-describe の契約本文をプロンプトに入れる、(3) property の失敗を関数に結びつける、
+  (4) テストも赤い F-A で、契約対象を直した後に dispatcher を回す。
+  実機確認(2026-11-29、cl-mcp e22cf9e × cl-spec 358141c、fixture 021、snippet = 参照解の本体):
+  契約問い合わせ → max-of を対象化 → snippet 1 回 → 契約だけの確認 verified → clean gate
+  (テスト + 契約)緑で DONE。
+- ✅ **body の置き換えで docstring が落ちる**(7 月からの挙動、stub 対象も同じ): body template は
+  head + 新しい本体で定義を置き換えるので、元の docstring が消えていた(作業ツリーを傷める)。
+  元の定義の docstring を payload に持ち、本体が自前の docstring を持たないときに戻す。
+- **clean 契約ゲートの二重 kill**(低): all-of の 2 番目(spec-oracle :clean)が再度
+  pool-kill-worker する。verification oracle の直後なら incremental で同じ fresh image を
+  使える(spec-ledger の clean 導出は kill<load<check で成立する)。
+- **spec-first authoring**(Phase 1.5 §5、計測後に着手): authoring-policy に `:mode :contract`。
+- **cl-mcp への提案**(cl-mcp リポジトリ): (1) lisp-edit-form replace で content が
+  form_type と違う種類の form なら拒否する(N-1 をサーバー側で)、(2) CI の cl-spec 固定
+  (2538477、9/27)の更新(最新 358141c で統合スイート緑を確認済み)。
+- ✅ **view の抜粋が 480 文字で切れる**(S3 guided の同一操作 PARK 14 件中 7 件): fixture 規模の
+  ファイルの末尾にある不具合のフォームが view に届かず、同じファイルを読み直し続けた。抜粋を 8000 字に
+  広げ、それでも切れる場合は読み方(lisp-read-file name_pattern / fs-read-file offset)を添える(a49dd79、S5 で計測)。
+- ✅ **契約行の「re-run tests」**(P15 guided-contracts 023): パッチ前の契約結果に検証用の注記が付き、
+  run-tests を繰り返した。契約行は「load-system してから replay で再確認」に(bca43bc、P15b で計測)。
+- ✅ **stdio の待機が早期起床をタイムアウトと読む**(agent 側・legacy 側の両方): condition-wait を 1 回だけ
+  呼んでいた。GC の信号などで早く戻ると、サーバーが応答済みでも「600 s でタイムアウト」。PR #14 の CI で
+  compat-live が落ちて発覚。ループで待つように(390e018)。手元のベンチでも起こりうる。
+- ✅ **cl-spec の判定ファイル**(Phase 2 生成器): ルートの `tests.lisp`(テスト登録)と `specs.lisp` を
+  修正側として戻していた。判定側として PR の版を残し、採点前に戻す(0b7f798)。
+- **scripted の言語知識の誤り**(中、P15): `remove-duplicates` の既定(最後を残す)や `(floor 1 2)` の値を
+  誤り、「ビルドが古い」と結論して止まる。オラクルでは直らない層。scripted に「主張を repl-eval で
+  確かめる」一手を許すか、guided へのエスカレーション(Phase 6)で扱う。
+- **実リポジトリでの全文ヒントと dispatcher**(高、Phase 2/3): cl-spec の PR が触るファイルは中央値 96KB。
+  scripted+hint の全文ヒントと template の dispatcher(全ソース引用)は成り立たない。局所化部品
+  (Phase 3a)が前提。
+- ✅ **template の restore が一度も効いていなかった**(高): 誤った編集を戻すのに snapshot を fs-write-file で
+  書き戻していたが、cl-mcp は既存の .lisp の上書きを拒否する(2026-02 から、7 月の server でも)。結果を見ない
+  設計だったので全件が黙って失敗(S3 で 28/28、P15t で 13/13)。再試行は編集後のテキストに当たり、PARK は
+  壊れた編集を残した(作業ツリーを傷める)。テスト用 transport が上書きを受理していたので気づけなかった。
+  編集の構造的な逆操作で戻す(`undo-edit-arguments`、2231a36)。transport も実 server どおり拒否するように。
+  **教訓**: mock の寛容さが実 server の拒否を隠す。互換ゴールデンに「harness 自身が出す操作」も入れる。
+- **guided の次の層: tool-call 構築と複数箇所の修正**(中、S5): 読み直し・再ロードのループは S5 で消えた。
+  残る非 DONE は (1) lisp-patch-form の引数欠落(form_type/form_name なし、`patches` と個別引数の併用 —
+  action-error-hint で「必須 4 引数」と例を返す余地)、(2) 同じ誤りが複数箇所にある修正の取りこぼし
+  (003: import と 2 か所の呼び出し。修正後に旧記号を clgrep-search で数えて view に出せば気づける)、
+  (3) 検証サイクルの停滞。どれも fixture 003 / 001 に集中しているので、n を増やして層ごとに数えてから着手。
+
+## 2026-11-30 Phase 2 試走(cl-spec の merge 済み PR 10 件)由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase2-pilot.md`。✅ は同日に修正済み。
+
+- ✅ **F7 モデルの `false` が `null` で届く**(高、全 dial): agent core の `parse-json`(t/nil 固定)も
+  legacy の `parse-action`(yason 既定)も、JSON の `false`・`null`・`[]` をどれも NIL に読む。yason は NIL を
+  `null` で書くので、`collapsed: false` が `collapsed: null` になる。7 月の cl-mcp は null を「指定なし」と
+  読んで隠していたが、cl-mcp af1e611(2026-11、e22cf9e に含まれる)以降は真偽値の null を拒否する。
+  試走で legacy の呼び出し 200 回中 51 回(26%)、guided 635 回中 26 回。S2/S3 の fixture でも legacy が
+  20/92、16/89 回拒否されていた(fixture が小さいので 12/12 は解けていた)。environment が tools/list の
+  型で引数を書き直す(真偽値の NIL → false、他の型の NIL → 省略、型を綴った文字列 → その値)。legacy は
+  `false` を `yason:false` で保つ。互換シナリオ 35 と E16(40b0bc0)。**教訓**: 互換スイートに
+  「モデルが書く値」(false・空配列・文字列の数値)を往復させるシナリオを入れる。
+- ✅ **M1 tool 一覧に型・選択肢・単位がない**(高、guided): `fs-read-file`(文字単位)と `lisp-read-file`
+  (行単位)が同じ `offset`/`limit` キーで並び、guided は .lisp を 60〜200 文字ずつ読んだ(342 回中 233 回が
+  2000 文字未満、中央値 300 文字)。80 アクションを使い切った 5 run の主因。各キーに型・enum・整数の単位を
+  出す(5a19bea、view あたり約 130 トークン増)。P2b で計測。
+- ✅ **legacy の予算が fixture 用のまま**(bench): 20 ターン・4000 トークンで圧縮。実課題では 10/10 が
+  最初の編集の前に切れた。`--legacy-budget matched`(80 回・16000 トークン、d21baec)。
+- ✅ **パッチの `old_text` が空白でずれる**(高、全 dial): 試走で 13 回(guided 7・scripted 6)、S4 で 11 回、
+  S5 で 7 回。guided pr212 は正しいフォームに 4 回連続で外して park(継続行の字下げを 22 と 19 で書いたが
+  実際は 18)。environment が、書かれたとおりには無いが空白の連なりを無視すると一意に一致する `old_text` を
+  ファイル自身のテキストに置き換える(一致が 0 か 2 以上、またはそのまま一致するなら触らない。578b3c5)。
+  試走の 13 件を課題ファイルで再生すると 7 件が再アンカーされる(pr212 の 4 件すべて)。P2b には入っていない。
+  cl-mcp 側の選択肢にもできる。
+- **読み取りの費用**(高、Phase 3a): M1 の後も、guided はフォームを探すためにファイル全体を読む。
+  局所化部品(失敗テスト → 呼ばれる記号 → `code-find` → `form_type`/`form_name` を view にピン止め)で
+  直接フォームへ行かせる。
+- ✅ **散文の返答が 3 回続くと guided は終わる**(高、P2b で 3/10 run): 返答は「次は〜を読む」と予告する
+  1〜2 文で、後ろに JSON は無い(寛容な parse では拾えない)。止まった prompt を event log から組み立て直して
+  標本を取ると、制約なしで 6/16、末尾に形式の一行を足して 5/8、`response_format: json_object` で 12/12 が
+  有効なアクションだった。step prompt の末尾に一行(b089e85)、bench に `--json-mode on`(d241cfd)。
+  **残り**: provider ごとのプロファイル(Phase 6 から前倒し)で JSON モードを既定にする。legacy にも同じ
+  症状(P2b で 37 回)。
+- **CL の知識の誤り**(中、Phase 6): scripted pr110 は `array-adjustable-p`・`vector-fill-pointer`(どちらも
+  存在しない)と 2 次元配列の `length` で失敗し、「実行時の状態の問題」と結論した。プロジェクトのパッケージに
+  intern された記号の UNDEFINED-FUNCTION には、名前の近い CL の記号(`adjustable-array-p`、`fill-pointer`)を
+  添えられる。強いモデルへの昇格(Phase 6)も候補。
+- **scripted + hint は実課題では成り立たない**(記録): 読み取りの手が無く、ヒントは 7〜209 KB の全文。
+  10 run 中 6 run が初回でパッチなしに諦めた(うち 2 run は診断が正しかった)。fixture 用の dial として残す。
+
+### P2b(2026-11-30、harness d21baec)由来
+
+- ✅ **G1 未解決のテスト名の run-tests を停止則が空回りと数える**(高、guided): pr25 は
+  基準実行 → 修飾なしのテスト名(verdict unresolved) → 基準実行、の 3 アクションで park した。view は 2 回目を
+  「破棄した」と伝え、モデルはそれに従って基準を取り直していた。F1 は台帳だけを直していて、governor は
+  `failed` の数だけを見ていた。0/0 の run も緑の run のように数を 0 に戻していた。台帳と governor が
+  `run-tests-no-signal-reason` を共有する(bcd98c4)。
+- **新しいトップレベルのフォームを足す手が分からない**(中、guided pr164): `defvar` を `lisp-patch-form` の
+  `new_text` に既存フォームと並べて書き(cl-mcp: "trailing content after form")、キーを欠いたパッチも 2 回出して
+  4 連続失敗で park。正しい道具は `lisp-edit-form` の `insert_after`。`action-error-hint` に
+  "trailing content after form" → insert_after の案内を足す。`new_text` が「old_text のフォーム + 新しい
+  トップレベルフォーム」なら insert_after に振り替える修復も可能。
+- **未定義関数を「古いイメージ」と誤読する**(中、guided pr110): `vector-length`(存在しない)を書き、ロード時の
+  style warning とテストのエラーの両方で cl-mcp が指摘したのに、40 アクションを worker の kill と再ロードに
+  使った。上の「CL の知識の誤り」と同じ部品(近い名前の CL 記号を添える)が効く。view が「この警告は
+  あなたの編集した関数の中」と結ぶ手もある。
+- **外部でない記号をパッケージ修飾で書く**(低、guided pr212): `cl-spec/src/resolve:unknown-spec`(import している
+  だけで export していない)。M2 で 4 回のミスは通るが、その後ロードで落ちる。`code-find` で記号の
+  ホームパッケージを view に出すと防げる(Phase 3a の局所化部品の副産物)。
+- **legacy は実課題でループする**(記録、Phase 3): 80 呼び出しでも編集 0 回(試走と合わせて 20 run)。呼び出しの
+  62% が以前と同一の呼び出しで、1 つの `clgrep-search` を 65 回、退化して伸び続ける正規表現、45 回の履歴圧縮の
+  後に同じ読み取りを 31 回。legacy には繰り返しの検出がない。実課題の parity の参照にはならない。
+- **読み取りが view を埋める**(中、Phase 3a): 1 回の読み取りは先頭 8000 文字まで view に出るので、2 回で
+  8000 トークンの予算がほぼ埋まる(散文で止まった 3 run の prompt は 33〜34K 文字)。予算を使い切った
+  8 run は 80 アクション中 71〜79 が読み取り。局所化部品と、編集なしで読み続けたときの収束の促しを 3a で。
+
+## 2026-11-30 Phase 5(サンドボックス)由来
+
+- **緑の clean gate の後に、action の予算で park される**(低、kernel): `tools/sandbox/smoke.lisp` の mission を予算 10 手で走らせたときに起きた。
+  - **数え方:** ハーネス自身の手も予算に数える。この run では、ベースラインの `load-system` と API の取得、clean gate の kill・load・run-tests と API の比較で 6 手だった。
+  - **順番:** clean gate が緑で終わったあと、guided は次の手で finish を返す。しかし kernel はその手の前に governor の判定をするので、`actions: 10 >= 10` で park になった。
+  - **報告:** `clean gate: PASS` なのに `parked` と出た。誤った done ではないので、I3 は守られている。分類の誤りである。
+  - **起きる頻度:** P2c の 33 run(予算 80)では 0 件だった。
+  - **直し方の候補:** governor が数える手を、モデルの手に限る(oracle が環境に出す action に印を付ける)。または、緑の gate の直後の 1 手は、finish なら予算の判定より先に通す。
+  - **影響:** どちらも計測の条件を変えるので、P3a / P3c の後にする。
+  - ✅ **2026-11-30:** Ornith の P2c 由来の stop gate(下)で覆った。governor が止める前に clean gate を走らせ、緑なら done にする。
+
+## 2026-11-30 Ornith-1.5 での P2c 由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase3-ornith.md`。モデルは `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`(12:37 に endpoint が切り替わり、計測をやり直すことになった)。完了は 2/40 で、Qwen3.8 は 8/33。
+
+- ✅ **存在しないパスを、実在する末尾に付け替える**(高、environment。実装済み、計測は P3c の後):
+  - **実装:** `%reroot-path`(`src/agent/environment.lisp`)。
+    - 対象は読み取り系のツールだけ。
+    - 規則は 2 つ。先頭の成分がルートにある `NAME.asd` の名前なら、それを落とす(裸の名前はルートそのもの)。そうでなければ、2 成分以上で最長の、実在する末尾に付け替える。
+    - `..` を含むパスには触らない。
+    - P2c の記録で再生すると、Ornith の読み取りの拒否 473 回中 247 回、Qwen3.8 の 33 回中 28 回を付け替える。
+  - **規模:** cl-mcp が拒否した呼び出しは 2015 回中 621 回。そのうち 480 回が、何も指さないパスだった。全アクションの 24% にあたり、40 run 中 36 run で起きた。Qwen3.8 では 33 回。
+  - **由来:**
+    - 課題はテストをパッケージ名(`cl-spec/tests/map-spec-test::…`)で、受け入れ条件をテストシステム名(`cl-spec/tests`)で書く。
+    - package-inferred では、`cl-spec/tests/map-spec-test` は `tests/map-spec-test.lisp` にある。システム名はディレクトリではない。
+    - 両モデルとも、パッケージ名をパスとして書いた。エラー文は「存在しない」としか言わない。
+  - **回収できる数:** 末尾がルートの下に実在するのは、480 回中 260 回。
+    - 先頭の `cl-spec/` を落とすだけで足りるのが 163 回。
+    - 架空の絶対ルートの後ろにあるのが 71 回。
+    - そのほかの架空の接頭辞の後ろにあるのが 26 回。
+    - ほかに、裸の `cl-spec` が 17 回あった(ルートのつもり)。
+    - Qwen3.8 では、33 回中 28 回を回収できる。
+  - **直し方:**
+    - environment が、存在しない `path` / `file_path` を、ルートの下に実在する最長の末尾に書き換える。書き換えは `normalized_arguments` に記録する(F7 や再アンカーと同じ層)。
+    - 書き込み系では、protected・scope の判定より前に書き換える。書き換え先がルートの外になることはない。
+    - エラー文にも添える:「パスはプロジェクトのルートからの相対。package-inferred のパッケージ `cl-spec/src/x` は `src/x.lisp`」。
+  - **計測:** P3c の後に、P3c と対にして測る。
+- ✅ **park の前に clean gate を通す**(中、kernel。実装済み、計測は P3c の後):
+  - **実装:** kernel の `policy-stop-gate`。
+    - governor が run を止める(park・abort)前に、policy の stop gate を consult する。緑なら done にし、理由は「clean verification green at the stop gate (…)」とする。
+    - llm-step-policy(guided・self-directed)は、ソースへのパッチが 1 つでも入っていれば clean gate を返す。
+    - stop gate は、decide を委ねる policy にも委ねる。
+      - mission の wrapper は、そのまま委譲する。人への依頼は、park で終わったときだけ積む。
+      - adaptive は、いまの段に委ねる。
+      - authoring は、fix の段でだけ fix dial に委ねる。
+    - scripted と template は、既定の NIL のままにする。7 月の fixture の手順を変えないためである。
+    - `analyze.py endings` は、これを `done at the stop gate` として分けて数える。
+  - **事例(Ornith P2c の pr164-r3):**
+    - 15 手目の挿入で修正は完成していた。独立採点は緑。
+    - その後モデルは、`.lisp` を `fs-write-file` で 3 回上書きしようとして拒否された。続いて、存在しないフォームへの `lisp-edit-form` が失敗した。この 4 連続の失敗パッチで park になった。
+    - 修正の後、テストは一度も走っていない。
+  - **関係:** Phase 5 の「緑の clean gate の後に、予算で park される」と同じ穴である。タスクのテストが緑のまま止まっても、ハーネスはそれを見ない。
+  - **直し方の候補:**
+    - governor が park を決めたら、先に clean gate を走らせる。緑なら done にし、報告に停止の理由を「park の時点で clean gate が緑」と出す。
+    - これで上の 2 件を一つの直しで覆える。
+  - **影響:**
+    - I3 は保たれる(done には緑の clean gate が要る)。
+    - 費用は、park した run ごとに gate 1 回。
+    - 計測の条件を変えるので、P3c の後にする。
+- **起きていないハーネスの不具合を理由に諦める**(中、モデル依存):
+  - **規模:** 6/40 run が give-up で終わった。Qwen3.8 は 0/33。
+  - **事例:** うち 3 run は、起きていない不具合を理由にした。
+    - pr153-r3 は 3 手で「fs-read-file が全パスで 400 でブロックされている」と書いた。実際には fs-read-file を一度も呼んでいない。
+    - pr25-r2 は、自分が書いた誤ったパスを「サンドボックスのパスがずれた」とした。
+    - pr201-r4 は、自分の呼び出しの誤り(CL-USER での `(load-system …)`、存在しない `cl-spec:load-system`)を「環境の問題」とした。
+  - **候補:** 編集の前で、予算が多く残っているうちの give-up を一度だけ差し戻す。そのとき、ログの事実(呼んでいないツール、拒否の原因)を view に出す。
+  - **扱い:** まず記録だけにする。
+- **引数の組み立て**(低、モデル依存):
+  - **件数:**
+    - 必須の引数を欠いた呼び出しが 29 回。ツール一覧には `*` で必須の印が出ている。
+    - `lisp-edit-form` の replace に、定義の本体だけを渡したのが 12 回。
+    - `.lisp` を `fs-write-file` で上書きしようとしたのが 5 回。
+    - `run-tests` に `framework: asdf` と `test` を併用したのが 6 run。選択実行は Rove のみ。
+  - **候補:**
+    - 最後のものは、`test` / `tests` があるとき `framework` を落とせば通る。
+    - ほかは、エラー文の案内で足りるかを見る。
+
+## 2026-11-30 Ornith-1.5 での P3a 由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase3-ornith.md` § P3a。spectrum probe(Phase 3a)を足した P3a は、P2c と対にして完了 1/40(P2c は 2/40)。Suspects は正しかった(24 run 中 20 run)が、遅いか、来なかった。
+
+- ✅ **probe がモデルの最初の手の前に走らない**(高、guided。実装済み、計測は P3e):
+  - **規模:** probe が走ったのは action 2〜59(中央値 19)。40 run 中 13 run では走らなかった。10 run はモデルが赤いテストを一度も走らせず、3 run は解決しないテスト名しか走らせなかった。
+  - **原因:** 設計(`2026-11-30-spectrum-localization-design.md` §1)は「ベースラインの赤を観測した後」に probe を送る。だが bench の経路(`run-mission`)では、誰もベースラインを走らせない。guided はモデル自身の最初の赤い run を待っていた。
+  - **実装:** guided の `%harness-step`。テストがまだ一度も走っていなければ、ハーネスが canonical の verify を自分で走らせ、赤なら続けて probe を送る。
+    - green-stop は、ハーネス自身のベースラインの run を数えない。開始時点で受け入れ条件を満たすミッションが、最初の手で終わらないようにするため。
+    - governor は、ベースラインの赤を「停滞した検証」の 1 回目に数える(設計どおり。閾値 3 は観測フェーズの 1 回を見込んでいる)。ベースラインの後、モデルが編集せずに続けて 2 回走らせると park になる。
+    - ハーネスの手(ベースラインと probe)は、そのツールが action space にあるときだけ送る。action space の外の呼び出しは event log に残らないので、`generic-mcp` の条件では probe が毎ステップ送り直され、モデルに手番が回らなかった(P3a のコードからあった穴。実際の計測は `runtime-native` なので、当たっていない)。
+- ✅ **`SYSTEM-LOAD` の番兵で probe を使い切る**(中、guided。実装済み、計測は P3e):
+  - **事例:** pr110-r1、pr164-r2、pr212-r3。モデルの編集でテストシステムが読み込めなくなり、最初の赤が `SYSTEM-LOAD`(verdict `load-failed`)だった。probe はそれを失敗テストと取り違え、「no rove test of the project is loaded」で終わった。probe は一度きりなので、機会はそれで尽きた。
+  - **実装:** probe の失敗テスト名と、足りない名前を探す理由から、`SYSTEM-LOAD` を除く。probe は本物の失敗テストを待つ。
+- **正しい Suspects が完了に結びつかない**(記録のみ、モデル依存):
+  - pr110 r2〜r4: 修正フォームが 1 位。モデルは 3〜17 回編集したが、テストは赤のままだった。ここでの律速は、修正そのものを書くこと。
+  - pr54 r1〜r2(1 位)と pr215 r1〜r3(4 位): 一度も編集しなかった。3 run は予算で、1 run は stall rule で終わり、1 run は諦めた。
+- **finding は行動予算に数えない**(低、記録のみ):
+  - pr212-r1 は 73 行動と 77 件の finding で、kernel の 150 ステップ上限に達した。80 行動の予算より先だった。
+  - finding も 1 回のモデル呼び出しである。150 ステップの上限が歯止めになっているので、いまは記録だけにする。
+- **存在しないパスの率がスイープの間で揺れる**(計測上の注意):
+  - P2c 23.8% → P3a 7.4%。だが P3a のハーネスは、probe が走るまで P2c と同じ view を出す。率は probe の前(9.1%)でも、probe のない run(10.1%)でも低かった。
+  - P2c の中でも、繰り返しごとに 36% → 20% → 18% → 16% と下がっていた。原因はハーネスの外にあり、ここからは見えない。
+  - **扱い:** P3d のパスの効果は、スイープ間の率ではなく、同じ run の中で比べる(付け替えた読み取り対、なお拒否された読み取り)。
+
+## 2026-11-30 Ornith-1.5 での P3c 由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase3-ornith.md` § P3c。予算の見える化(317cba7)と名前つき読み取りの縮約(d963572)を足した P3c は、P3a と対にして完了 1/40(P3a も 1/40)。一度も編集しなかった run は 21 → 17。予算で切れた run は 12 のまま。
+
+- **読み取りに使えない一手**(高、guided。記録のみ、設計待ち):
+  - **規模:** 静かな連続が 30 に達した run は 19。そのあと 5 手以内に編集したのは 1 run。予算に触れた理由は 9 run にあったが、8 run は 69 手目より後で、直後の手は 6 run が読み取りだった。
+  - **見立て:** view の警告は読まれても、行動を変えない。Ornith は「正しく編集するためにもう一度読む」を最後まで続ける。
+  - **案:** 静かな連続が長くなったとき、または残りの手が少ないとき、guided が一手だけ編集ツールと give-up しか出さない。あるいは、編集をハーネスの手として求める。どの手でどのツールを出すかは方針の設計なので、設計を先に書く。
+- **Ornith の大きな読み取りの形**(中、change ledger。記録のみ):
+  - **規模:** §2.5 の縮約で収まるのは、P3c の 8000 文字越え 80 件のうち 17 件(Qwen3.8 の P2c は 463 件のうち 302 件)。残る 63 件は `content_pattern` 付き 42、`collapsed: false` 19、名前だけ 2。
+  - Ornith は `content_pattern` に関数名を渡すので、呼び出し側まで展開される(pr54: `validate-fixture-replay` の 12 行と、135 行の呼び出し側)。
+  - Ornith は Lisp を主に fs-read-file で読む(1 run あたり 25 回、lisp-read-file は 8 回)。P3c では 464 件が 8000 文字を越え、取り込みは先頭だけを残した。
+  - **案:** Lisp ソースの大きな fs-read-file は、先頭ではなくファイルの outline を残す(次の読み取りでフォームを名指しできる)。`content_pattern` の読み取りは、パターンと同じ名前のフォームを呼び出し側より先に残す。
+- **反復による park が 4 → 0**(記録のみ):
+  - P3a の反復は fs-read-file と fs-list-directory のループで、P3c の 2 つの変更はどちらも触れない。効果とは数えない。
+- **存在しないパスの率が逆向きに揺れた**(計測上の注意):
+  - P3a 7.4% → P3c 17.1%。この経路は変えていない。P3a で記録した揺れの、逆向きである。P3d は run の中で比べる(既定どおり)。
+
+## 2026-11-30 Ornith-1.5 での P3d 由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase3-ornith.md` § P3d。読み取りパスの付け替えと stop gate(e7551a6)を足した P3d は、P3c と対にして完了 0/40(P3c は 1/40)。付け替えは設計どおりに効いたが、完了は動かなかった。
+
+- **付け替え規則の 2 つの穴**(低、environment。記録のみ):
+  - **規模:** P3d で拒否された 76 件のうち 8 件。それ以前のスイープでは、再生して 3〜6 件ずつ。
+  - システム名(`NAME.asd`)を落とすのは、パスの先頭にあるときだけ。`projects/common-cl/cl-spec/src` のように途中にあると落とさない(6 件)。
+  - ルートの外の絶対パスは、先にルートの下に読み替えて存在を確かめる。`/src/backends/x.lisp` は読み替えると存在するので、規則はそのまま通し、cl-mcp がルートの外として拒否する(2 件)。
+  - **案:** 途中のシステム名までを落とす。ルートの外の絶対パスは、相対に読んだもの全体を最初の候補にする。
+- **付け替えたことをモデルに伝えない**(低、view。記録のみ):
+  - 付け替えは action event に残るが、view には出ない。pr153-r4 は同じ誤ったパスを 13 回送った。読み取りはすべて成功したので、失った手はない。
+  - **案:** 結果に「このパスとして読んだ」と一行添える。書き込みのパスは付け替えないので、モデルが正しいパスで書けるようになる。
+- **付け替えでも拾えないパス**(記録のみ):
+  - 残る 76 件の内訳は、ルートの下に似た名前もない 32、同じ名前が別のディレクトリにある 17、拡張子の欠落・誤り 13、ほか 14。
+  - 名前だけで探すのは、別のファイルに当たりうるので、設計で避けている。モデル側の誤りとして残す。
+- **stop gate が拾うべき run がなかった**(記録のみ):
+  - ソースの patch がある状態で governor が止めた 9 run すべてで gate を走らせ、9 run とも赤だった(テストが赤 4、読み込み失敗 4、worker のヒープ枯渇 1)。独立採点が緑の run は 40 run 中 0。
+  - 費用は止まる run ごとに 1 回(0.3〜62 秒)。P2c の pr164-r3 のような run が出るまで、効果は測れない。
+
+## 2026-12-01 Ornith-1.5 での P3e 由来
+
+結果文書 `docs/benchmarks/results-2026-11-30-phase3-ornith.md` § P3e。最初の一手の前にベースラインのテストと probe を走らせる P3e(81bb517)は、P3d と対にして完了 0/40(P3d も 0/40)。probe は全 40 run で 2 手目に走り、36 run で正しい候補を出した。それでも、一度も編集しなかった run は 20(P3d は 19)で減らなかった。モデルは読むのをやめる代わりに諦めた。
+
+- **一部だけの置き換えに `lisp-patch-form` を案内する**(中、environment。記録のみ):
+  - **規模:** P3e で断られた編集 62 件のうち 22 件。それ以前のスイープでも 12〜23 件ずつ。
+  - `lisp-edit-form` の replace に定義の一部だけを渡すと、`%body-only-replace` が断る。cl-mcp に通すと定義全体がその断片に置き換わるので、断ること自体は正しい。
+  - 断る文面は「定義全体を渡せ」と言うだけで、一部を変える道具を示さない。モデルは同じ形を送り直した。pr179-r4 は PR の修正行そのもの `(case-name (and case (function-case-name case)))` を、この形で 3 回送った。
+  - **案:** 文面に「定義の一部を変えるなら lisp-patch-form(old_text はフォームから写す)」と添える。
+- **略記の `form_type` を定義子として読む**(低、environment。記録のみ):
+  - **規模:** P3e で 13 件(6 run)。それ以前のスイープでは 1〜4 件ずつ。
+  - `class`・`package`・`method`・`condition` を送り、cl-mcp に「その種類のフォームはない」と断られ、同じ値で送り直した。
+  - **案:** `class` を `defclass`、`package` を `defpackage`、`method` を `defmethod`、`condition` を `define-condition` と読み替える。`var` は `defvar`・`defparameter`・定数のどれか決まらないので、断ったままにする。
+- **編集のパスも読み取りと同じ規則で付け替える**(低、environment。要判断):
+  - **規模:** P3e で 7 件(4 run)。それ以前のスイープでは 0〜4 件ずつ。
+  - `/data/`・`/workspace/` のような架空のルートを実在のパスの前に付けて書き込み、ルートの外として断られた。4 run とも、パッチ失敗の連続で止まった。
+  - 書き込みは付け替えないと決めて e7551a6 を入れた(別のファイルを書き換えうるため)。ルートの外か、何も指さないパスで、その末尾が実在する場合だけに限る案。
+- **最初の編集の前の諦めを一度だけ断る**(中、policy。記録のみ):
+  - **規模:** P3e で諦めた 15 run のうち 11 run が理由に PR の修正フォームの名前を挙げ、そのうち 8 run は一度も編集を送っていない(P2c〜P3d では 1〜3 run)。
+  - 理由文は修正を説明したうえで、手を出さない:「安全にパッチを当てられない」(pr179-r3)、「推測で直すより」(pr215-r3)、「調査はほぼ完了」(pr212-r4)。
+  - **案:** 編集を一度も送っていない諦めは一度だけ断り、Suspects とモデル自身の最後の finding を返して、そこに書いた編集を求める。
+  - P3c で挙げた「読み取りに使えない一手」はこれに置き換える。P3e のモデルは読むのをやめるときに諦めを選んだので、編集と諦めだけを許す一手では同じ諦めに当たる。
+- **予算の節の手数表示が、早い諦めの口実になっている疑い**(中、view。記録のみ):
+  - 予算の節が入る前(P2c・P3a)は、諦めの理由が手数の予算を挙げたことはなかった(14 件中 0)。入った P3c 以降は 36 件中 15 件が挙げ、うち 13 件は 20 手以上残っていた。pr215-r1 は 10 手目に「使える予算の内では終えられない」と書いた。画面には残り 70 手と出ていた。
+  - スイープをまたいだ相関で、因果は示していない。
+  - **案:** 同じハーネスで、手数の行を終盤(残り手数が少ないとき)だけ出す版と比べる。
+- **probe の候補は正しいが、編集に結びつかない**(記録のみ):
+  - 一度も編集しなかった 20 run のうち 16 run は、最初の画面に正しい候補があった。候補を名前で読むか編集した run は 40 run 中 24(P3d は 26 run 中 12)。
+  - 位置の特定はもうボトルネックではない。残る層は、編集すると決めることと、編集の呼び出しを正しく組むこと。

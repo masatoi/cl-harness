@@ -24,6 +24,8 @@
                 #:argument-string
                 #:result-text
                 #:+patch-tool-names+)
+  (:import-from #:cl-harness/src/agent/localization
+                #:spectrum-probe-p)
   (:export #:exploration-ledger
            #:findings
            #:probes
@@ -100,7 +102,10 @@ legacy-proven Phase-H heuristic. Idempotent."
         (seq (interaction-observation-seq interaction)))
     (cond
       ((and (interaction-ok-p interaction)
-            (member tool +probe-tool-names+ :test #'string=))
+            (member tool +probe-tool-names+ :test #'string=)
+            ;; the harness's spectrum probe is the Suspects section, not a
+            ;; runtime probe of the agent's (its code is a few KB)
+            (not (spectrum-probe-p interaction)))
        (push (make-probe :tool tool
                          :code (argument-string interaction "code")
                          :summary (result-text interaction)

@@ -18,6 +18,7 @@
                 #:interaction-error-message
                 #:interaction-observation-seq
                 #:result-text
+                #:result-status-error-message
                 #:+patch-tool-names+)
   (:export #:verification-ledger
            #:last-load
@@ -32,6 +33,7 @@
            #:last-invocation-error
            #:invocation-error-text
            #:invocation-error-seq
+           #:run-tests-no-signal-reason
            #:clean-verified-p
            #:active-failures
            #:resolved-failures
@@ -45,6 +47,44 @@
 
 (defstruct (load-result (:conc-name load-result-))
   ok-p summary seq)
+
+(defun %compiler-error-detail (result)
+  "The compiler's first caught ERROR or WARNING block in a failed load-system
+RESULT's compiler_output, with the form it was in, on one line (bounded), or
+NIL. That block is the cause; the status message only says that compile-file
+failed (P15b 020: the agent reloaded ~60 times on \"COMPILE-FILE-ERROR while
+compiling\" alone)."
+  (let ((output (and (hash-table-p result) (gethash "compiler_output" result))))
+    (when (stringp output)
+      (let* ((lines (mapcar (lambda (line) (string-trim '(#\; #\Space #\Tab #\Return) line))
+                            (uiop:split-string output :separator '(#\Newline))))
+             (at (position-if (lambda (line)
+                                (member line '("caught ERROR:" "caught WARNING:") :test #'string=))
+                              lines)))
+        (when at
+          (let* ((in (find-if (lambda (line) (uiop:string-prefix-p "in: " line))
+                              lines :end at :from-end t))
+                 (body (loop for line in (nthcdr (1+ at) lines)
+                             until (or (uiop:string-prefix-p "caught " line)
+                                       (uiop:string-prefix-p "compilation unit" line))
+                             unless (zerop (length line)) collect line))
+                 (text (format nil "~@[~A: ~]~{~A~^ ~}" in body)))
+            (if (> (length text) 400)
+                (concatenate 'string (subseq text 0 400) " …")
+                text)))))))
+
+(defun %load-summary (interaction)
+  "The view's summary of a failed load-system INTERACTION: the error or
+status message on one line, then the compiler's caught block when the result
+carries one."
+  (let* ((result (interaction-result interaction))
+         (message (or (interaction-error-message interaction)
+                      (result-status-error-message result)
+                      (result-text interaction)))
+         (detail (%compiler-error-detail result)))
+    (format nil "~@[~A~]~@[ — ~A~]"
+            (and message (substitute #\Space #\Newline message))
+            detail)))
 
 (defstruct (test-run (:conc-name test-run-))
   passed failed clean-p seq)
@@ -143,27 +183,58 @@ keys off the record's seq."
 crashed: No test found for ...\")."
   (and (stringp reason) (search "No test found for" reason) t))
 
+(defparameter +no-signal-verdicts+
+  '("unresolved" "result-unknown" "no-tests-ran" "all-skipped" "pass-incomplete")
+  "run-tests verdicts (cl-mcp ≥ 3.3) under which the run says nothing about
+the code: a resolution failure, an uncounted fallback run, nothing run, only
+skips, or a pass with tests left unrun. None may resolve a failure or count
+as green.")
+
+(defun %first-failure-reason (result)
+  "The first failed_tests entry's reason in RESULT, or NIL."
+  (let ((entries (and (hash-table-p result) (gethash "failed_tests" result))))
+    (when (and (consp entries) (hash-table-p (first entries)))
+      (%failure-reason (first entries)))))
+
 (defun %invocation-error-text (result passed failed)
-  "Reason string when a run-tests RESULT carries no verification
-signal — the CALL was wrong, not the code — else NIL. Two shapes
-(blind-guided trace, 2026-07-12): naming the MAIN system instead of
-the test system runs 0 tests, and folding failed=0 as green RESOLVED
-every active failure; a mis-scoped test name makes every failed_tests
-entry a \"No test found for ...\" crash, and folding it as red sent a
-model that had already landed the correct fix chasing a phantom."
-  (cond
-    ((and (eql passed 0) (eql failed 0))
-     "run-tests ran 0 tests (wrong system? name the TEST system)")
-    ((and failed (plusp failed))
-     (let ((entries (when (hash-table-p result)
-                      (gethash "failed_tests" result))))
-       (when (and (consp entries)
-                  (every (lambda (entry)
-                           (and (hash-table-p entry)
-                                (%not-found-reason-p
-                                 (%failure-reason entry))))
-                         entries))
-         (%failure-reason (first entries)))))))
+  "Reason string when a run-tests RESULT carries no verification signal —
+the CALL was wrong, not the code — else NIL.
+
+cl-mcp ≥ 3.3 says so itself through \"verdict\": unresolved (a test name
+that does not resolve; reported as a TEST-RESOLUTION entry with failed=1),
+result-unknown (the ASDF fallback, e.g. the MAIN system named instead of
+the test system), no-tests-ran, all-skipped and pass-incomplete. Older
+cl-mcp has no verdict, so two shapes are recognised from the counts
+(blind-guided trace, 2026-07-12): 0/0 — folding failed=0 as green RESOLVED
+every active failure — and every failed_tests entry a \"No test found for\"
+crash — folding it as red sent a model that had already landed the correct
+fix chasing a phantom. The verdict check comes first: on cl-mcp 3.3 the
+July text no longer appears and a mis-scoped call read as a real red
+(2026-11-29 compat golden E2)."
+  (let ((verdict (and (hash-table-p result) (gethash "verdict" result))))
+    (cond
+      ((member verdict +no-signal-verdicts+ :test #'equal)
+       (format nil "run-tests verdict ~A — the call carried no verification signal~@[: ~A~]"
+               verdict (%first-failure-reason result)))
+      ((and (eql passed 0) (eql failed 0))
+       "run-tests ran 0 tests (wrong system? name the TEST system)")
+      ((and failed (plusp failed))
+       (let ((entries (when (hash-table-p result)
+                        (gethash "failed_tests" result))))
+         (when (and (consp entries)
+                    (every (lambda (entry)
+                             (and (hash-table-p entry)
+                                  (%not-found-reason-p
+                                   (%failure-reason entry))))
+                           entries))
+           (%failure-reason (first entries))))))))
+
+(defun run-tests-no-signal-reason (result)
+  "Why the run-tests RESULT verified nothing (the call was wrong, not the code:
+an unresolved test name, the main system's 0/0, ...), or NIL when it carries a
+verification signal. The ledger records such a run as an invocation error, and
+the governor's stall counter skips it."
+  (%invocation-error-text result (%result-int result "passed") (%result-int result "failed")))
 
 (defun %record-test-run (ledger interaction)
   (let* ((result (interaction-result interaction))
@@ -213,7 +284,7 @@ model that had already landed the correct fix chasing a phantom."
              (make-load-result
               :ok-p ok
               :summary (or (interaction-error-message interaction)
-                           (unless ok (result-text interaction)))
+                           (unless ok (%load-summary interaction)))
               :seq seq))
        (when ok (setf (%load-seq ledger) seq)))
       ((string= tool "run-tests")

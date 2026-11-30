@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":31,"error":{"code":-32601,"message":"Tool spec-list belongs to the optional tool group 'cl-spec', which is not enabled in this server. Enable it by setting MCP_ENABLE_TOOL_GROUPS=cl-spec in the server's environment, or by passing :tool-groups (list :cl-spec) to cl-mcp:run."}}

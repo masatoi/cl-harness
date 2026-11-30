@@ -9,6 +9,9 @@
 
 (defpackage #:cl-harness/src/agent/json
   (:use #:cl)
+  ;; no symbols: the dependency, so that loading this subsystem by itself (a
+  ;; test system's file, in a fresh image) loads yason first
+  (:import-from #:yason)
   (:export #:parse-json))
 
 (in-package #:cl-harness/src/agent/json)

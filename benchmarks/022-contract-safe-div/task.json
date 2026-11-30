@@ -1,0 +1,16 @@
+{
+  "id": "022-contract-safe-div",
+  "description": "F-B: safe-div truncates with floor; the example tests pass, only the cl-spec contract catches it.",
+  "system": "contract-safe-div",
+  "test-system": "contract-safe-div/tests",
+  "issue": "safe-div (src/main.lisp) must return A divided by B as an exact rational (0 when B is zero); it is wrong for some inputs. Fix the source.",
+  "fixture-dir": "fixture",
+  "contracts": {
+    "spec-system": "contract-safe-div/specs",
+    "functions": ["contract-safe-div/src/main::safe-div"],
+    "properties": [],
+    "seed": "42",
+    "trials": 200,
+    "protected": ["specs/"]
+  }
+}

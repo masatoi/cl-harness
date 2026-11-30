@@ -85,6 +85,18 @@
       (ok (equal "/from-nested" (gethash "path" args)))
       (ok (= 1 (hash-table-count args))))))
 
+(deftest parse-action-keeps-a-false-argument-false
+  ;; yason reads JSON false as NIL by default and writes NIL as null; cl-mcp
+  ;; rejects null for a boolean since af1e611 (2026-11), so legacy's
+  ;; collapsed:false failed on every call (2026-11-29 Phase 2 pilot: 51 of 200
+  ;; calls). The arguments must go back out with the false the model wrote.
+  (let* ((a (parse-action
+             "{\"type\":\"tool_call\",\"tool\":\"lisp-read-file\",\"arguments\":{\"path\":\"a.lisp\",\"collapsed\":false,\"recursive\":true}}"))
+         (wire (with-output-to-string (s) (yason:encode (agent-action-arguments a) s))))
+    (ok (search "\"collapsed\":false" wire))
+    (ok (search "\"recursive\":true" wire))
+    (ok (equal "a.lisp" (gethash "path" (agent-action-arguments a))))))
+
 (deftest parse-action-finish-fixed
   (let ((a (parse-action
             "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}")))

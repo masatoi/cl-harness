@@ -27,6 +27,7 @@
            #:argument-string
            #:result-text
            #:result-error-p
+           #:result-status-error-message
            #:interaction-succeeded-p
            #:+patch-tool-names+))
 
@@ -116,13 +117,38 @@ the shape is absent (lesson: check key presence, never guess shapes)."
                                    " …[truncated]")
                       text))))))))))
 
+(defun %first-content-text (result)
+  "The first content element's \"text\" of a tools/call RESULT, or NIL."
+  (when (hash-table-p result)
+    (multiple-value-bind (content present-p) (gethash "content" result)
+      (when (and present-p (consp content))
+        (let ((first-element (first content)))
+          (when (hash-table-p first-element)
+            (let ((text (gethash "text" first-element)))
+              (when (stringp text) text))))))))
+
+(defun result-status-error-message (result)
+  "Failure detail when a tools/call RESULT reports failure through its own
+\"status\" field — load-system answers a compile failure with
+{\"status\":\"error\",\"message\":...} and no isError (every cl-mcp from
+2026-07 through 3.3.0) — else NIL. The one implementation of this check:
+three policies once carried private copies and the ledgers, the kernel and
+the clean-gate oracle carried none (2026-11-29 compat audit)."
+  (when (and (hash-table-p result) (equal (gethash "status" result) "error"))
+    (let ((message (gethash "message" result)))
+      (or (and (stringp message) message)
+          (%first-content-text result)
+          "tool reported status error"))))
+
 (defun result-error-p (interaction)
-  "True when the TOOL itself reported failure (MCP result \"isError\")
-— distinct from transport-level failure (INTERACTION-OK-P)."
+  "True when the TOOL itself reported failure — MCP result \"isError\", or a
+\"status\":\"error\" result (RESULT-STATUS-ERROR-MESSAGE) — as distinct from
+transport-level failure (INTERACTION-OK-P)."
   (let ((result (interaction-result interaction)))
     (and (hash-table-p result)
-         (multiple-value-bind (value present-p) (gethash "isError" result)
-           (and present-p value t)))))
+         (or (multiple-value-bind (value present-p) (gethash "isError" result)
+               (and present-p value t))
+             (and (result-status-error-message result) t)))))
 
 (defun interaction-succeeded-p (interaction)
   "True when the round-trip completed AND the tool reported success."

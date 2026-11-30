@@ -12,6 +12,8 @@
   (:use #:cl)
   (:import-from #:cl-harness/src/agent/json
                 #:parse-json)
+  (:import-from #:cl-harness/src/agent/usage
+                #:model-budget-exhausted)
   (:export #:agent-action
            #:agent-action-type
            #:agent-action-tool
@@ -362,6 +364,28 @@ mis-fire into a form_name hint."
        "Hint: the form_name did not resolve. Use the bare symbol for a defun/defmacro, the full specializer list for a defmethod (e.g. \"area ((s square))\"), and the package name for a defpackage.")
       (t nil))))
 
+(defun %one-line (text limit)
+  "TEXT with each run of whitespace written as one space, cut to LIMIT
+characters with a trailing ellipsis when longer."
+  (let ((line (with-output-to-string (out)
+                (let ((space nil))
+                  (loop for char across text
+                        do (if (member char '(#\Space #\Tab #\Newline #\Return #\Page))
+                               (setf space t)
+                               (progn (when space (write-char #\Space out) (setf space nil))
+                                      (write-char char out))))))))
+    (if (> (length line) limit)
+        (concatenate 'string (subseq line 0 limit) "…")
+        line)))
+
+(defun %failure-note (condition reply)
+  "One line for a reply that did not parse: CONDITION and, when REPLY (a
+string) came back, how it began."
+  (let ((reason (%one-line (princ-to-string condition) 200)))
+    (if (stringp reply)
+        (format nil "~A; the reply began: ~S" reason (%one-line reply 120))
+        reason)))
+
 (defun obtain-action (fn prompt &key (max-tries 3))
   "Call FN (a function of one prompt string returning a raw LLM response)
 and PARSE-ACTION the result, retrying up to MAX-TRIES.
@@ -369,8 +393,14 @@ and PARSE-ACTION the result, retrying up to MAX-TRIES.
 On a parse failure (or an error raised by FN itself, e.g. a transport
 error) the failure is appended to the ORIGINAL PROMPT — the view is
 retained, the note does not compound across retries — so the next sample
-can self-correct. Returns (values ACTION NIL) on the first parseable
-reply, or (values NIL ERROR-MESSAGE) once MAX-TRIES is exhausted.
+can self-correct. The failure names how the reply began, so a run that ends
+on prose replies shows what the model wrote. Returns (values ACTION NIL) on
+the first parseable reply, or (values NIL ERROR-MESSAGE) once MAX-TRIES is
+exhausted.
+
+A MODEL-BUDGET-EXHAUSTED refusal is not retried: it goes on to the caller at
+once (another sample cannot fit a budget that is spent; the kernel parks the
+mission on it).
 
 This makes the policies tolerant of the intermittently-malformed action
 JSON that small local models emit, instead of failing the whole mission
@@ -378,16 +408,19 @@ on the first bad reply."
   (let ((current prompt)
         (last-error "(no attempt)"))
     (dotimes (i max-tries (values nil last-error))
-      (handler-case
-          (return (values (repair-edit-action
-                           (parse-action (funcall fn current)))
-                          nil))
-        (error (condition)
-          (setf last-error (princ-to-string condition))
-          (setf current
-                (format nil "~A~2%IMPORTANT: your previous reply was not a ~
+      (let ((reply nil))
+        (handler-case
+            (progn
+              (setf reply (funcall fn current))
+              (return (values (repair-edit-action (parse-action reply)) nil)))
+          (model-budget-exhausted (condition)
+            (error condition))
+          (error (condition)
+            (setf last-error (%failure-note condition reply))
+            (setf current
+                  (format nil "~A~2%IMPORTANT: your previous reply was not a ~
 valid action (~A). Reply with EXACTLY ONE valid JSON object and nothing ~
 else -- no markdown fences, no prose. Escape every newline inside a ~
 string value as \\n. For a tool call, \"type\" must be \"tool_call\" and ~
 the tool's arguments go under \"arguments\"."
-                        prompt last-error)))))))
+                          prompt last-error))))))))

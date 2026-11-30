@@ -25,6 +25,9 @@
                 #:governor-stalled-verify-cycles
                 #:governor-identical-action-run
                 #:governor-breaches
+                #:governor-started
+                #:governor-spent-usd
+                #:governor-quiet-run
                 #:check-governor
                 #:reset-governor-progress
                 #:progress-stalled
@@ -129,6 +132,103 @@
     (apply-interaction governor (%interaction "run-tests" :seq 2
                                               :result (%hash "failed" 0)))
     (ok (zerop (governor-stalled-verify-cycles governor)))))
+
+(deftest a-run-tests-call-that-verified-nothing-is-not-a-verify-cycle
+  ;; Phase 2 P2b, pr25: the baseline (red), a test name that did not resolve,
+  ;; the baseline again: parked at 3 stalled cycles after three actions. The
+  ;; unresolved call ran no test, so it is not a cycle.
+  (let ((governor (make-instance 'governor)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 1
+                                     :result (%hash "verdict" "fail" "passed" 576 "failed" 1)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 2
+                                     :result (%hash "verdict" "unresolved"
+                                                    "passed" 0 "failed" 1)))
+    (ok (= 1 (governor-stalled-verify-cycles governor)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 3
+                                     :result (%hash "verdict" "fail" "passed" 576 "failed" 1)))
+    (ok (= 2 (governor-stalled-verify-cycles governor)))
+    (ok (null (governor-breaches governor)))))
+
+(deftest a-patch-stays-unverified-through-a-call-that-verified-nothing
+  ;; A 0/0 run on the wrong system neither resets the stall like a green run
+  ;; nor uses up the patch: the next real run is the patch's verification.
+  (let ((governor (make-instance 'governor)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 1
+                                     :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 2
+                                     :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 3
+                                     :result (%hash "verdict" "result-unknown"
+                                                    "passed" 0 "failed" 0)))
+    (ok (= 2 (governor-stalled-verify-cycles governor)))
+    (apply-interaction governor (%interaction "lisp-edit-form" :seq 4))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 5
+                                     :result (%hash "passed" 0 "failed" 0)))
+    (apply-interaction governor
+                       (%interaction "run-tests" :seq 6
+                                     :result (%hash "verdict" "fail" "passed" 5 "failed" 1)))
+    (ok (zerop (governor-stalled-verify-cycles governor)))))
+
+(deftest the-wall-clock-is-a-budget
+  ;; A mission spec's budget.minutes (Phase 4 design §2): the run's own wall
+  ;; clock, not the log's, so a resumed mission starts its allowance afresh.
+  (let ((governor (make-instance 'governor :max-seconds 600)))
+    (ok (null (governor-breaches governor)))
+    (setf (governor-started governor)
+          (- (get-internal-real-time) (* 601 internal-time-units-per-second)))
+    (let ((breach (find :budget (governor-breaches governor) :key #'car)))
+      (ok breach)
+      (ok (search "seconds: 601 >= 600" (cdr breach))))))
+
+(deftest the-usd-budget-folds-the-model-usage
+  ;; Phase 6 cost budget: what was spent is what the logged model_usage
+  ;; metrics cost (so a resumed mission keeps it), and a step is not taken
+  ;; when the last call's reservation no longer fits.
+  (let ((governor (make-instance 'governor :max-usd 1)))
+    (flet ((usage (usd reserve seq)
+             (apply-event governor
+                          (make-harness-event :metric
+                                              (%hash "kind" "model_usage"
+                                                     "usd" usd "reserve_usd" reserve)
+                                              :seq seq))))
+      (usage 0.3d0 0.4d0 1)
+      (ok (null (governor-breaches governor)))
+      (ok (< (abs (- 0.3d0 (governor-spent-usd governor))) 1d-9))
+      (testing "a call at no known price adds nothing"
+        (usage nil nil 2)
+        (ok (< (abs (- 0.3d0 (governor-spent-usd governor))) 1d-9)))
+      (usage 0.35d0 0.4d0 3)
+      (let ((breach (find :budget (governor-breaches governor) :key #'car)))
+        (ok breach)
+        (ok (search "usd: $0.65 spent + $0.40 for the next call > $1.00" (cdr breach))))))
+  (testing "without a budget, spending breaches nothing"
+    (let ((governor (make-instance 'governor)))
+      (apply-event governor (make-harness-event :metric
+                                                (%hash "kind" "model_usage"
+                                                       "usd" 50d0 "reserve_usd" 1d0)
+                                                :seq 1))
+      (ok (null (governor-breaches governor))))))
+
+(deftest the-quiet-run-counts-actions-since-an-edit-or-a-test-run
+  ;; 2026-11-30-budget-view-design.md §2
+  (let ((governor (make-instance 'governor)))
+    (dotimes (i 3)
+      (apply-interaction governor (%interaction "lisp-read-file" :seq (+ 2 i)
+                                                :arguments (%hash "name_pattern" (format nil "f~D" i)))))
+    (ok (= 3 (governor-quiet-run governor)))
+    (apply-interaction governor (%interaction "lisp-edit-form" :seq 10))
+    (ok (zerop (governor-quiet-run governor)) "an edit ends the run")
+    (apply-interaction governor (%interaction "clgrep-search" :seq 11))
+    (ok (= 1 (governor-quiet-run governor)))
+    (apply-interaction governor (%interaction "run-tests" :seq 12 :result (%hash "failed" 1)))
+    (ok (zerop (governor-quiet-run governor)) "so does a test run")))
 
 (deftest evaluate-reports-breaches
   (let ((governor (make-instance 'governor
