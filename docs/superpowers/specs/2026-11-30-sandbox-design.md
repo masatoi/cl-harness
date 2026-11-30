@@ -147,14 +147,17 @@ done になった mission の cl-mcp がサンドボックスで走っていた�
 - **記録:** 判定は oracle `independent-check` の結果として mission の log に書く(I2)。報告の Verification の節に `- independent-check: PASS — … in a fresh container, the worktree read-only` と出る。
   - 確認の中の呼び出しは、mission の action としては数えない(この環境は log を持たない)。
 - **赤のとき:** mission は done ではなく failed になる(`independent check failed: …`、止まった理由の分類は "independent check")。I3 の「done には緑の clean gate」を、mission のコードが届かない場所での緑に強めたものである。
-- **確かめないもの:** 契約(spec-check)と公開 API は、mission のコンテナの clean gate だけで確かめる。
+- **テストの後に確かめるもの:** 契約(spec-check)と公開 API。mission の clean gate と同じ oracle を、mission の前に取ったベースラインのまま評価する(`with-acceptance`、mode は `:clean`)。
+  - 契約のある mission では、確認用のコンテナでも cl-spec の群を有効にする。
+  - 公開 API の比べ方は、偽の transport の単体テストと smoke の 3 部(`keep_api` あり)で確かめた。
+  - 契約を実際のコンテナで確かめる道は、まだ走らせていない。
 - **サンドボックスでなかったとき:** 確認はしない。報告にも出ない。
 
 ## 3. 残るリスク(この形では防がない)
 
 - **ディスク:** 作業ツリーのマウントには容量の上限がない。書き込みは、時間の予算の範囲に収まるだけである。
-- **同じコンテナの中での採点の改ざん:** テストの system については、§2.7 で塞いだ。
-  - 契約と公開 API の確認は、まだ mission のコンテナの中だけで行う。
+- **同じコンテナの中での採点の改ざん:** テスト、契約、公開 API は、§2.7 で塞いだ。
+  - mission の名前つきの受入テスト(`acceptance.tests`)は、テストの system の全テストの中で走る。
 - **イメージの古さ:** 焼き込んだ cl-mcp は、ホストの cl-mcp より古いことがある。報告にイメージの cl-mcp の sha を書くので、気づける。
 - **依存の不足:** 作業ツリーの版が新しい依存を足していると、コンテナでは読み込めない。モデルには `load-system` の誤りとして見える。
   - その system を `CLH_SANDBOX_SYSTEMS` に入れて、作り直す。
@@ -227,4 +230,4 @@ done になった mission の cl-mcp がサンドボックスで走っていた�
 
 - モデルを使った実走。endpoint は P2c / P3a / P3c の計測で埋まっている。
 - 計測(sweep)の隔離。
-- 契約と公開 API を、別のコンテナで確かめること(§2.7)。
+- 契約を、実際の確認用のコンテナで走らせること(§2.7)。

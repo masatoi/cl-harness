@@ -345,6 +345,76 @@ first."
       (ok (search "- result: failed — independent check failed: 1/3 tests failed" report))
       (ok (search "- independent-check: FAIL" report)))))
 
+(defclass api-transport (mcp-transport)
+  ((exports :initarg :exports :reader transport-exports))
+  (:documentation "A green cl-mcp whose API snapshot (a repl-eval) shows package s
+exporting EXPORTS."))
+
+(defmethod transport-send-request ((transport api-transport) body)
+  (let* ((parsed (yason:parse body))
+         (id (gethash "id" parsed))
+         (method (gethash "method" parsed)))
+    (flet ((reply (&rest result)
+             (with-output-to-string (out)
+               (yason:encode (alexandria:plist-hash-table
+                              (list "jsonrpc" "2.0" "id" id
+                                    "result" (alexandria:plist-hash-table result :test #'equal))
+                              :test #'equal)
+                             out)))
+           (named (name) (alexandria:plist-hash-table (list "name" name) :test #'equal)))
+      (cond ((null id) "")
+            ((equal method "initialize") (reply "protocolVersion" "2025-06-18"))
+            ((equal method "tools/list")
+             (reply "tools" (mapcar #'named '("run-tests" "load-system" "pool-kill-worker"
+                                              "repl-eval"))))
+            ((equal "repl-eval" (gethash "name" (gethash "params" parsed)))
+             (reply "stdout"
+                    (format nil "{\"api\":1,\"packages\":[{\"name\":\"s\",\"found\":true,~
+\"symbols\":[~{{\"name\":~S,\"names\":[{\"kind\":\"function\"}]}~^,~}]}]}~%"
+                            (transport-exports transport))))
+            (t (reply "verdict" "pass" "passed" 3 "failed" 0))))))
+
+(defun %done-keeping-the-api (project state check-exports)
+  "(values STATUS REPORT) of a mission that keeps s's API and goes green in a
+(pretend) sandbox; the independent check's cl-mcp shows s exporting CHECK-EXPORTS."
+  (let ((replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                       "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}"))
+        (environments 0))
+    (multiple-value-bind (status report-path)
+        (run-mission-spec (%spec project "\"keep_api\": [\"s\"]")
+                          :state-root state :stream (make-broadcast-stream)
+                          :step-fn (lambda (prompt)
+                                     (declare (ignore prompt))
+                                     (or (pop replies)
+                                         "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"x\"}"))
+                          :isolation (lambda (spec)
+                                       (resolve-mission-isolation
+                                        spec :sandbox (make-sandbox :image "clh:test")
+                                             :check #'%image-there :getenv (%operator nil)))
+                          :environment-factory
+                          (lambda (root log)
+                            (make-cl-mcp-environment
+                             :client (make-mcp-client
+                                      (make-instance 'api-transport
+                                                     :exports (if (= 1 (incf environments))
+                                                                  '("A")
+                                                                  check-exports)))
+                             :condition :runtime-native :event-log log :project-root root)))
+      (values status (uiop:read-file-string report-path)))))
+
+(deftest an-independent-check-compares-the-public-api-too
+  (with-project (project state)
+    (multiple-value-bind (status report) (%done-keeping-the-api project state '("A"))
+      (ok (eq :done status))
+      (ok (search "public API of s unchanged in a fresh container" report)))))
+
+(deftest an-api-the-fresh-container-does-not-see-takes-the-done-back
+  (with-project (project state)
+    (multiple-value-bind (status report) (%done-keeping-the-api project state '())
+      (ok (eq :failed status))
+      (ok (search "independent check failed: api: public API changed: s:A is no longer exported"
+                  report)))))
+
 (defun %spec-named (project id)
   (parse-mission-spec
    (parse-json (format nil "{\"id\": ~S, \"goal\": \"Make A return 2.\", \"project\": \"~A\", ~

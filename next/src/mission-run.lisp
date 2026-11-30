@@ -64,6 +64,8 @@
                 #:verdict-reason)
   (:import-from #:cl-harness/src/agent/verification-oracle
                 #:verification-oracle)
+  (:import-from #:cl-harness/src/agent/all-of-oracle
+                #:with-acceptance)
   (:import-from #:cl-harness/src/agent/sandbox
                 #:stricter-isolation
                 #:sandbox-from-environment
@@ -416,8 +418,9 @@ the final gate then fails on the missing baseline instead of passing."
 
 (defun %check-environment (spec root sandbox)
   "A fresh cl-mcp for SPEC's independent check: SANDBOX's image in a new container
-that sees the worktree ROOT read-only. It logs nothing itself: its verdict goes
-to the mission's log."
+that sees the worktree ROOT read-only, with the tool groups the mission had (its
+contracts need cl-spec's). It logs nothing itself: its verdict goes to the
+mission's log."
   (let ((name (sandbox-container-name (format nil "~A-check" (mission-spec-id spec)))))
     (make-cl-mcp-environment
      :command (list* "env" (format nil "MCP_PROJECT_ROOT=~A" root)
@@ -427,17 +430,19 @@ to the mission's log."
                                                                   (mission-spec-id spec))
                                                           "cl-harness.check=1")))
      :condition :runtime-native :request-timeout 600 :project-root root
+     :tool-groups (cons "clhs" (and (mission-spec-contracts spec) (list "cl-spec")))
      :cleanup (lambda () (sandbox-remove sandbox name)))))
 
-(defun %independent-check (spec root log-path sandbox environment-factory)
+(defun %independent-check (spec root log-path sandbox environment-factory &optional acceptance)
   "After a done mission whose cl-mcp ran in SANDBOX, load SPEC's system and run
 its test system again, in a fresh container that sees the worktree ROOT
-read-only (2026-11-30-sandbox-design.md §2.7). That container is out of reach
-of anything the mission's code left running in its own. The verdict goes to
-the mission's log at LOG-PATH as the independent-check oracle's result, and is
-returned. Without a sandbox, return NIL and log nothing. ENVIRONMENT-FACTORY,
-when given (tests), makes the check's environment the way it makes the
-mission's."
+read-only (2026-11-30-sandbox-design.md §2.7); then ACCEPTANCE's final oracles
+(the contracts, the public API), against the baselines taken before the mission.
+That container is out of reach of anything the mission's code left running in
+its own. The verdict goes to the mission's log at LOG-PATH as the
+independent-check oracle's result, and is returned. Without a sandbox, return
+NIL and log nothing. ENVIRONMENT-FACTORY, when given (tests), makes the check's
+environment the way it makes the mission's."
   (when sandbox
     (let ((environment nil))
       (unwind-protect
@@ -447,10 +452,12 @@ mission's."
                           (setf environment (if environment-factory
                                                 (funcall environment-factory root nil)
                                                 (%check-environment spec root sandbox)))
-                          (evaluate (make-instance 'verification-oracle
-                                                   :system (mission-spec-system spec)
-                                                   :test-system (mission-spec-test-system spec)
-                                                   :mode :incremental)
+                          (evaluate (with-acceptance
+                                        (make-instance 'verification-oracle
+                                                       :system (mission-spec-system spec)
+                                                       :test-system (mission-spec-test-system spec)
+                                                       :mode :incremental)
+                                      acceptance :clean)
                                     environment))
                       (error (condition)
                         (make-verdict :oracle :independent-check :pass-p nil
@@ -530,7 +537,7 @@ the worktree read-only (%INDEPENDENT-CHECK); when that is red, the mission is
               (environment-close opened)))
         (when (eq status :done)
           (let ((verdict (%independent-check spec root log-path (car isolation)
-                                             environment-factory)))
+                                             environment-factory acceptance)))
             (when (and verdict (not (verdict-pass-p verdict)))
               (setf status :failed
                     reason (format nil "independent check failed: ~A"
