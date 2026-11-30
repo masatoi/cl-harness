@@ -74,12 +74,23 @@ clh_sha=$(cat "$clh_dir/.snapshot-commit")
 mcp_sha=$(cat "$mcp_dir/.snapshot-commit")
 spec_sha=$(cat "$spec_dir/.snapshot-commit")
 
-endpoint_up() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$CL_HARNESS_LLM_BASE_URL/models" | grep -q 200; }
+# Up means serving the experiment's model, not just answering /models: on
+# 2026-11-30 the server came back with another model, every call got 404, and
+# 14 runs "failed" in 3 s before anyone noticed. A wrong model is an outage.
+endpoint_up() {
+  curl -s -m 10 "$CL_HARNESS_LLM_BASE_URL/models" 2>/dev/null \
+    | python3 -c 'import json, sys
+try:
+    ids = [m["id"] for m in json.load(sys.stdin)["data"]]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if sys.argv[1] in ids else 1)' "$CL_HARNESS_LLM_MODEL"
+}
 wait_endpoint() {
   local waited=0
   until endpoint_up; do
     [ $waited -ge 1800 ] && return 1
-    echo "[$(date +%T)] endpoint down; waiting ($waited s)" >&2
+    echo "[$(date +%T)] endpoint down, or not serving $CL_HARNESS_LLM_MODEL; waiting ($waited s)" >&2
     sleep 30; waited=$((waited + 30))
   done
 }
@@ -152,8 +163,8 @@ for r in $(seq 1 "$n"); do
       # record, take the run out of the denominator, and redo it.
       inv=$exp_dir/invalid/$id-r$r-$(date +%s)
       mv "$run_dir" "$inv"
-      echo "endpoint down after the run (exit $rc)" > "$inv/INVALID"
-      echo "[$(date +%T)] $exp $id r$r INVALID (endpoint down); will redo"
+      echo "endpoint down, or not serving $CL_HARNESS_LLM_MODEL, after the run (exit $rc)" > "$inv/INVALID"
+      echo "[$(date +%T)] $exp $id r$r INVALID (endpoint down or another model); will redo"
       wait_endpoint || die "LLM endpoint unreachable; resume later with the same command"
       continue
     fi
