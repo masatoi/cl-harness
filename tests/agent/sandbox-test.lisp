@@ -126,6 +126,14 @@
         (ok (equal root-name (%after argv "-w")))
         (ok (equal (list "clh:test" +sandbox-entry-point+) (last argv 2)))))))
 
+(deftest a-checking-container-sees-the-whole-worktree-read-only
+  (with-worktree (root)
+    (let ((root-name (string-right-trim "/" (uiop:native-namestring root)))
+          (argv (sandbox-stdio-command (make-sandbox :user "1:1") root :writable nil)))
+      (ok (equal (list (format nil "type=bind,src=~A,dst=~:*~A,readonly" root-name))
+                 (%all-after argv "--mount"))
+          "the independent check's container cannot change what it checks"))))
+
 (deftest a-mount-of-a-path-with-a-comma-is-quoted
   (let ((root (uiop:ensure-directory-pathname
                (merge-pathnames (format nil "clh-sandbox,~36R/" (random (expt 36 8)))

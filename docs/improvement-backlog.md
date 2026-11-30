@@ -2327,3 +2327,13 @@ authoring e2e(results doc の該当節)でこれを実際に踏み、scratch プ
 - **読み取りが view を埋める**(中、Phase 3a): 1 回の読み取りは先頭 8000 文字まで view に出るので、2 回で
   8000 トークンの予算がほぼ埋まる(散文で止まった 3 run の prompt は 33〜34K 文字)。予算を使い切った
   8 run は 80 アクション中 71〜79 が読み取り。局所化部品と、編集なしで読み続けたときの収束の促しを 3a で。
+
+## 2026-11-30 Phase 5(サンドボックス)由来
+
+- **緑の clean gate の後に、action の予算で park される**(低、kernel): `tools/sandbox/smoke.lisp` の mission を予算 10 手で走らせたときに起きた。
+  - **数え方:** ハーネス自身の手も予算に数える。この run では、ベースラインの `load-system` と API の取得、clean gate の kill・load・run-tests と API の比較で 6 手だった。
+  - **順番:** clean gate が緑で終わったあと、guided は次の手で finish を返す。しかし kernel はその手の前に governor の判定をするので、`actions: 10 >= 10` で park になった。
+  - **報告:** `clean gate: PASS` なのに `parked` と出た。誤った done ではないので、I3 は守られている。分類の誤りである。
+  - **起きる頻度:** P2c の 33 run(予算 80)では 0 件だった。
+  - **直し方の候補:** governor が数える手を、モデルの手に限る(oracle が環境に出す action に印を付ける)。または、緑の gate の直後の 1 手は、finish なら予算の判定より先に通す。
+  - **影響:** どちらも計測の条件を変えるので、P3a / P3c の後にする。

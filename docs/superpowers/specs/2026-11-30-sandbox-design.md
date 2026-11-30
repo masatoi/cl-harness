@@ -135,11 +135,23 @@ docker run -i --rm --init --name clh-<mission>-<乱数> --label cl-harness.sandb
 - これからは `unwind-protect` で閉じる。サンドボックスでは、コンテナも消える。
 - 基底クラス `environment` に、何もしない `environment-close` を足す。
 
+### 2.7 採点用の別コンテナ(independent check)
+
+done になった mission の cl-mcp がサンドボックスで走っていたら、もう一度確かめる(`%independent-check`)。
+
+- **何をするか:** 同じイメージの新しいコンテナで、system を読み込み、テストの system を走らせる。このコンテナは作業ツリー全体を読み取り専用で見る(`sandbox-stdio-command :writable nil`)。
+- **なぜ別のコンテナか:** mission のコンテナには、モデルのコードが起動したプロセスが残っているかもしれない。それが最後の clean gate に手を出せる(tmpfs 上の FASL を差し替える、など)。新しいコンテナには、それが届かない。
+- **記録:** 判定は oracle `independent-check` の結果として mission の log に書く(I2)。報告の Verification の節に `- independent-check: PASS — … in a fresh container, the worktree read-only` と出る。
+  - 確認の中の呼び出しは、mission の action としては数えない(この環境は log を持たない)。
+- **赤のとき:** mission は done ではなく failed になる(`independent check failed: …`、止まった理由の分類は "independent check")。I3 の「done には緑の clean gate」を、mission のコードが届かない場所での緑に強めたものである。
+- **確かめないもの:** 契約(spec-check)と公開 API は、mission のコンテナの clean gate だけで確かめる。
+- **サンドボックスでなかったとき:** 確認はしない。報告にも出ない。
+
 ## 3. 残るリスク(この形では防がない)
 
 - **ディスク:** 作業ツリーのマウントには容量の上限がない。書き込みは、時間の予算の範囲に収まるだけである。
-- **同じコンテナの中での採点の改ざん:** 居残ったプロセスが、最後の clean gate の新しい worker に手を出せる。たとえば tmpfs 上の FASL を差し替える。
-  - 採点を別のコンテナで、作業ツリーを読み取り専用にして走らせるのが、次の段である(ロードマップの「採点用コンテナは別」)。
+- **同じコンテナの中での採点の改ざん:** テストの system については、§2.7 で塞いだ。
+  - 契約と公開 API の確認は、まだ mission のコンテナの中だけで行う。
 - **イメージの古さ:** 焼き込んだ cl-mcp は、ホストの cl-mcp より古いことがある。報告にイメージの cl-mcp の sha を書くので、気づける。
 - **依存の不足:** 作業ツリーの版が新しい依存を足していると、コンテナでは読み込めない。モデルには `load-system` の誤りとして見える。
   - その system を `CLH_SANDBOX_SYSTEMS` に入れて、作り直す。
@@ -157,6 +169,7 @@ docker run -i --rm --init --name clh-<mission>-<乱数> --label cl-harness.sandb
   - fixture の `load-system` と `run-tests`
   - `pool-kill-worker` の後に、新しい worker で `run-tests` が通ること
 - **mission の dry run:** `CLH_MISSION_DRY_RUN=1` で、作業ツリー、サンドボックスの cl-mcp、ベースライン、報告まで通す。モデルは呼ばない。
+- **台本どおりの mission(smoke の 3 部):** 返答を決めておいた mission を、`isolation: "required"` で走らせる。修正、clean gate、independent check、ブランチへのコミット、後始末までを、モデルなしで通す。
 - **計測(sweep)は隔離しない:** P2c / P3a / P3c と比べられる条件を保つ。隔離して測るのは、別に入れる(opt-in)。
 
 ## 5. 実地の確認(2026-11-30)
@@ -167,7 +180,8 @@ docker run -i --rm --init --name clh-<mission>-<乱数> --label cl-harness.sandb
 - 焼き込みは約 76 秒。点検(新しい image で計画を立て直す)では、コンパイルの残りは 0 だった。
 - イメージは 371 MB。ラベルは cl-mcp ffb8a96、cl-spec b66e49d、SBCL 2.5.0.roswell。
 
-**`tools/sandbox/smoke.lisp`:** 14 項目がすべて通った。
+**`tools/sandbox/smoke.lisp`:** 最初の版の 14 項目がすべて通った(下の表)。
+後で §2.7 の確認用のコンテナ(4 項目)と、台本どおりの mission(7 項目)を足した。合わせて 25 項目がすべて通る(§5 の最後)。
 
 | 確かめたこと | 結果 |
 |---|---|
@@ -197,8 +211,17 @@ docker run -i --rm --init --name clh-<mission>-<乱数> --label cl-harness.sandb
 - 報告に `- isolation: docker (cl-harness-sandbox:latest, cl-mcp ffb8a96; network none, memory 4g, 4 cpus, 512 pids; read-only: .git, tests/)` の行がある。
 - 終わったあと、`docker ps -a --filter label=cl-harness.sandbox=1` は空だった。
 
+**smoke の 2 部と 3 部**(§2.7 を足した後):
+
+- **確認用のコンテナ:** 作業ツリーには書けない。それでも、system は読み込め、テストは緑だった。
+- **台本どおりの mission:** 赤のテスト、`lisp-patch-form`、緑のテスト、finish の順に返答を決めておいた。結果は次のとおり。
+  - done になった。clean gate(テストと公開 API)が通り、新しいコンテナでの independent check も通った。
+  - 修正は mission のブランチにコミットされた。project 自体の作業ツリーは変わらなかった。
+  - コンテナは残らなかった。
+  - 予算を 10 手にしたときは、緑の clean gate の後に予算切れで park になった。ハーネス自身の手も予算に数えるからである。`docs/improvement-backlog.md` の 2026-11-30 Phase 5 の節に記録した。P2c の 33 run では 0 件だった。
+
 **まだやっていないこと:**
 
 - モデルを使った実走。endpoint は P2c / P3a / P3c の計測で埋まっている。
 - 計測(sweep)の隔離。
-- 採点用の別コンテナ(§3)。
+- 契約と公開 API を、別のコンテナで確かめること(§2.7)。

@@ -164,10 +164,11 @@ read-only, and neither .. nor a symlink can lead there."
        (concatenate 'string (uiop:native-namestring root)
                     (uiop:native-namestring (uiop:enough-pathname truename root-truename)))))))
 
-(defun sandbox-stdio-command (sandbox worktree &key name read-only labels)
+(defun sandbox-stdio-command (sandbox worktree &key name read-only labels (writable t))
   "(values ARGV MOUNTED). ARGV runs the image's stdio cl-mcp (+SANDBOX-ENTRY-POINT+)
 in a fresh container of SANDBOX, named NAME when given. WORKTREE (a directory) is
-mounted at its own path and is writable. Each path of READ-ONLY (absolute, or
+mounted at its own path, writable unless WRITABLE is NIL (an independent check's
+container must not change what it checks). Each path of READ-ONLY (absolute, or
 relative to WORKTREE: a mission's protected directories, the worktree's .git)
 that exists inside WORKTREE is mounted read-only over it; MOUNTED lists those, as
 READ-ONLY gives them. The rest of the file system is read-only, /tmp a tmpfs,
@@ -202,7 +203,7 @@ strings, label the container after cl-harness.sandbox=1."
             "--user" (or (sandbox-user sandbox) (%current-user))
             "--log-driver" "none")
       (loop for variable in +sandbox-passthrough-variables+ append (list "-e" variable))
-      (list "--mount" (%bind root-name nil))
+      (list "--mount" (%bind root-name (not writable)))
       read-only-mounts
       (list "-w" root-name (sandbox-image sandbox) +sandbox-entry-point+))
      (nreverse mounted))))

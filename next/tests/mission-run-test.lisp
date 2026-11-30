@@ -297,6 +297,52 @@ a cl-mcp (a sandbox's container) running each")
           (ok (equal "none" (gethash "mode" (gethash "isolation" (gethash "mission" json)))))))
       (ok (search ";; isolation: none (preferred)" (get-output-stream-string output))))))
 
+(defun %done-in-a-sandbox (project state check-transport)
+  "(values STATUS REPORT ENVIRONMENT-LOGS) of a mission whose cl-mcp ran in a
+(pretend) sandbox and whose tests go green: CHECK-TRANSPORT answers its
+independent check. ENVIRONMENT-LOGS holds each environment's event log, newest
+first."
+  (let ((replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                       "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}"))
+        (logs '()))
+    (multiple-value-bind (status report-path)
+        (run-mission-spec (%spec project) :state-root state :stream (make-broadcast-stream)
+                          :step-fn (lambda (prompt)
+                                     (declare (ignore prompt))
+                                     (or (pop replies)
+                                         "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"x\"}"))
+                          :isolation (lambda (spec)
+                                       (resolve-mission-isolation
+                                        spec :sandbox (make-sandbox :image "clh:test")
+                                             :check #'%image-there :getenv (%operator nil)))
+                          :environment-factory
+                          (lambda (root log)
+                            (push log logs)
+                            (make-cl-mcp-environment
+                             :client (make-mcp-client
+                                      (make-instance (if (= 1 (length logs))
+                                                         'green-transport
+                                                         check-transport)))
+                             :condition :runtime-native :event-log log :project-root root)))
+      (values status (uiop:read-file-string report-path) logs))))
+
+(deftest a-done-mission-is-checked-again-in-a-fresh-sandbox
+  ;; 2026-11-30-sandbox-design.md §2.7: the tests run again in a new container
+  ;; that sees the worktree read-only
+  (with-project (project state)
+    (multiple-value-bind (status report logs) (%done-in-a-sandbox project state 'green-transport)
+      (ok (eq :done status))
+      (ok (= 2 (length logs)) "the check gets an environment of its own")
+      (ok (null (first logs)) "its calls are not the mission's actions; its verdict is")
+      (ok (search "- independent-check: PASS — 3 tests passed in a fresh container" report)))))
+
+(deftest a-red-independent-check-takes-the-done-back
+  (with-project (project state)
+    (multiple-value-bind (status report) (%done-in-a-sandbox project state 'red-transport)
+      (ok (eq :failed status) "I3: done needs the tests green where the mission's code cannot reach")
+      (ok (search "- result: failed — independent check failed: 1/3 tests failed" report))
+      (ok (search "- independent-check: FAIL" report)))))
+
 (deftest acceptance-joins-contracts-and-the-public-api
   (with-project (project state)
     (ok (null (mission-acceptance-fn (%spec project))))

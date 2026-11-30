@@ -90,6 +90,7 @@
       ("stalled verify cycles" . "stall rule")
       ("identical consecutive actions" . "repetition")
       ("model gave up" . "model gave up")
+      ("independent check failed" . "independent check")
       ("unhandled error" . "error"))
   :test #'equal
   :documentation "Phrases of a mission's end reason and the layer they name (the
