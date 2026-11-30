@@ -10,6 +10,9 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
                                        edits, run-tests scoping (mined PR tasks)
        analyze.py quiet    EXP...      per run: actions, the first edit, the longest
                                        run with no edit or test run; runs never edited
+       analyze.py budget   EXP...      per run: where 30 quiet actions brought the
+                                       Budget warning, the actions to the next edit,
+                                       where the model first named the action budget
        analyze.py paths    EXP...      paths that named nothing (refused), reads the
                                        environment re-rooted, runs done at the stop gate
        analyze.py probe    EXP         per run: when the spectrum probe ran, what it
@@ -365,6 +368,65 @@ def cmd_quiet(exps):
         print(f"  never edited: {never} of {total}")
 
 
+QUIET_WARNING = 30  # +quiet-warning-threshold+ in src/agent/context-compiler.lisp
+NAMES_THE_BUDGET = re.compile(r"\bactions? (?:left|remain)|remaining action|limited (?:budget|actions)"
+                              r"|budget (?:is )?nearly|exhausted (?:most |reading )?actions"
+                              r"|\b\d+\s*/\s*\d+ actions", re.I)
+
+
+def budget_stats(run_dir):
+    """(the action after which the quiet run first reached QUIET_WARNING, or None;
+    the actions from there to the next edit, or None; the actions taken when a
+    decision's text first named the action budget, or None). From QUIET_WARNING
+    quiet actions on, the view's Budget section warns (317cba7); before that commit
+    the view had no Budget section, so the first figure is where it would have."""
+    warned = to_edit = named = None
+    quiet = index = 0
+    for line in open(os.path.join(run_dir, "events.jsonl")):
+        event = json.loads(line)
+        payload = event.get("payload") or {}
+        if event.get("type") == "action":
+            index += 1
+            tool = payload.get("tool")
+            if warned is not None and to_edit is None and tool in EDIT_TOOLS:
+                to_edit = index - warned
+            if tool in EDIT_TOOLS or tool == "run-tests":
+                quiet = 0
+            else:
+                quiet += 1
+                if quiet == QUIET_WARNING and warned is None:
+                    warned = index
+        elif event.get("type") == "decision" and named is None:
+            if NAMES_THE_BUDGET.search(payload.get("text") or payload.get("hypothesis") or ""):
+                named = index
+    return warned, to_edit, named
+
+
+def cmd_budget(exps):
+    """Per run that reached QUIET_WARNING quiet actions or named the action budget:
+    where the warning came, the actions to the next edit, and where the model's
+    reasons first named the budget (2026-11-30-budget-view-design.md)."""
+    for exp in exps:
+        print(f"== {exp}")
+        warned_runs = prompt = named_runs = 0
+        for d in run_dirs(exp):
+            if not os.path.exists(os.path.join(d, "events.jsonl")):
+                continue
+            m = metadata(d)
+            warned, to_edit, named = budget_stats(d)
+            if warned is None and named is None:
+                continue
+            warned_runs += warned is not None
+            prompt += to_edit is not None and to_edit <= 5
+            named_runs += named is not None
+            print(f"  {os.path.basename(d):20s} {m['outcome']} {ending(m):15s} "
+                  f"quiet {QUIET_WARNING} after {warned or '-':>3}  "
+                  f"next edit {'+' + str(to_edit) if to_edit else '-':>4}  "
+                  f"named the budget after {named or '-':>3}")
+        print(f"  reached {QUIET_WARNING} quiet actions: {warned_runs} runs; edited within 5 actions "
+              f"of it: {prompt}; reasons named the action budget: {named_runs}")
+
+
 def cmd_paths(exps):
     """Per experiment: the calls refused for a path that names nothing, the reads the
     environment re-rooted (normalized_arguments.path, e7551a6), and the runs done at
@@ -483,7 +545,7 @@ def main(argv):
         cmd_evidence(args[0])
     elif command == "probe" and len(args) == 1:
         cmd_probe(args[0])
-    elif command in ("endings", "refusals", "repeats", "reads", "quiet", "paths") and args:
+    elif command in ("endings", "refusals", "repeats", "reads", "quiet", "budget", "paths") and args:
         globals()["cmd_" + command](args)
     else:
         sys.exit(__doc__)
