@@ -385,6 +385,21 @@ goal が曖昧すぎるか大きすぎると、モデルは計画の代わりに
 - 設計は `docs/superpowers/specs/2026-11-30-escalation-design.md` にあります。
 - Claude のモデルは有料で、spec に `budget.usd` が要ります。
 
+### いくつもの mission をまとめて走らせる（2026-11-30〜）
+
+`CLH_MISSION_SPEC` に、空白で区切って複数のファイル（mission spec でも計画でもよい）を書くと、一括実行になります。
+
+```bash
+CLH_MISSION_SPEC="fix-a.json fix-b.json plan-c.json" CLH_MISSION_CONCURRENCY=2 \
+ros run --load tools/mission-run.lisp
+```
+
+- **並べる数:** `CLH_MISSION_CONCURRENCY`（既定 1）。
+- **出力:** 各 mission の出力は `<state>/batch-<stamp>/<id>.log` に書かれます。`batch.md` に、それぞれの結果・ブランチ・報告が並びます。
+- **endpoint の上限:** モデルの要求は、endpoint ごとの上限を守ります。ローカルの endpoint は同時に 1 つで、並列の要求で落ちるからです。ある mission がテストを走らせているあいだに、別の mission がモデルを呼べます。
+  - 上限が効くのは、1 つのプロセスの中だけです。計測の sweep が使っている endpoint に、一括実行を向けないでください。
+- **始められない mission:** 準備の誤りなど、始められない mission があっても、ほかの mission は続きます。終了コードは、すべてが done のときだけ 0 です。
+
 ### サンドボックスで走らせる（2026-11-30〜）
 
 モデルの書いたコードは、cl-mcp の worker で動きます。mission では、その cl-mcp を docker のコンテナに閉じ込められます。

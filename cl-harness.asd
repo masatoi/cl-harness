@@ -70,6 +70,7 @@
                "cl-harness/tests/agent/environment-test"
                "cl-harness/tests/agent/event-test"
                "cl-harness/tests/agent/event-log-test"
+               "cl-harness/tests/agent/endpoint-limit-test"
                "cl-harness/tests/agent/exploration-ledger-test"
                "cl-harness/tests/agent/goal-projection-test"
                "cl-harness/tests/agent/governor-test"

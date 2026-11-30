@@ -39,6 +39,8 @@
                 #:%mission-stdio-command)
   (:import-from #:cl-harness/src/agent/mission-plan
                 #:parse-mission-plan)
+  (:import-from #:cl-harness-next/src/mission-batch
+                #:run-missions)
   (:import-from #:cl-harness/src/agent/authoring-policy
                 #:authoring-policy
                 #:policy-mode
@@ -342,6 +344,74 @@ first."
       (ok (eq :failed status) "I3: done needs the tests green where the mission's code cannot reach")
       (ok (search "- result: failed — independent check failed: 1/3 tests failed" report))
       (ok (search "- independent-check: FAIL" report)))))
+
+(defun %spec-named (project id)
+  (parse-mission-spec
+   (parse-json (format nil "{\"id\": ~S, \"goal\": \"Make A return 2.\", \"project\": \"~A\", ~
+                            \"system\": \"s\", \"test_system\": \"s/tests\"}"
+                       id (uiop:native-namestring project)))))
+
+(defun %green-job (project id)
+  "A job for RUN-MISSIONS: mission ID on PROJECT, whose tests go green."
+  (let ((replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                       "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}")))
+    (list (%spec-named project id)
+          :step-fn (lambda (prompt)
+                     (declare (ignore prompt))
+                     (or (pop replies)
+                         "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"x\"}"))
+          :environment-factory (lambda (root log)
+                                 (make-cl-mcp-environment
+                                  :client (make-mcp-client (make-instance 'green-transport))
+                                  :condition :runtime-native :event-log log :project-root root)))))
+
+(deftest a-batch-runs-its-missions-side-by-side
+  ;; 2026-11-30-batch-design.md §1.2: three missions, two at a time, one project
+  (with-project (project state)
+    (let ((output (make-string-output-stream)))
+      (multiple-value-bind (all-done-p rows path)
+          (run-missions (list (%green-job project "fix-a") (%green-job project "fix-b")
+                              (%green-job project "fix-c"))
+                        :concurrency 2 :state-root state :stream output)
+        (ok all-done-p)
+        (ok (equal '("fix-a" "fix-b" "fix-c") (mapcar (lambda (row) (gethash "id" row)) rows))
+            "the rows keep the jobs' order")
+        (ok (every (lambda (row) (equal "done" (gethash "status" row))) rows))
+        (ok (every (lambda (row) (probe-file (gethash "log" row))) rows) "each job has its log")
+        (let ((markdown (uiop:read-file-string path)))
+          (ok (eql 0 (search "# Batch" markdown)))
+          (ok (search "3 of 3 done" markdown))
+          (ok (search "| fix-b | mission | done |" markdown)))
+        (ok (probe-file (merge-pathnames "batch.json" (uiop:pathname-directory-pathname path))))
+        (ok (= 3 (count-if (lambda (line) (search "cl-harness/fix-" line))
+                           (uiop:split-string (%git project "branch" "--list" "cl-harness/*")
+                                              :separator '(#\Newline))))
+            "every mission got its branch, though the worktrees were made at once")
+        (ok (search ";; [3/3]" (get-output-stream-string output)))))))
+
+(deftest a-batch-refuses-a-mission-twice
+  (with-project (project state)
+    (ok (handler-case (progn (run-missions (list (%green-job project "fix-a")
+                                                 (%green-job project "fix-a"))
+                                           :state-root state :stream (make-broadcast-stream))
+                             nil)
+          (mission-spec-error (condition) (search "fix-a" (princ-to-string condition)))))
+    (ok (null (uiop:directory-exists-p state)) "nothing is made")))
+
+(deftest a-job-that-cannot-start-does-not-stop-the-others
+  (with-project (project state)
+    (let ((refused (append (%green-job project "fix-b")
+                           (list :isolation (lambda (spec)
+                                              (resolve-mission-isolation
+                                               spec :sandbox (make-sandbox :image "clh:test")
+                                                    :check #'%image-missing
+                                                    :getenv (%operator "required")))))))
+      (multiple-value-bind (all-done-p rows)
+          (run-missions (list (%green-job project "fix-a") refused)
+                        :concurrency 2 :state-root state :stream (make-broadcast-stream))
+        (ok (not all-done-p))
+        (ok (equal '("done" "error") (mapcar (lambda (row) (gethash "status" row)) rows)))
+        (ok (search "isolation is required" (gethash "reason" (second rows))))))))
 
 (deftest acceptance-joins-contracts-and-the-public-api
   (with-project (project state)

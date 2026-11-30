@@ -224,6 +224,10 @@ worker は LLM が書いたコードをそのまま実行する。自分のマ�
   handoff。計画のステップの昇格は未対応。
 - warm start: 約 8 秒の cl-mcp 起動を省く(起動済み server の再利用、または cl-mcp を焼き込んだ core)。
 - 並列実行: endpoint ごとの同時実行上限つきスケジューラ(ローカル endpoint は 1、クラウドは N)。
+  **2026-11-30 実装済み**(`2026-11-30-batch-design.md`)。
+  - **上限:** 同時に飛ぶモデルの要求の数を、endpoint ごとに抑える(`call-model`、`src/agent/endpoint-limit.lisp`)。ローカルの endpoint は 1、`api.anthropic.com` は 8。
+  - **一括実行:** `run-missions` で、mission と計画をスレッドで並べて走らせる。CLI は `CLH_MISSION_SPEC` に複数のファイルを書き、`CLH_MISSION_CONCURRENCY` で数を決める。
+  - **warm start:** サンドボックスでは、FASL を焼き込んであるので、cl-mcp は約 1.2 秒で応答する。ホストの約 8 秒を省く、という目的は、サンドボックスで果たした。
 
 ## 3. ユーザーの判断が必要な点
 

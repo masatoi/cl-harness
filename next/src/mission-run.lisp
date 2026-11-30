@@ -5,6 +5,9 @@
 
 (defpackage #:cl-harness-next/src/mission-run
   (:use #:cl)
+  (:import-from #:bordeaux-threads
+                #:make-recursive-lock
+                #:with-recursive-lock-held)
   (:import-from #:cl-harness/src/agent/mission-spec
                 #:mission-spec-id
                 #:mission-spec-goal
@@ -105,6 +108,10 @@
 
 (in-package #:cl-harness-next/src/mission-run)
 
+(defvar *git-lock* (make-recursive-lock "mission git")
+  "Held while a mission's worktree is made or committed: missions a batch runs at
+once share their project's repository (2026-11-30-batch-design.md §1.2).")
+
 (defun %git (directory &rest arguments)
   "(values OUTPUT EXIT-CODE ERROR-OUTPUT) of git ARGUMENTS run in DIRECTORY."
   (multiple-value-bind (output error-output code)
@@ -143,13 +150,14 @@ touch the worktree: the harness's later git runs on it and not on the worktree's
                                                  (user-homedir-pathname)))))))
          (worktree (merge-pathnames "worktree/" directory))
          (branch (format nil "cl-harness/~A" name)))
-    (unless (equal "true" (%git project "rev-parse" "--is-inside-work-tree"))
-      (error "~A is not a git repository: a mission works on a branch of it"
-             (uiop:native-namestring project)))
-    (ensure-directories-exist directory)
-    (%git-or-fail project "worktree" "add" "-b" branch (uiop:native-namestring worktree) "HEAD")
-    (values worktree directory branch
-            (%git-or-fail worktree "rev-parse" "--absolute-git-dir"))))
+    (with-recursive-lock-held (*git-lock*)
+      (unless (equal "true" (%git project "rev-parse" "--is-inside-work-tree"))
+        (error "~A is not a git repository: a mission works on a branch of it"
+               (uiop:native-namestring project)))
+      (ensure-directories-exist directory)
+      (%git-or-fail project "worktree" "add" "-b" branch (uiop:native-namestring worktree) "HEAD")
+      (values worktree directory branch
+              (%git-or-fail worktree "rev-parse" "--absolute-git-dir")))))
 
 (defun prepare-mission-worktree (spec &key state-root (stamp (%stamp)))
   "(values WORKTREE MISSION-DIR BRANCH GIT-DIR): a new git worktree of SPEC's
@@ -175,16 +183,17 @@ run that code on the host (2026-11-30-sandbox-design.md §2.5)."
                                      (format nil "--work-tree=~A"
                                              (uiop:native-namestring worktree))))
                           arguments))))
-    (when (plusp (length (git #'%git "status" "--porcelain")))
-      (git #'%git-or-fail "add" "-A")
-      (let ((identity (if (plusp (length (git #'%git "config" "user.email")))
-                          '()
-                          '("-c" "user.name=cl-harness" "-c" "user.email=cl-harness@localhost"))))
-        (apply #'git #'%git-or-fail
-               (append identity
-                       (list "-c" "core.hooksPath=/dev/null" "commit" "-q" "--no-verify"
-                             "-m" message))))
-      (git #'%git-or-fail "rev-parse" "--short" "HEAD"))))
+    (with-recursive-lock-held (*git-lock*)
+      (when (plusp (length (git #'%git "status" "--porcelain")))
+        (git #'%git-or-fail "add" "-A")
+        (let ((identity (if (plusp (length (git #'%git "config" "user.email")))
+                            '()
+                            '("-c" "user.name=cl-harness" "-c" "user.email=cl-harness@localhost"))))
+          (apply #'git #'%git-or-fail
+                 (append identity
+                         (list "-c" "core.hooksPath=/dev/null" "commit" "-q" "--no-verify"
+                               "-m" message))))
+        (git #'%git-or-fail "rev-parse" "--short" "HEAD")))))
 
 (defun mission-acceptance-fn (spec)
   "(values ACCEPTANCE-ORACLES-FN API-ORACLE): SPEC's acceptance beyond the test

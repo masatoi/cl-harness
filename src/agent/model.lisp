@@ -50,6 +50,7 @@
            #:chat-build-request-body
            #:chat-parse-response
            #:complete-chat
+           #:provider-endpoint
            #:%classify-llm-failure))
 
 (in-package #:cl-harness/src/agent/model)
@@ -356,6 +357,15 @@ Signals MODEL-ERROR on an OpenAI error envelope ({\"error\": {...}})."
                  path
                  (concatenate 'string "/" path))))
     (concatenate 'string trim suf)))
+
+(defgeneric provider-endpoint (provider)
+  (:documentation "The URL PROVIDER's requests go to, for the limit on requests in
+flight to one endpoint (src/agent/endpoint-limit.lisp); NIL when it names none
+(a test's provider), which no limit holds back.")
+  (:method ((provider t))
+    nil)
+  (:method ((provider openai-compatible-provider))
+    (provider-base-url provider)))
 
 (defgeneric complete-chat (provider messages &key temperature max-tokens)
   (:documentation "Send a chat completion request and return a CHAT-RESPONSE

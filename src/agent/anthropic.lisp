@@ -27,6 +27,7 @@
                 #:complete-chat
                 #:default-llm-transport
                 #:provider-base-url
+                #:provider-endpoint
                 #:provider-api-key
                 #:provider-model
                 #:provider-default-max-tokens
@@ -455,6 +456,9 @@ attempt, at most eight."
   (if (and retry-after (<= retry-after 60))
       retry-after
       (min 8.0 (* 0.5 (expt 2 attempt)))))
+
+(defmethod provider-endpoint ((provider anthropic-provider))
+  (provider-base-url provider))
 
 (defmethod complete-chat ((provider anthropic-provider) messages
                           &key temperature max-tokens

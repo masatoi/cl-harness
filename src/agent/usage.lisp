@@ -15,6 +15,8 @@
                 #:provider-model
                 #:provider-default-max-tokens
                 #:chat-response-raw)
+  (:import-from #:cl-harness/src/agent/endpoint-limit
+                #:call-with-endpoint-slot)
   (:export #:model-price
            #:make-model-price
            #:model-price-model
@@ -203,16 +205,19 @@ provider's max tokens out."
 is bound: before the call, a call that could pass the budget is refused with
 MODEL-BUDGET-EXHAUSTED and not sent; after it, every billed reply is recorded —
 a failed one too (a refusal, a reply without text), from the MODEL-ERROR's raw
-body, before the error goes on to the caller."
+body, before the error goes on to the caller. The request holds one of its
+endpoint's slots while it is out (CALL-WITH-ENDPOINT-SLOT): a local server takes
+one request at a time, however many missions a batch runs."
   (let ((recorder *usage-recorder*))
     (if (null recorder)
-        (complete-chat provider messages)
+        (call-with-endpoint-slot provider (lambda () (complete-chat provider messages)))
         (progn
           (%reserve recorder provider messages)
           (let ((response (handler-bind ((model-error
                                            (lambda (condition)
                                              (%record recorder provider
                                                       (model-error-raw condition)))))
-                            (complete-chat provider messages))))
+                            (call-with-endpoint-slot
+                             provider (lambda () (complete-chat provider messages))))))
             (%record recorder provider (chat-response-raw response))
             response)))))
