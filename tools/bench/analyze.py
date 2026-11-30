@@ -10,6 +10,8 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
                                        edits, run-tests scoping (mined PR tasks)
        analyze.py quiet    EXP...      per run: actions, the first edit, the longest
                                        run with no edit or test run; runs never edited
+       analyze.py paths    EXP...      paths that named nothing (refused), reads the
+                                       environment re-rooted, runs done at the stop gate
 
 EXP is an experiment id under CLH_BENCH_OUT (default ~/.local/share/cl-harness/bench)
 or a path. Reads next dials' events.jsonl and legacy's transcript.jsonl. Used for
@@ -360,6 +362,27 @@ def cmd_quiet(exps):
         print(f"  never edited: {never} of {total}")
 
 
+def cmd_paths(exps):
+    """Per experiment: the calls refused for a path that names nothing, the reads the
+    environment re-rooted (normalized_arguments.path, e7551a6), and the runs done at
+    the stop gate (the governor stopped them with a green clean gate)."""
+    for exp in exps:
+        runs = run_dirs(exp_dir(exp))
+        calls = refused = rerooted = 0
+        runs_rerooted = stop_gate = 0
+        for d in runs:
+            acts = next_actions(d)
+            calls += len(acts)
+            refused += sum(1 for a in acts if refusal_cause(a) == "bad path")
+            moved = sum(1 for a in acts if isinstance(a["rewrites"], dict) and "path" in a["rewrites"])
+            rerooted += moved
+            runs_rerooted += moved > 0
+            stop_gate += ending(metadata(d)) == "done at the stop gate"
+        print(f"== {exp}: {len(runs)} runs, {calls} calls; paths that named nothing {refused}"
+              f" ({100 * refused / max(calls, 1):.1f}%); re-rooted reads {rerooted}"
+              f" in {runs_rerooted} runs; done at the stop gate {stop_gate}")
+
+
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
@@ -368,7 +391,7 @@ def main(argv):
         cmd_compare(*args)
     elif command == "evidence" and len(args) == 1:
         cmd_evidence(args[0])
-    elif command in ("endings", "refusals", "repeats", "reads", "quiet") and args:
+    elif command in ("endings", "refusals", "repeats", "reads", "quiet", "paths") and args:
         globals()["cmd_" + command](args)
     else:
         sys.exit(__doc__)
