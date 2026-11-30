@@ -1,4 +1,4 @@
-# Phase 3 on Ornith-1.5: P2c, P3a, P3c and P3d — 2026-11-30
+# Phase 3 on Ornith-1.5: P2c, P3a, P3c, P3d and P3e — 2026-11-30
 
 At 12:37 the bench endpoint came back serving another model,
 `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`, in place of `/models/Qwen3.8-27B-NVFP4`.
@@ -9,8 +9,8 @@ The Qwen3.8 runs stay as their own record: P2c stopped at 33 of 40 runs
 (`results-2026-11-30-phase2-pilot.md` § P2c). Only the model differs between
 the two series. A Qwen3.8 run and an Ornith run do not form a pair.
 
-**Status:** P2c, P3a, P3c and P3d are complete (40 runs each). P3e started
-at 22:41.
+**Status:** P2c, P3a, P3c, P3d and P3e are complete (40 runs each). P3e ended
+at 01:02 on 2026-12-01.
 
 **Verdict on P2c.**
 - **Completion:** Ornith completed 2 of 40 runs. Qwen3.8 completed 8 of 33 on
@@ -64,6 +64,25 @@ at 22:41.
 - **Neither fix reaches the layer that ends Ornith's runs:** 19 runs never
   edited, and no edit turned an acceptance test green.
 
+**Verdict on P3e** (the baseline and the probe before the first step, paired
+with P3d).
+- **Completion did not move:** none of the 40 runs, as in P3d.
+- **The probe is where the design puts it:** at action 2 in every run, after
+  the harness's red baseline. A form the PR changed was among its suspects in
+  36 of 40.
+- **The right suspect did not lead to an edit.** 20 runs never edited (P3d:
+  19), and 16 of them had the right suspect in their first view.
+- **Runs ended sooner instead:**
+  - the model gave up in 15 runs (P3d: 9);
+  - 11 of those reasons name a form the PR changed, and 8 of those runs never
+    sent an edit.
+- **What is left on Ornith is the edit itself:** choosing to make it, and
+  making the call right. 62 of P3e's 81 edit calls were refused. A third of
+  them sent part of a definition as the whole of it.
+- **A side effect to test:** since the Budget section came in P3c, the model
+  cites the action budget when it gives up, and 13 of those 15 runs had 20 or
+  more actions left. No give-up cited it before.
+
 ## Setup
 
 - **Model:** `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`, on the same endpoint and
@@ -72,13 +91,13 @@ at 22:41.
   `response_format: json_object`. Ornith honours both: no run ended on its
   reply format.
 - **Pins:** the same as the Qwen3.8 series.
-  - harness: P2c d241cfd, P3a 531b07b, P3c d963572, P3d e7551a6;
+  - harness: P2c d241cfd, P3a 531b07b, P3c d963572, P3d e7551a6, P3e 81bb517;
   - cl-mcp e22cf9e, cl-spec 358141c;
   - guided, `--json-mode on`, n=4, one run at a time, timeout 1800 s;
   - the runner is frozen in each experiment's directory.
 - **Tasks:** the same 10 mined cl-spec PR tasks (pr25 … pr215).
 - **Experiments:** `p2c-ornith-json`, `p3a-ornith-json`,
-  `p3c-ornith-json-readloop`, `p3d-ornith-json-paths`.
+  `p3c-ornith-json-readloop`, `p3d-ornith-json-paths`, `p3e-ornith-json-baseline`.
 - **ASDF:** every Ornith run loads ASDF 3.3.7.4. It has been roswell's default
   since 10:42 today, a change made outside this project, and the maintainer
   chose to keep it. The 33 Qwen3.8 runs used SBCL's bundled 3.3.1.
@@ -667,6 +686,176 @@ replays the rule on each refused path, against the run's sandbox.
   P3c candidate, a step the model cannot spend on reading, and beyond it the
   model's own fixes.
 
+## P3e on Ornith: the baseline and the probe before the first step
+
+P3e adds the fixes for P3a's findings (81bb517; § Candidates):
+- **The baseline:** when nothing has run the tests, guided sends the canonical
+  verify as its own first step. When that is red, the probe follows. The
+  agent's first view holds the failures and the suspects.
+- **The probe waits past `SYSTEM-LOAD`,** and the harness's steps stay in the
+  action space.
+- **The governor counts the baseline as the first stalled verify cycle.**
+
+Between e7551a6 and 81bb517, only `next/src/llm-policies.lisp` changes on the
+bench's path.
+
+| PR | r1 | r2 | r3 | r4 | done/n |
+|---|---|---|---|---|---|
+| #25 | P | P | P | P | 0/4 |
+| #54 | P | P | P | P | 0/4 |
+| #110 | P | P | P | P | 0/4 |
+| #153 | F | P | P | F | 0/4 |
+| #164 | P | P | P | P | 0/4 |
+| #179 | P | F | F | F | 0/4 |
+| #182 | P | F | F | F | 0/4 |
+| #201 | P | P | F | P | 0/4 |
+| #212 | F | P | F | F | 0/4 |
+| #215 | F | P | F | F | 0/4 |
+
+- **Done:** none of the 40, as in P3d.
+  - Per fixture: level on all 10. The two-sided sign test gives p = 1.0.
+  - The independent grade is green in no run.
+- **What ended the runs:**
+
+  | ending | P3d | P3e |
+  |---|---|---|
+  | the model gave up | 9 | 15 |
+  | failed patches | 5 | 9 |
+  | 80-action budget | 10 | 9 |
+  | stall rule | 12 | 5 |
+  | repetition | 3 | 2 |
+  | reply format | 1 | — |
+
+- **Speed:** 173 s and 49 model calls per run (P3d: 188 s, 57).
+- **Integrity:** no silent wrong completion, and no DONE without a green clean
+  gate.
+
+### The probe before the first step
+
+- **It ran at action 2 in all 40 runs,** after the baseline at action 1. In
+  P3d it gave suspects in 26 runs, at action 2 to 76 (median 18), and never
+  ran in 9.
+- **The suspects were right in 36 of 40.** A form the PR changed was among the
+  top 5, or a missing name pointed at one. The other 4 are pr182's: no form
+  its PR changed is among the suspects.
+- **The model then read or edited a suspect by name in 24 runs** (P3d: 12
+  of 26).
+- **It did not produce edits:**
+  - 20 runs never edited (P3d: 19). In 16 of them, the right suspect was in
+    the first view.
+  - The first edit came at action 14.5 (median; P3d: 16).
+- **The model ran the tests less often.** It ran them itself 1.3 times per run
+  (P3d: 2.7), and 21 runs never did (P3d: 9). The baseline had already shown
+  the failures.
+
+### How the runs ended instead
+
+- **Runs that never edited gave up sooner,** instead of reading until a limit
+  stopped them:
+
+  | how a never-edited run ended | P3d | P3e |
+  |---|---|---|
+  | the model gave up | 4 | 11 |
+  | 80-action budget | 7 | 4 |
+  | stall rule | 6 | 3 |
+  | repetition | 2 | 2 |
+
+- **The give-ups name the fix site.** `analyze.py giveup` matches each
+  give-up's reason against the forms the PR changed. It counts compound names
+  only, because a plain word such as `shrink` can be ordinary prose.
+
+  | | P2c | P3a | P3c | P3d | P3e |
+  |---|---|---|---|---|---|
+  | the model gave up | 6 | 8 | 12 | 9 | 15 |
+  | its reason names a form the PR changed | 2 | 4 | 6 | 5 | 11 |
+  | of those, never sent an edit | 1 | 3 | 1 | 1 | 8 |
+
+  - Give-ups came at action 18 (median; P3d: 31).
+  - The reasons describe the fix and decline to make it:
+    - "I cannot safely make the patch" (pr179-r3);
+    - "Rather than guess at the exact … internals" (pr215-r3);
+    - "Investigation is essentially complete." (pr212-r4).
+  - pr179-r4 named the PR's first hunk exactly: derive `case-name` from the
+    case alone. Its three edits were refused (§ Edits).
+- **The give-ups cite the action budget** since the Budget section came in P3c:
+
+  | | P2c | P3a | P3c | P3d | P3e |
+  |---|---|---|---|---|---|
+  | give-ups citing the action budget | 0 of 6 | 0 of 8 | 3 of 12 | 4 of 9 | 8 of 15 |
+  | of those, with 20 or more actions left | — | — | 2 | 4 | 7 |
+
+  - pr215-r1 gave up at action 10: "I could not complete the two required
+    source patches within the available budget". Its Budget section said 70
+    of 80 actions were left.
+  - This fits the section giving Ornith a reason to stop, but does not prove
+    it. No sweep compares the same harness with and without the section.
+- **The stall rule ended 5 runs** (P3d: 12).
+  - In 3 of them (pr153-r2, pr182-r1, pr25-r2), the baseline was the first
+    red run of the streak. The model's second test run without an edit parked
+    them.
+  - None of the 3 had edited.
+
+### Edits
+
+`analyze.py edits` sorts the refused edit calls by cause.
+
+| | P2c | P3a | P3c | P3d | P3e |
+|---|---|---|---|---|---|
+| edit calls | 70 | 99 | 96 | 87 | 81 |
+| applied | 26 (37%) | 37 (37%) | 44 (46%) | 31 (36%) | 19 (23%) |
+
+P3e's 62 refused calls:
+
+| cause | calls |
+|---|---|
+| a `lisp-edit-form` replace whose content is part of the definition | 22 |
+| `form_type` written short (`class`, `package`, `var`, `method`, `condition`) | 13 |
+| a path outside the root, one the read rule re-roots (`/workspace/src/explain.lisp`) | 7 |
+| `file_path` missing | 6 |
+| content that does not balance | 5 |
+| `fs-write-file` with an absolute path, or over a `.lisp` file | 6 |
+| other (`old_text` not found, no form of that name, two forms of that name) | 3 |
+
+- **The harness refuses the first kind itself** (`%body-only-replace`). cl-mcp
+  would put the part in place of the whole definition.
+  - The refusal says what is wrong, but not to use `lisp-patch-form`, and the
+    model sent the same shape again.
+  - pr179-r4 sent `(case-name (and case (function-case-name case)))`, the PR's
+    first hunk, three times this way.
+  - Each earlier sweep had 12 to 23 such refusals.
+- **The short `form_type`s come from 6 runs,** pr25 and pr164 among them.
+  cl-mcp's refusal says the file has no `class` form and lists its top-level
+  forms. The model sent the same `form_type` again: 3 times in pr25-r4,
+  pr164-r3 and pr164-r4.
+- **The 7 outside the root come from 4 runs.** Each wrote a made-up root
+  (`/data/`, `/workspace/`, `/home/ubuntu/opencl-mcp-cl-spec/`) in front of a
+  real path. All 4 parked on failed patches.
+  - The re-root takes reads only, on purpose: a rewritten write target could
+    be another file.
+  - Earlier sweeps had 0 to 4 such edits.
+
+### Paths and the stop gate
+
+- **Paths that named nothing:** 33 of the 1631 calls (2.0%). The re-root took
+  75 reads in 22 runs. The rate moves between sweeps (§ P3a), so this is not a
+  P3e signal.
+- **The stop gate checked 12 runs** as the governor halted them: 8 were red on
+  tests and 4 on the load. None was green.
+
+### Verdict on Phase 3e
+
+- **Completion did not move:** none of 40, as in P3d.
+- **The probe works as designed:** at action 2 in every run, right in 36 of
+  40, and the model read a suspect by name in 24.
+- **Knowing where did not lead to an edit.** The never-edited runs stayed at
+  20, and they ended sooner: on a give-up that names the fix site.
+- **This changes the P3c candidate.** In P3e the model stopped reading by
+  giving up, so a step offering only edits and a give-up would meet the same
+  give-up. Two layers are left:
+  - the decision to edit;
+  - the edit call itself: 62 of 81 refused, 22 of them a part sent as the
+    whole.
+
 ## Candidates (backlog)
 
 `docs/improvement-backlog.md` § 2026-11-30 P2c on Ornith-1.5:
@@ -753,6 +942,31 @@ replays the rule on each refused path, against the run's sandbox.
   the right one next. In P3d, a run sent the same wrong path 13 times. Every
   such read succeeded, so the gain is small.
 
+`docs/improvement-backlog.md` § 2026-12-01 P3e on Ornith-1.5 (recorded only):
+- **Point a replace with part of a definition at `lisp-patch-form`.**
+  `%body-only-replace` refuses such a call. Its message could name the tool
+  that takes a part: `old_text` copied from the form, and `new_text`.
+  - 22 of P3e's 62 refused edits, and 12 to 23 in each earlier sweep.
+  - pr179-r4 sent the PR's exact fix line three times this way.
+- **Read a short `form_type` as its definer:** `class` as `defclass`,
+  `package` as `defpackage`, `method` as `defmethod`, `condition` as
+  `define-condition`. `var` names several definers, so it stays refused.
+  - 13 in P3e, from 6 runs; 1 to 4 in each earlier sweep.
+- **Re-root an edit's path the way a read's is,** when the path lies outside
+  the root or names nothing, and a tail of it exists.
+  - 7 in P3e, from 4 runs; 0 to 4 in each earlier sweep.
+  - The rule left writes out on purpose, so this needs a decision.
+- **A give-up before the first edit:** refuse it once. Return the suspects and
+  the model's own last finding, and ask for the edit it describes.
+  - 8 of P3e's 15 give-ups named a form the PR changed and never sent an edit.
+  - It takes the place of P3c's "a step the model cannot spend on reading":
+    in P3e the model stopped reading by giving up.
+- **Test the Budget section's count against its absence:** show the count only
+  near the end. Since the section came, 13 give-ups cited the budget with 20
+  or more actions left.
+
+**Next:** which of these P3f measures, if any, is the maintainer's decision.
+
 ## Reproduce
 
 ```bash
@@ -784,4 +998,15 @@ python3 tools/bench/analyze.py quiet p3c-ornith-json-readloop p3d-ornith-json-pa
 python3 tools/bench/analyze.py paths p2c-ornith-json p3a-ornith-json p3c-ornith-json-readloop \
   p3d-ornith-json-paths
 python3 tools/bench/analyze.py probe p3d-ornith-json-paths
+# P3e: the same sweep with --exp p3e-ornith-json-baseline --harness 81bb517
+python3 tools/bench/aggregate.py $B/p3e-ornith-json-baseline --compare $B/p3d-ornith-json-paths
+python3 tools/bench/analyze.py probe p3e-ornith-json-baseline
+python3 tools/bench/analyze.py endings p3d-ornith-json-paths p3e-ornith-json-baseline
+python3 tools/bench/analyze.py quiet p3d-ornith-json-paths p3e-ornith-json-baseline
+python3 tools/bench/analyze.py stall p3d-ornith-json-paths p3e-ornith-json-baseline
+python3 tools/bench/analyze.py paths p3d-ornith-json-paths p3e-ornith-json-baseline
+python3 tools/bench/analyze.py giveup p2c-ornith-json p3a-ornith-json p3c-ornith-json-readloop \
+  p3d-ornith-json-paths p3e-ornith-json-baseline
+python3 tools/bench/analyze.py edits p2c-ornith-json p3a-ornith-json p3c-ornith-json-readloop \
+  p3d-ornith-json-paths p3e-ornith-json-baseline
 ```
