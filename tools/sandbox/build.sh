@@ -24,15 +24,23 @@ mcp_dir=$(cd "${CLH_CL_MCP_DIR:-$HOME/.roswell/local-projects/cl-ai-project/cl-m
 spec_dir=$(cd "${CLH_CL_SPEC_DIR:-$HOME/.roswell/local-projects/cl-spec}" && pwd)
 tag=${CLH_SANDBOX_TAG:-cl-harness-sandbox}
 base=${CLH_SANDBOX_BASE:-ubuntu:24.04}
-# What cl-mcp and its tools load, at start or later: the server and its worker,
+# What cl-mcp and its tools load, at start or later: the server and its worker
+# (cl-mcp/worker from cl-mcp #497 on), the providers of the tool groups a mission
+# enables (cl-mcp/ext/clhs, cl-mcp/ext/cl-spec and its worker side, #497 on),
 # cl-spec (the contract tools tell the model to load cl-spec/check-it), rove and
-# the reporters it loads only when it runs tests, and clhs for clhs-lookup. The
-# running image cannot compile anything under /opt/clh/, so a system loaded
-# later must be baked now. Word-split on purpose: one line of names.
+# the reporters it loads only when it runs tests, and clhs for clhs-lookup. A
+# trailing ? bakes a system only when it exists. The running image cannot compile
+# anything under /opt/clh/, so a system loaded later must be baked now; the
+# Dockerfile's warm-up pass then catches what this list misses. Word-split on
+# purpose: one line of names (with globbing off, for the ?).
 # shellcheck disable=SC2086
-systems=$(echo cl-mcp cl-mcp/src/worker/main cl-spec cl-spec/check-it cl-spec/instrument \
-               cl-spec/tests rove rove/reporter/none rove/reporter/dot rove/reporter/spec \
-               clhs ${CLH_SANDBOX_SYSTEMS:-})
+set -f
+systems=$(echo cl-mcp cl-mcp/src/worker/main cl-mcp/worker? \
+               cl-mcp/ext/clhs? cl-mcp/ext/cl-spec? cl-mcp/ext/cl-spec/worker? \
+               cl-spec cl-spec/check-it cl-spec/instrument cl-spec/tests \
+               rove rove/reporter/none rove/reporter/dot rove/reporter/spec clhs \
+               ${CLH_SANDBOX_SYSTEMS:-})
+set +f
 
 revision() {  # DIR: its HEAD, -dirty when a tracked file has changed
   local sha

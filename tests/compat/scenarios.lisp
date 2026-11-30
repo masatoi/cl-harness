@@ -77,8 +77,8 @@ contract fixture tests/compat/fixtures/clamp.")
     (:name "clgrep" :tool "clgrep-search" :args (("pattern" . "defun add")))
     (:name "list-dir" :tool "fs-list-directory" :args (("path" . :root)))
     (:name "project-info" :tool "fs-get-project-info" :args ())
-    ;; the base server runs without MCP_ENABLE_TOOL_GROUPS: the refusal a
-    ;; spec oracle must turn into an actionable reason
+    ;; the base server runs without the cl-spec group: the refusal a spec
+    ;; oracle must turn into an actionable reason
     (:name "spec-tools-disabled" :tool "spec-list" :args ())
     ;; the harness's own restore operations: a whole-file write over an
     ;; existing .lisp is refused (the template's fs-write-file restore failed
@@ -163,12 +163,14 @@ property, batch, one input) → unknown name → digest mismatch → fix → gre
     (:spec (asdf:system-relative-pathname "cl-harness" "tests/compat/fixtures/clamp/"))))
 
 (defun suite-environment (suite)
-  "Extra \"NAME=value\" assignments the cl-mcp server needs for SUITE. The
-cl-spec tools are an opt-in tool group: without MCP_ENABLE_TOOL_GROUPS every
-spec-* call is refused with JSON-RPC -32601 (measured on e22cf9e)."
+  "Extra \"NAME=value\" assignments the cl-mcp server needs for SUITE: the opt-in
+tool groups a mission enables. The cl-spec tools are one: without it every
+spec-* call is refused with JSON-RPC -32601 (measured on e22cf9e). Since cl-mcp
+#497 (128b84c) clhs-lookup is one too, and a mission always enables it; a cl-mcp
+from before has the tool anyway and ignores a group it does not know."
   (ecase suite
-    (:base nil)
-    (:spec '("MCP_ENABLE_TOOL_GROUPS=cl-spec"))))
+    (:base '("MCP_ENABLE_TOOL_GROUPS=clhs"))
+    (:spec '("MCP_ENABLE_TOOL_GROUPS=cl-spec,clhs"))))
 
 (defun scenario-name (scenario)
   (getf scenario :name))

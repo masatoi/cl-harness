@@ -383,7 +383,9 @@ goes to LOG first, with what is mounted read-only."
       (make-cl-mcp-environment
        :command command
        :condition :runtime-native :event-log log :request-timeout 600
-       :tool-groups (and (mission-spec-contracts spec) '("cl-spec"))
+       ;; clhs: since cl-mcp #497 (128b84c) clhs-lookup is an opt-in group; an
+       ;; older cl-mcp has it always and ignores a group it does not know
+       :tool-groups (cons "clhs" (and (mission-spec-contracts spec) (list "cl-spec")))
        :project-root root
        :protected-paths (%mission-protected-paths spec)
        :allowed-paths (mission-spec-scope spec)

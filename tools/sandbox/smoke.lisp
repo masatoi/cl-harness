@@ -95,7 +95,9 @@ in lower case): :WROTE, or the error's type."
 ROOT (WRITABLE and READ-ONLY as for SANDBOX-STDIO-COMMAND); the container is
 removed afterwards, and a check says so."
   (let* ((name (cl-harness/src/agent/sandbox:sandbox-container-name "smoke"))
+         ;; the clhs group as a mission enables it (cl-mcp #497 made it opt-in)
          (argv (list* "env" (format nil "MCP_PROJECT_ROOT=~A" (uiop:native-namestring root))
+                      "MCP_ENABLE_TOOL_GROUPS=clhs"
                       (cl-harness/src/agent/sandbox:sandbox-stdio-command
                        sandbox root :name name :writable writable :read-only read-only)))
          (started (get-internal-real-time))

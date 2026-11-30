@@ -43,7 +43,10 @@ isolation-findings §1 に、次のことを足した。
     - cl-mcp(server と `cl-mcp/src/worker/main`)
     - cl-spec の一式(`cl-spec`、`check-it`、`instrument`、`tests`)
     - rove と、その reporter(`none`、`dot`、`spec`)
-    - `clhs`
+    - `clhs` と、その tool group の提供元 `cl-mcp/ext/clhs`
+      - cl-mcp #497(128b84c)から、`clhs-lookup` は選んで有効にするツールの群になった。
+      - mission は常に `MCP_ENABLE_TOOL_GROUPS` に `clhs` を入れる。#497 より前の cl-mcp は、このツールを常に持ち、知らない群の名前を無視する。
+      - 名前の後ろの `?` は、その system が見つかるときだけ焼くという意味である。#497 より前の cl-mcp には `cl-mcp/ext/clhs` がない。
   - 後で読み込まれる system も、焼き込みの一覧に入れる。動いているイメージは `/opt/clh/` の下に何もコンパイルできないからである。
     - rove は、テストを走らせるときに初めて reporter を読み込む。
     - cl-mcp は、`clhs-lookup` が呼ばれたときに初めて `clhs` を読み込む。

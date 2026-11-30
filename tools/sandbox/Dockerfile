@@ -30,9 +30,15 @@ ENV SBCL_HOME=/opt/sbcl/lib/sbcl \
     XDG_CACHE_HOME=/tmp/cache \
     XDG_CONFIG_HOME=/tmp/config
 
+# Three passes of bake.lisp: compile the systems of etc/systems.txt; drive the
+# stdio server through what a mission's agent does, so that what cl-mcp loads
+# only on first use is compiled too (the tool groups a mission enables are on);
+# then fail if a fresh image would still compile anything.
 RUN chmod 0755 /opt/clh/bin/cl-mcp-stdio \
  && sbcl --noinform --non-interactive --no-sysinit --no-userinit --load /opt/clh/bake.lisp \
- && CLH_BAKE_CHECK=1 sbcl --noinform --non-interactive --no-sysinit --no-userinit \
+ && CLH_BAKE_MODE=warm-up MCP_PROJECT_ROOT=/tmp/clh-bake/ MCP_ENABLE_TOOL_GROUPS=clhs,cl-spec \
+      sbcl --noinform --non-interactive --no-sysinit --no-userinit --load /opt/clh/bake.lisp \
+ && CLH_BAKE_MODE=check sbcl --noinform --non-interactive --no-sysinit --no-userinit \
       --load /opt/clh/bake.lisp \
  && rm -rf /tmp/* \
  && chmod -R a+rX /opt/sbcl /opt/clh

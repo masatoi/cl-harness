@@ -121,11 +121,23 @@ releases of a library may share a name)."
 (defun %without-slash (pathname)
   (string-right-trim "/" (uiop:native-namestring pathname)))
 
+(defun %requested (text)
+  "The systems TEXT names, space-separated. A name ending in ? is optional: it is
+kept only when ASDF finds it (cl-mcp/ext/clhs exists from cl-mcp #497 on)."
+  (loop for name in (uiop:split-string text :separator '(#\Space #\Tab #\Newline))
+        for optional-p = (uiop:string-suffix-p name "?")
+        for bare = (if optional-p (subseq name 0 (1- (length name))) name)
+        unless (or (string= bare "")
+                   (and optional-p
+                        (null (handler-case (asdf:find-system bare nil)
+                                (error () nil)))
+                        (progn (format *error-output* "~&;; ~A is not here; left out~%" bare)
+                               t)))
+          collect bare))
+
 (defun main ()
   (let ((context (%variable "CLH_SANDBOX_CONTEXT"))
-        (names (remove "" (uiop:split-string (or (%variable "CLH_SANDBOX_SYSTEMS") "")
-                                             :separator '(#\Space #\Tab #\Newline))
-                       :test #'string=)))
+        (names (%requested (or (%variable "CLH_SANDBOX_SYSTEMS") ""))))
     (unless (and context names)
       (format *error-output* "usage: CLH_SANDBOX_CONTEXT=dir CLH_SANDBOX_SYSTEMS=\"...\" ~
 ros run --load tools/sandbox/collect.lisp~%")
