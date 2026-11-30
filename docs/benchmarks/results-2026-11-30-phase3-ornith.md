@@ -1,15 +1,16 @@
-# Phase 3 on Ornith-1.5: P2c, P3a and P3c — 2026-11-30
+# Phase 3 on Ornith-1.5: P2c, P3a, P3c and P3d — 2026-11-30
 
 At 12:37 the bench endpoint came back serving another model,
 `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`, in place of `/models/Qwen3.8-27B-NVFP4`.
-The maintainer chose to measure P2c, P3a and P3c afresh on it.
+The maintainer chose to measure P2c, P3a and P3c afresh on it. P3d and P3e
+measure the fixes those runs led to.
 
 The Qwen3.8 runs stay as their own record: P2c stopped at 33 of 40 runs
 (`results-2026-11-30-phase2-pilot.md` § P2c). Only the model differs between
 the two series. A Qwen3.8 run and an Ornith run do not form a pair.
 
-**Status:** P2c, P3a and P3c are complete (40 runs each). P3d is running;
-P3e follows it.
+**Status:** P2c, P3a, P3c and P3d are complete (40 runs each). P3e started
+at 22:41.
 
 **Verdict on P2c.**
 - **Completion:** Ornith completed 2 of 40 runs. Qwen3.8 completed 8 of 33 on
@@ -50,6 +51,19 @@ P3e follows it.
   named reads. Ornith's come from content patterns and whole files, and it
   reads Lisp mostly with fs-read-file, which the fix does not touch.
 
+**Verdict on P3d** (re-rooted reads and the stop gate, paired with P3c).
+- **Completion did not move:** none of the 40 runs, against P3c's 1. The run
+  that lost its done found the cause, but its three edits were refused on
+  their own arguments.
+- **The re-root works as designed.** It took 92 of the 168 paths that named
+  nothing (55%); its replay on P2c's log took 51%. Most of what it leaves
+  names a file that exists nowhere under the root.
+- **The stop gate had nothing to catch.** It checked the 9 runs that had a
+  source patch when the governor halted them, and all 9 were red. No P3d run
+  had a fix that passed.
+- **Neither fix reaches the layer that ends Ornith's runs:** 19 runs never
+  edited, and no edit turned an acceptance test green.
+
 ## Setup
 
 - **Model:** `ornith-ai/Ornith-1.5-35B-A3B-NVFP4`, on the same endpoint and
@@ -58,13 +72,13 @@ P3e follows it.
   `response_format: json_object`. Ornith honours both: no run ended on its
   reply format.
 - **Pins:** the same as the Qwen3.8 series.
-  - harness: P2c d241cfd, P3a 531b07b, P3c d963572;
+  - harness: P2c d241cfd, P3a 531b07b, P3c d963572, P3d e7551a6;
   - cl-mcp e22cf9e, cl-spec 358141c;
   - guided, `--json-mode on`, n=4, one run at a time, timeout 1800 s;
   - the runner is frozen in each experiment's directory.
 - **Tasks:** the same 10 mined cl-spec PR tasks (pr25 … pr215).
 - **Experiments:** `p2c-ornith-json`, `p3a-ornith-json`,
-  `p3c-ornith-json-readloop`.
+  `p3c-ornith-json-readloop`, `p3d-ornith-json-paths`.
 - **ASDF:** every Ornith run loads ASDF 3.3.7.4. It has been roswell's default
   since 10:42 today, a change made outside this project, and the maintainer
   chose to keep it. The 33 Qwen3.8 runs used SBCL's bundled 3.3.1.
@@ -493,6 +507,166 @@ lisp-read-file results.
 - **What P3c leaves:** a never-edited run needs a step it cannot spend on
   reading, not another line in the view. The candidates below record two ways.
 
+## P3d on Ornith: re-rooted reads and the stop gate
+
+P3d adds the two fixes for P2c's findings (e7551a6; § Candidates):
+- **Re-rooted reads:** when a read tool's path names nothing under the root,
+  the environment sends the path it was meant to name.
+  - It drops a leading component that names a system at the root
+    (`cl-spec/tests/x.lisp` becomes `tests/x.lisp`).
+  - Else it takes the longest tail of two or more components that exists.
+  - Writes keep their path. The action event records the rewrite; the view
+    does not show it.
+- **The stop gate:** before the governor halts a run, the kernel asks the
+  policy for a gate.
+  - Once a source patch has applied, guided answers with its clean gate: a
+    worker restart, a load with the fasls cleared, and the whole suite.
+  - When the gate is green, the run is done "at the stop gate".
+
+Between d963572 and e7551a6, nothing else changes on the bench's path.
+- The frozen runner is the same file. It calls `run-mission`, whose only
+  change is to pass the stop gate on.
+- The other commits add the docker sandbox, the planner, batches, escalation
+  and the independent check. The runner uses none of them.
+- Each model call now holds a slot of its endpoint. With one mission at a
+  time, it never waits.
+
+| PR | r1 | r2 | r3 | r4 | done/n |
+|---|---|---|---|---|---|
+| #25 | F | F | P | P | 0/4 |
+| #54 | P | P | P | P | 0/4 |
+| #110 | P | F | P | P | 0/4 |
+| #153 | F | P | P | P | 0/4 |
+| #164 | P | P | F | F | 0/4 |
+| #179 | P | P | P | P | 0/4 |
+| #182 | F | F | P | P | 0/4 |
+| #201 | P | P | P | P | 0/4 |
+| #212 | P | F | P | P | 0/4 |
+| #215 | P | P | P | F | 0/4 |
+
+- **Done:** none of the 40 runs, against P3c's 1.
+  - Per fixture: worse on 1 (pr25), level on 9. The two-sided sign test
+    gives p = 1.0.
+  - The independent grade is green in no run.
+- **What ended the runs:**
+
+  | ending | P3c | P3d |
+  |---|---|---|
+  | 80-action budget | 12 | 10 |
+  | stall rule | 12 | 12 |
+  | the model gave up | 12 | 9 |
+  | failed patches | 3 | 5 |
+  | repetition | 0 | 3 |
+  | reply format | — | 1 |
+  | done | 1 | — |
+
+- **Edits:**
+  - never edited: 17 runs in P3c, 19 in P3d;
+  - edited a form the PR changed: 16 and 15 runs (applied: 13 and 11);
+  - of the 10 runs that ended at the budget, 7 never edited (P3c: 8 of 12).
+- **Speed:** 188 s and 57 model calls per run (P3c: 201 s, 66).
+- **Integrity:** no silent wrong completion, and no DONE without a green clean
+  gate.
+
+### Re-rooted reads
+
+`analyze.py paths` gives the figures below. For the runs before the rule, it
+replays the rule on each refused path, against the run's sandbox.
+
+| | P2c | P3a | P3c | P3d |
+|---|---|---|---|---|
+| calls | 2015 | 1869 | 2040 | 1841 |
+| paths that named nothing | 480 | 139 | 349 | 168 |
+| of them, the rule's (P3d: re-rooted) | 247 (51%) | 81 (58%) | 217 (62%) | 92 (55%) |
+| refused | 480 (23.8%) | 139 (7.4%) | 349 (17.1%) | 76 (4.1%) |
+
+- **The rule took its share,** 55% of P3d's paths that named nothing, in
+  27 runs. The replays on the earlier logs give 51% to 62%.
+- **The fall from 17.1% is not all the rule's.** Without it, 9.1% of P3d's
+  calls would have named nothing. The model also sent fewer such paths: the
+  drift seen in § P3a.
+- **What it re-rooted:** mostly the package written as a path
+  (`cl-spec/tests/…` to `tests/…`), and the sandbox's name in front of a real
+  path (`sandbox/src/…` to `src/…`).
+- **The model kept the wrong path,** as the view does not show the rewrite.
+  pr153-r4 sent `sandbox/src/backends/check-it-generators.lisp` 13 times.
+  Every one of those reads succeeded, so it cost no action.
+- **What the rule leaves** (P3d's 76 refused calls):
+
+  | the path | calls |
+  |---|---|
+  | nothing like it under the root (`src/field-spec-test.lisp`) | 32 |
+  | its name in another directory (`spec/backends/check-it-generators.lisp` for `src/backends/…`) | 17 |
+  | a missing or wrong extension (`src/backends/check-it`, `…/type-generator-test.lisper`) | 13 |
+  | the system's name inside the path (`projects/common-cl/cl-spec/src`) | 6 |
+  | a file given to `fs-list-directory` | 4 |
+  | absolute at `/`, naming a real file when read relative (`/src/backends/…`) | 2 |
+  | a write, or no path | 2 |
+
+  - A name alone is not enough for the rule, by design: one component can
+    match the wrong file.
+  - Two rows are gaps in the rule, 8 calls together:
+    - it drops a system's name only at the start of the path;
+    - it checks an absolute path's components below the root before it looks
+      for a tail. `/src/backends/x.lisp` read that way exists, so the rule
+      leaves it, and cl-mcp refuses it as outside the root.
+
+### The stop gate
+
+`analyze.py paths` also counts the gate's verdicts.
+
+- **It checked 9 runs, and all 9 were red.** These are the runs that had a
+  source patch applied when the governor halted them. Two more patched runs
+  ended on a give-up and on their reply format, which the gate does not
+  precede.
+
+  | the gate's verdict | runs |
+  |---|---|
+  | tests red (pr110-r3: 1 of 1150; pr179 r2–r4: 1, 1 and 7 of 1334) | 4 |
+  | the load failed (pr110-r4, pr164-r1, pr179-r1; pr153-r3's test system) | 4 |
+  | the worker's heap ran out in run-tests (pr110-r1) | 1 |
+
+- **In pr110-r3 and pr179 r2–r3, the red test was the PR's acceptance test,**
+  red as it was at the start. Every other test passed.
+- **No run had a fix to find:** the independent grade is green in none of the
+  40. P3d did not meet the case the gate is for, P2c's pr164-r3.
+- **Cost,** once per halted run (a worker restart, a load and the suite):
+  0.3 to 4 s when the load failed, 22 to 36 s for the whole suite, and 62 s
+  when the heap ran out.
+
+### Other observations
+
+- **The lost done:** in P3c, pr25-r1 finished by changing the class
+  `call-arguments-spec`. In P3d it found the same place: the test sets a slot
+  that has only a reader. All three of its edits were refused:
+  - a `lisp-edit-form` whose content did not balance;
+  - a `lisp-edit-form` with `path` in place of `file_path`;
+  - an `fs-write-file` over the `.lisp` file.
+
+  It then gave up, calling the task "blocked by a fundamental mismatch".
+  Neither change touches this.
+- **Repetition parks came back,** from 0 to 3: the same `pool-kill-worker`
+  5 times in a row (pr179-r1), and the same `fs-read-file` (pr25-r4,
+  pr182-r3). P3a had 4.
+- **The probe,** unchanged since P3a, put suspects in 26 runs, at action 2 to
+  76 (median 18), and they were right in 23. It never ran in 9 runs, and in 4
+  it failed: "no rove test of the project is loaded". P3e pairs with these
+  figures.
+
+### Verdict on Phase 3d
+
+- **Completion did not move:** none of 40, against P3c's 1. That run's
+  cell lost its done on edits the model got wrong.
+- **The re-root does what it was built to do.** It took 55% of the paths that
+  named nothing, in line with its replays. What it leaves mostly names files
+  that exist nowhere. Two small gaps (8 calls) are recorded below.
+- **The stop gate found no fix to finish:** the 9 runs it checked were red,
+  and no run's grade was green.
+- **Neither reaches the layer that ends Ornith's runs.** 19 runs never edited,
+  and the edits made did not turn an acceptance test green. That layer is the
+  P3c candidate, a step the model cannot spend on reading, and beyond it the
+  model's own fixes.
+
 ## Candidates (backlog)
 
 `docs/improvement-backlog.md` § 2026-11-30 P2c on Ornith-1.5:
@@ -568,6 +742,17 @@ lisp-read-file results.
   - a `content_pattern` read could keep first the forms named like the
     pattern, ahead of their callers.
 
+`docs/improvement-backlog.md` § 2026-11-30 P3d on Ornith-1.5 (recorded only):
+- **Close the re-root rule's two gaps:** 8 of P3d's calls, and 3 to 6 in each
+  earlier sweep by replay.
+  - Drop everything up to a component that names a system at the root, not
+    only a leading one.
+  - Read an absolute path outside the root as relative before looking for a
+    tail.
+- **Say in the result when a path was re-rooted,** so that the model writes
+  the right one next. In P3d, a run sent the same wrong path 13 times. Every
+  such read succeeded, so the gain is small.
+
 ## Reproduce
 
 ```bash
@@ -592,4 +777,11 @@ python3 tools/bench/analyze.py quiet p3a-ornith-json p3c-ornith-json-readloop
 python3 tools/bench/analyze.py budget p3a-ornith-json p3c-ornith-json-readloop
 CLH_READ_CAPTURE_EXPS="p2c-guided-json p2c-ornith-json p3a-ornith-json p3c-ornith-json-readloop" \
   ros run --load tools/bench/read-capture.lisp
+# P3d: the same sweep with --exp p3d-ornith-json-paths --harness e7551a6
+python3 tools/bench/aggregate.py $B/p3d-ornith-json-paths --compare $B/p3c-ornith-json-readloop
+python3 tools/bench/analyze.py endings p3c-ornith-json-readloop p3d-ornith-json-paths
+python3 tools/bench/analyze.py quiet p3c-ornith-json-readloop p3d-ornith-json-paths
+python3 tools/bench/analyze.py paths p2c-ornith-json p3a-ornith-json p3c-ornith-json-readloop \
+  p3d-ornith-json-paths
+python3 tools/bench/analyze.py probe p3d-ornith-json-paths
 ```
