@@ -12,14 +12,20 @@ usage: analyze.py endings  EXP...      the layer that ended each run, and counts
                                        run with no edit or test run; runs never edited,
                                        and where the first edits came
        analyze.py stall    EXP...      runs the stall rule ended: the red test runs of
-                                       the streak, the harness's baseline among them
+                                       the streak, the harness's baseline among them;
+                                       the test runs the model chose
        analyze.py budget   EXP...      per run: where 30 quiet actions brought the
                                        Budget warning, the actions to the next edit,
                                        where the model first named the action budget
        analyze.py paths    EXP...      paths that named nothing (refused) and why the
                                        re-root rule left them, reads the environment
                                        re-rooted, the stop gate's verdicts, runs done at it
-       analyze.py probe    EXP         per run: when the spectrum probe ran, what it
+       analyze.py giveup   EXP...      runs the model gave up: actions, edits, the forms
+                                       the PR changed that its reason names, whether it
+                                       cites the action budget
+       analyze.py edits    EXP...      edit calls sent and applied; the refused ones by
+                                       cause (a short form_type, a path outside the root)
+       analyze.py probe    EXP        per run: when the spectrum probe ran, what it
                                        gave, the rank of the PR's first fix form among
                                        its suspects; whether the model then named one
 
@@ -433,16 +439,35 @@ def stall_streak(run_dir):
     return streak
 
 
+def model_test_runs(run_dir):
+    """The run-tests calls the model chose in a next run: those an act decision
+    announced, the harness's baseline excepted (as STALL_STREAK tells them apart)."""
+    count, reason, announced = 0, "", False
+    for line in open(os.path.join(run_dir, "events.jsonl")):
+        event = json.loads(line)
+        kind, payload = event["type"], event["payload"]
+        if kind == "decision":
+            reason = payload.get("text", "")
+            announced = reason.startswith("act ")
+        elif kind == "action":
+            count += (announced and payload.get("tool") == "run-tests"
+                      and "baseline:" not in reason)
+            announced = False
+    return count
+
+
 def cmd_stall(exps):
     """Per experiment: the runs the stall rule ended, with the red test runs that
     made the streak (governor threshold 3). From 81bb517 the harness's red baseline
     is the first of them, so a run parks at the agent's second test run without an
-    edit; those are counted apart."""
+    edit; those are counted apart. Then the test runs the model chose, over all runs."""
     for exp in exps:
         print(f"== {exp}")
         stalls = with_baseline = 0
+        own = []
         for d in run_dirs(exp):
             m = metadata(d)
+            own.append(model_test_runs(d))
             if ending(m) != "stall rule":
                 continue
             streak = stall_streak(d)
@@ -451,6 +476,8 @@ def cmd_stall(exps):
             calls = len(next_actions(d))
             print(f"  {os.path.basename(d):20s} actions {calls:3d}  streak {', '.join(streak)}")
         print(f"  stall rule: {stalls} runs; the baseline in the streak: {with_baseline}")
+        print(f"  test runs the model chose: {statistics.mean(own or [0]):.1f} per run; "
+              f"none in {own.count(0)} of {len(own)} runs")
 
 
 QUIET_WARNING = 30  # +quiet-warning-threshold+ in src/agent/context-compiler.lisp
@@ -632,6 +659,129 @@ def cmd_paths(exps):
               + "".join(f"; {kind} {n}" for kind, n in gate.most_common()))
 
 
+def _fix_names(exp, m):
+    """The bare names of the top-level forms the PR behind run M's task changed."""
+    manifest = json.load(open(os.path.join(exp_dir(exp), "manifest.json")))
+    _, forms, _, _ = fix_forms(os.path.join(manifest["task_root"], m["fixture"]))
+    return {_bare(f.split(" ", 1)[1]) for _, f in forms if " " in f}
+
+
+def names_in(text, names):
+    """The NAMES that TEXT writes as whole words. Compound names only (with -, /, *
+    or +): a plain one such as shrink can be a word of the prose."""
+    text = text.lower()
+    return sorted(n for n in names if re.search(r"[-/*+]", n)
+                  and re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text))
+
+
+def give_up_reason(run_dir):
+    """The text of a next run's give-up decision (the model's summary), or ""."""
+    reason = ""
+    for line in open(os.path.join(run_dir, "events.jsonl")):
+        event = json.loads(line)
+        if event["type"] == "decision":
+            text = event["payload"].get("text") or ""
+            if text.startswith("give-up"):
+                reason = text
+    return reason
+
+
+MAX_ACTIONS = 80  # the bench governor's action budget (tools/bench/README.md)
+CITES_THE_BUDGET = re.compile(r"\b(?:within|in) (?:the )?(?:remaining |available |action )?budget"
+                              r"|ran out of (?:actions|budget)|remaining actions|actions left"
+                              r"|exhausted (?:the )?budget|budget (?:was |is )?exhausted"
+                              r"|out of budget", re.I)
+
+
+def cmd_giveup(exps):
+    """Per experiment, the runs the model gave up: actions, edit calls (applied), the
+    forms the PR changed that the give-up's reason names, whether it cites the action
+    budget; then how many reasons name a form, how many of those runs never sent an
+    edit, and how many cite the budget with 20 or more actions left."""
+    for exp in exps:
+        print(f"== {exp}")
+        runs = naming = naming_unedited = citing = citing_early = 0
+        for d in run_dirs(exp):
+            m = metadata(d)
+            if ending(m) != "model gave up":
+                continue
+            runs += 1
+            reason = give_up_reason(d)
+            named = names_in(reason, _fix_names(exp, m))
+            cites = bool(CITES_THE_BUDGET.search(reason))
+            acts = next_actions(d)
+            edits = [a for a in acts if a["tool"] in EDIT_TOOLS]
+            applied = sum(1 for a in edits if not a["error"])
+            naming += bool(named)
+            naming_unedited += bool(named) and not edits
+            citing += cites
+            citing_early += cites and MAX_ACTIONS - len(acts) >= 20
+            print(f"  {os.path.basename(d):20s} actions {len(acts):3d}  edits {len(edits):2d} "
+                  f"(applied {applied:2d})  budget {'yes' if cites else 'no ':3s}  "
+                  f"names {', '.join(named[:3]) or '-'}")
+        print(f"  the model gave up: {runs} runs; the reason names a form the PR changed: "
+              f"{naming}; of those, never sent an edit: {naming_unedited}")
+        print(f"  the reason cites the action budget: {citing}; with 20 or more actions left: "
+              f"{citing_early}")
+
+
+FORM_TYPE_SHORT = ("class", "package", "var", "variable", "parameter", "constant", "condition",
+                   "function", "method", "generic", "macro", "struct", "structure")
+
+
+def edit_refusal_cause(act, root):
+    """Why cl-mcp refused the edit call ACT. ROOT is the run's sandbox, to tell
+    whether the read tools' re-root rule (e7551a6) would take its path."""
+    error, args = act["error"], act["args"]
+    path = args.get("file_path") or args.get("path") or ""
+    if "Read not permitted" in error or "does not exist" in error:
+        where = "outside the root" if "Read not permitted" in error else "that names nothing"
+        return (f"a path {where}, one the read rule re-roots" if rerooted_path(path, root)
+                else f"a path {where}")
+    if "must be relative to the project root" in error:
+        return "fs-write-file with an absolute path"
+    if "Cannot overwrite existing" in error:
+        return "fs-write-file over a .lisp file"
+    # not a bare "required": a "not found" error lists the file's forms, and a name
+    # such as call-layout-required-count would match
+    if re.search(r"\b(is|are) required\b", error):
+        return "a required argument missing (file_path, old_text ...)"
+    if "old_text not found" in error:
+        return "old_text not found"
+    if "not found in" in error:
+        return ("form_type written short (class for defclass ...)"
+                if (args.get("form_type") or "").lower() in FORM_TYPE_SHORT
+                else "no form of that name")
+    if "Multiple matches" in error:
+        return "several forms of that name"
+    if "must be the complete" in error or "exactly one top-level form" in error:
+        return "content not one whole form"
+    if re.search(r"Unterminated|Unbalanced|closes \d+ (more|fewer)|malformed|parse error", error):
+        return "content that does not balance"
+    return "other: " + error[:60]
+
+
+def cmd_edits(exps):
+    """Per experiment: the edit calls sent and applied, and the refused ones by cause."""
+    for exp in exps:
+        sent = applied = 0
+        causes = collections.Counter()
+        for d in run_dirs(exp):
+            root = os.path.join(d, "sandbox") + "/"
+            for act in next_actions(d):
+                if act["tool"] not in EDIT_TOOLS:
+                    continue
+                sent += 1
+                if act["error"]:
+                    causes[edit_refusal_cause(act, root)] += 1
+                else:
+                    applied += 1
+        print(f"== {exp}: edit calls {sent}, applied {applied} "
+              f"({100 * applied / max(sent, 1):.0f}%)")
+        for cause, n in causes.most_common():
+            print(f"   {n:4d}  {cause}")
+
+
 PROBE_MARKER = "cl-harness: spectrum probe"
 
 
@@ -730,7 +880,7 @@ def main(argv):
     elif command == "probe" and len(args) == 1:
         cmd_probe(args[0])
     elif command in ("endings", "refusals", "repeats", "reads", "quiet", "budget", "paths",
-                     "stall") and args:
+                     "stall", "giveup", "edits") and args:
         globals()["cmd_" + command](args)
     else:
         sys.exit(__doc__)
