@@ -68,11 +68,17 @@ and add the label to `+required-labels+` when it must stay covered.
 **Lint** (required before commit; the same glob the Lint CI job runs):
 ```bash
 mallet src/*.lisp src/agent/*.lisp next/src/*.lisp tests/*.lisp tests/agent/*.lisp \
-       tests/compat/*.lisp next/tests/*.lisp tools/bench/*.lisp tools/compat/*.lisp tools/ci/*.lisp
+       tests/compat/*.lisp next/tests/*.lisp tools/bench/*.lisp tools/compat/*.lisp tools/ci/*.lisp \
+       tools/sandbox/*.lisp
 ```
 
 **Benchmarks**: `tools/bench/README.md` (sequential sweeps on pinned snapshots,
 results under `~/.local/share/cl-harness/bench/`).
+
+**Sandbox** (Phase 5): missions run cl-mcp in a docker image built by
+`tools/sandbox/build.sh`; `ros run --load tools/sandbox/smoke.lisp` checks it end
+to end. Rebuild it after updating cl-mcp or a project's dependencies (design:
+`docs/superpowers/specs/2026-11-30-sandbox-design.md`).
 
 ## Code Style
 

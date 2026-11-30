@@ -90,6 +90,7 @@
                "cl-harness/tests/agent/oracle-test"
                "cl-harness/tests/agent/projection-test"
                "cl-harness/tests/agent/review-oracle-test"
+               "cl-harness/tests/agent/sandbox-test"
                "cl-harness/tests/agent/scripted-policy-test"
                "cl-harness/tests/agent/spec-ledger-test"
                "cl-harness/tests/agent/spec-oracle-test"

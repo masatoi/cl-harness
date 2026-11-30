@@ -156,6 +156,38 @@
       (ok (not (search "- cost:" (render-mission-report
                                   (build-mission-report path :spec +spec+ :status :done))))))))
 
+(deftest the-report-states-where-cl-mcp-ran
+  ;; 2026-11-30-sandbox-design.md §2.4: from the log's isolation note
+  (with-log (log path)
+    (emit-event log :note (%hash "kind" "isolation" "requested" "required" "mode" "docker"
+                                 "image" "cl-harness-sandbox:latest" "image_id" "sha256:abc"
+                                 "cl_mcp" "ffb8a96" "network" "none" "memory" "4g" "cpus" "4"
+                                 "pids" 512 "read_only" (list ".git" "tests/")))
+    (let* ((report (build-mission-report path :spec +spec+ :status :failed :reason "gave up"))
+           (isolation (gethash "isolation" (gethash "mission" report))))
+      (ok (equal "docker" (gethash "mode" isolation)))
+      (ok (equal '(".git" "tests/") (gethash "read_only" isolation)))
+      (ok (null (nth-value 1 (gethash "kind" isolation))) "the note's kind is not the report's")
+      (ok (search (format nil "- isolation: docker (cl-harness-sandbox:latest, cl-mcp ffb8a96; ~
+network none, memory 4g, 4 cpus, 512 pids; read-only: .git, tests/)")
+                  (render-mission-report report)))))
+  (with-log (log path)
+    (emit-event log :note (%hash "kind" "isolation" "requested" "preferred" "mode" "none"
+                                 "reason" "docker image x is not available"))
+    (ok (search "- isolation: none (preferred) — docker image x is not available"
+                (render-mission-report
+                 (build-mission-report path :spec +spec+ :status :failed :reason "gave up")))))
+  (with-log (log path)
+    (emit-event log :note (%hash "kind" "isolation" "requested" "none" "mode" "none"))
+    (ok (search "- isolation: none (as the spec asks)"
+                (render-mission-report
+                 (build-mission-report path :spec +spec+ :status :failed :reason "gave up")))))
+  (testing "a log without the note (a test's environment) has no isolation line"
+    (with-log (log path)
+      (let ((report (build-mission-report path :spec +spec+ :status :failed :reason "gave up")))
+        (ok (null (gethash "isolation" (gethash "mission" report))))
+        (ok (not (search "- isolation:" (render-mission-report report))))))))
+
 (defparameter +api-spec+
   (parse-mission-spec
    (parse-json "{\"id\": \"keep-api\", \"goal\": \"g\", \"project\": \"/p\", \"system\": \"app\",

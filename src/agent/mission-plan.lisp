@@ -37,12 +37,13 @@ run."
   (steps nil :type list))
 
 (alexandria:define-constant +plan-keys+
-    '("id" "goal" "project" "system" "test_system" "protected" "keep_api" "budget" "steps")
+    '("id" "goal" "project" "system" "test_system" "protected" "keep_api" "budget" "steps"
+      "isolation")
   :test #'equal
   :documentation "The keys of a plan.")
 
 (alexandria:define-constant +shared-keys+
-    '("project" "system" "test_system" "protected" "keep_api" "budget")
+    '("project" "system" "test_system" "protected" "keep_api" "budget" "isolation")
   :test #'equal
   :documentation "The plan's keys that every step inherits unless it has its own.")
 

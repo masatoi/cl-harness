@@ -63,6 +63,7 @@ JSON ファイル。例:
 | `budget.actions` / `budget.minutes` | | governor の action 上限と、壁時計の上限 | 80 / 30 |
 | `kind` / `source_file` / `test_file` / `test_package` | tdd では後の 3 つが ○ | `fix`(既定)か `tdd`。tdd はテストを書いてから実装する(`2026-11-30-mission-plan-design.md` §1) | `fix` |
 | `budget.usd` | 料金の分かるモデルでは ○ | model 呼び出しの費用の上限(USD)。料金の分からないモデルに付けると拒否する(`2026-11-30-cost-budget-design.md` §3) | なし |
+| `isolation` | | cl-mcp を docker のサンドボックスで走らせるか(`2026-11-30-sandbox-design.md` §2.3)。`required` はサンドボックスでなければ止まる。`preferred` はイメージがなければホストで走り、理由を報告に書く。`none` はホストで走る | `preferred` |
 
 - **読み込み:** `read-mission-spec`(パス)と `parse-mission-spec`(ハッシュ表)で `mission-spec` 構造体にする。
 - **不正な spec:** `mission-spec-error` を出す。メッセージにはフィールド名を入れる。

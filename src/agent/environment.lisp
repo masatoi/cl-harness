@@ -77,7 +77,11 @@ rest go out with the JSON types the tool's schema declares (a model's false
 must not reach cl-mcp as null); the :action event lists both changes."))
 
 (defgeneric environment-close (env)
-  (:documentation "Release ENV's resources (subprocess, streams)."))
+  (:documentation "Release ENV's resources (subprocess, streams, a sandbox's
+container). Safe to call more than once.")
+  (:method ((env environment))
+    "An environment that holds nothing has nothing to release."
+    nil))
 
 (defclass cl-mcp-environment (environment)
   ((client :initarg :client :reader environment-client)
@@ -98,7 +102,11 @@ mission, e.g. its contract (spec) files.")
                   :reader environment-allowed-paths
                   :documentation "Globs (relative to PROJECT-ROOT; * within one
 directory, ** across any number, a trailing / for everything under) a patch tool
-may write to: a mission spec's scope. NIL allows every path not protected."))
+may write to: a mission spec's scope. NIL allows every path not protected.")
+   (cleanup :initarg :cleanup :initform nil :accessor environment-cleanup
+            :documentation "A function of no arguments ENVIRONMENT-CLOSE calls once,
+after the client: what the server leaves behind it, e.g. a sandbox's
+container (docker rm -f)."))
   (:documentation "L1 environment over a live cl-mcp client."))
 
 (defun %tool-descriptor-name (descriptor)
@@ -446,7 +454,7 @@ with (~A ...)~]" wanted (gethash "form_name" arguments) head)))))))
                                      rules event-log
                                      (request-timeout 60)
                                      tool-groups project-root protected-paths
-                                     allowed-paths)
+                                     allowed-paths cleanup)
   "Build a CL-MCP-ENVIRONMENT.
 
 CLIENT, when supplied, is an already-constructed MCP-CLIENT (tests
@@ -460,26 +468,36 @@ cl-mcp's opt-in tool groups to enable in the spawned server (\"cl-spec\" for
 the contract tools). PROTECTED-PATHS lists directories (relative to
 PROJECT-ROOT, or absolute) that patch tools are refused under, before
 dispatch; ALLOWED-PATHS, globs relative to PROJECT-ROOT, are the only places
-patch tools may write when given (a mission spec's scope)."
+patch tools may write when given (a mission spec's scope). CLEANUP, a
+function of no arguments, runs once when the environment is closed, after its
+client — and at once, after the client is closed, when the server does not
+get through the handshake (a sandbox's container must not outlive either)."
   (let ((client (or client (make-stdio-mcp-client
                             :command (%spawn-command
                                       (or command *default-stdio-command*)
                                       tool-groups)
-                            :request-timeout request-timeout))))
-    (initialize-mcp client)
-    (let* ((tools (coerce (list-tools client) 'list))
-           (space (make-action-space
-                   condition
-                   :rules rules
-                   :available-tools (mapcar #'%tool-descriptor-name tools))))
-      (make-instance 'cl-mcp-environment
-                     :client client
-                     :space space
-                     :tools tools
-                     :event-log event-log
-                     :project-root project-root
-                     :protected-paths protected-paths
-                     :allowed-paths allowed-paths))))
+                            :request-timeout request-timeout)))
+        (environment nil))
+    (unwind-protect
+         (progn
+           (initialize-mcp client)
+           (let* ((tools (coerce (list-tools client) 'list))
+                  (space (make-action-space
+                          condition
+                          :rules rules
+                          :available-tools (mapcar #'%tool-descriptor-name tools))))
+             (setf environment (make-instance 'cl-mcp-environment
+                                              :client client
+                                              :space space
+                                              :tools tools
+                                              :event-log event-log
+                                              :project-root project-root
+                                              :protected-paths protected-paths
+                                              :allowed-paths allowed-paths
+                                              :cleanup cleanup))))
+      (unless environment
+        (unwind-protect (close-mcp-client client)
+          (when cleanup (funcall cleanup)))))))
 
 (defmethod environment-action-space ((env cl-mcp-environment))
   (remove-if-not (lambda (descriptor)
@@ -561,4 +579,8 @@ files it allows" outside (environment-allowed-paths env)))
       (error e))))
 
 (defmethod environment-close ((env cl-mcp-environment))
-  (close-mcp-client (environment-client env)))
+  (unwind-protect (close-mcp-client (environment-client env))
+    (let ((cleanup (environment-cleanup env)))
+      (when cleanup
+        (setf (environment-cleanup env) nil)
+        (funcall cleanup)))))

@@ -53,7 +53,8 @@
                 #:mission-spec-keep-api)
   (:export #:build-mission-report
            #:render-mission-report
-           #:stop-category))
+           #:stop-category
+           #:isolation-summary))
 
 (in-package #:cl-harness/src/agent/mission-report)
 
@@ -286,6 +287,38 @@ at a known price; UNPRICED_CALLS counts the others (a local endpoint's)."
     (%hash "calls" calls "input_tokens" input "output_tokens" output
            "usd" (/ (round (* usd 1000000)) 1d6) "unpriced_calls" unpriced)))
 
+(defun %isolation (events)
+  "Where the mission's cl-mcp ran, as its log states it (the last :note of kind
+isolation, 2026-11-30-sandbox-design.md §2.4), without that kind; NIL when the
+log does not say (an environment a test made)."
+  (let ((payload nil))
+    (dolist (event events)
+      (when (and (eq :note (event-type event))
+                 (hash-table-p (event-payload event))
+                 (equal "isolation" (gethash "kind" (event-payload event))))
+        (setf payload (event-payload event))))
+    (when payload
+      (let ((copy (alexandria:copy-hash-table payload)))
+        (remhash "kind" copy)
+        copy))))
+
+(defun isolation-summary (isolation)
+  "ISOLATION (a mission's isolation record, or its report's mission.isolation) on
+one line: docker (image, cl-mcp; network, limits; read-only paths), or none and
+why — the level asked for, and the reason a preferred sandbox was not there."
+  (cond ((equal "docker" (gethash "mode" isolation))
+         (format nil "docker (~A~@[, cl-mcp ~A~]; network ~A, memory ~A, ~A cpus, ~A pids~
+~@[; read-only: ~{~A~^, ~}~])"
+                 (gethash "image" isolation) (gethash "cl_mcp" isolation)
+                 (gethash "network" isolation) (gethash "memory" isolation)
+                 (gethash "cpus" isolation) (gethash "pids" isolation)
+                 (gethash "read_only" isolation)))
+        ((equal "none" (gethash "requested" isolation))
+         "none (as the spec asks)")
+        (t
+         (format nil "none (~A)~@[ — ~A~]" (gethash "requested" isolation)
+                 (gethash "reason" isolation)))))
+
 (defun build-mission-report (log-path &key spec status reason seconds)
   "The evidence report of the mission whose event log is LOG-PATH, as an EQUAL
 hash-table ready for YASON:ENCODE (design §3; NIL encodes as null). SPEC is its
@@ -309,7 +342,8 @@ green is reported as a gap. A handoff (§4) is added unless STATUS is :done."
                  "reason" reason
                  "actions" (count :action events :key #'event-type)
                  "seconds" seconds
-                 "cost" (%cost events))
+                 "cost" (%cost events)
+                 "isolation" (%isolation events))
           (gethash "verification" report)
           (%hash "clean_gate" clean-gate
                  "acceptance_tests" (%acceptance-tests spec clean-gate failures)
@@ -356,6 +390,9 @@ handoff when the mission did not finish."
 ~[~:;; ~:*~D at no known price~])~%"
                   (gethash "usd" cost) (gethash "calls" cost) (gethash "input_tokens" cost)
                   (gethash "output_tokens" cost) (gethash "unpriced_calls" cost))))
+      (let ((isolation (gethash "isolation" mission)))
+        (when isolation
+          (format out "- isolation: ~A~%" (isolation-summary isolation))))
       (when (gethash "escalation" report)
         (format out "~%## Earlier attempts~%~%")
         (dolist (attempt (gethash "escalation" report))

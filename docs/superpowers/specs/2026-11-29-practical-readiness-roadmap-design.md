@@ -194,6 +194,13 @@ worker は LLM が書いたコードをそのまま実行する。自分のマ�
   作業ツリーだけを書き込み可でマウント、依存は焼き込み済みイメージ)。ハーネス本体(LLM 呼び出し)は
   コンテナの外。採点用コンテナは別。
 - docker 29.1.3 と bwrap が手元にある。既定は docker、軽量代替として bwrap。
+- **2026-11-30 実装済み**(U4 = B、`2026-11-30-sandbox-design.md`)。
+  - **イメージ:** `tools/sandbox/build.sh` で作る。ホストの SBCL と、ホストで解決した依存のソースを焼き込む。quicklisp もネットワークも使わない。
+  - **mission spec:** `isolation`(`required` / `preferred` / `none`、既定は `preferred`)で指定する。`CL_HARNESS_ISOLATION` は厳しくする向きにだけ効く。
+  - **起動:** `docker run --network none --read-only` に、メモリ・CPU・プロセス数の上限を付ける。作業ツリーだけを書き込み可にし、保護したパスと `.git` は読み取り専用。
+  - **ホストの git:** 作業ツリーの `.git` を読まない(`--git-dir`)。フックも走らせない。
+  - **記録:** 報告に隔離の状態を書く。
+  - **残り:** 採点用の別コンテナ、計測(sweep)の隔離(opt-in)、CI 向けに quicklisp で文脈を作る道。
 
 ### Phase 6 — モデルと運用
 
@@ -221,7 +228,7 @@ worker は LLM が書いたコードをそのまま実行する。自分のマ�
 | U1 | リモートへの push と PR(cl-harness の CI、cl-mcp への互換ジョブ) | **決定 2026-11-29: PR 作成可。** masatoi/cl-harness#14、cl-ai-project/cl-mcp#494(draft。#14 のマージ後に)。 |
 | U2 | Phase 2 の課題元(cl-mcp 自己衝突の実測結果を見て) | **決定 2026-11-29: 推奨どおり。** cl-spec の merge 済み PR を主な課題元に、cl-harness 自身の履歴を補助に。cl-mcp は別プロセス検証モードができるまで見送り。 |
 | U3 | 有料 provider の利用と費用上限(Phase 6) | 有料呼び出しはしない。アダプターは偽 transport でテスト。 |
-| U4 | コンテナ実行方式(Phase 5) | docker。**2026-11-30 に見直し待ち**: この host では bwrap が AppArmor(`apparmor_restrict_unprivileged_userns=1`)で起動せず、ホストの roswell 環境は docker の中で動かない(`2026-11-30-isolation-findings.md`)。推奨は A(bwrap + AppArmor プロファイル、sudo 1 回)。 |
+| U4 | コンテナ実行方式(Phase 5) | **2026-11-30 決定: B(docker の専用イメージ)**。この host では、bwrap が AppArmor で起動せず、ホストの roswell 環境も docker の中で動かない(`2026-11-30-isolation-findings.md`)。そこでイメージは、ホストの SBCL と依存のソースから作る(`2026-11-30-sandbox-design.md`)。 |
 | U5 | legacy CLI の非推奨化の時期(Phase 3) | parity 確認まで据え置き。 |
 
 ## 4. 共通の計測プロトコル

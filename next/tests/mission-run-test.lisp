@@ -8,7 +8,12 @@
   (:import-from #:cl-harness/src/agent/mcp-client
                 #:mcp-transport
                 #:transport-send-request
+                #:transport-close
                 #:make-mcp-client)
+  (:import-from #:cl-harness/src/agent/mcp-stdio
+                #:*default-stdio-command*)
+  (:import-from #:cl-harness/src/agent/sandbox
+                #:make-sandbox)
   (:import-from #:cl-harness/src/agent/environment
                 #:make-cl-mcp-environment)
   (:import-from #:cl-harness/src/agent/model
@@ -29,7 +34,9 @@
                 #:run-mission-plan
                 #:%mission-policy
                 #:%mission-protected-paths
-                #:%handoff-note)
+                #:%handoff-note
+                #:resolve-mission-isolation
+                #:%mission-stdio-command)
   (:import-from #:cl-harness/src/agent/mission-plan
                 #:parse-mission-plan)
   (:import-from #:cl-harness/src/agent/authoring-policy
@@ -105,6 +112,190 @@ directory for missions; both removed afterwards."
          (ok (handler-case (progn (prepare-mission-worktree (%spec directory)) nil)
                (error (condition) (search "not a git repository" (princ-to-string condition)))))
       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+(deftest the-harnesss-git-does-not-trust-the-worktrees-dot-git
+  (with-project (project state)
+    (multiple-value-bind (worktree mission-dir branch git-dir)
+        (prepare-mission-worktree (%spec project) :state-root state :stamp "20261130-000002")
+      (declare (ignore mission-dir))
+      (ok (search "/.git/worktrees/" git-dir))
+      (with-open-file (out (merge-pathnames "src/a.lisp" worktree) :direction :output
+                                                                   :if-exists :supersede)
+        (write-line "(defun a () 2)" out))
+      ;; code in the sandbox points the worktree's .git somewhere else
+      (with-open-file (out (merge-pathnames ".git" worktree) :direction :output
+                                                             :if-exists :supersede)
+        (write-line "gitdir: /nonexistent/elsewhere" out))
+      (ok (stringp (commit-mission-worktree worktree "cl-harness: fix-a [done]" :git-dir git-dir)))
+      (ok (equal "cl-harness: fix-a [done]" (%git project "log" "-1" "--format=%s" branch))))))
+
+(deftest a-mission-commit-runs-no-hook
+  (with-project (project state)
+    (let ((marker (merge-pathnames "hook-ran" state))
+          (hook (merge-pathnames ".git/hooks/pre-commit" project)))
+      (ensure-directories-exist marker)
+      (with-open-file (out hook :direction :output :if-exists :supersede)
+        (format out "#!/bin/sh~%touch '~A'~%" (uiop:native-namestring marker)))
+      (uiop:run-program (list "chmod" "+x" (uiop:native-namestring hook)))
+      (multiple-value-bind (worktree mission-dir branch git-dir)
+          (prepare-mission-worktree (%spec project) :state-root state :stamp "20261130-000003")
+        (declare (ignore mission-dir branch))
+        (with-open-file (out (merge-pathnames "src/a.lisp" worktree) :direction :output
+                                                                     :if-exists :supersede)
+          (write-line "(defun a () 2)" out))
+        (ok (stringp (commit-mission-worktree worktree "m" :git-dir git-dir)))
+        (ok (not (probe-file marker))
+            "a project's hook would run the mission's code on the host")))))
+
+(defun %image-info ()
+  (let ((labels (make-hash-table :test #'equal))
+        (info (make-hash-table :test #'equal)))
+    (setf (gethash "cl-harness.cl-mcp" labels) "ffb8a96"
+          (gethash "id" info) "sha256:abc"
+          (gethash "labels" info) labels)
+    info))
+
+(defun %image-there (sandbox)
+  (declare (ignore sandbox))
+  (values (%image-info) nil))
+
+(defun %image-missing (sandbox)
+  (declare (ignore sandbox))
+  (values nil "docker image clh:test is not available: No such image"))
+
+(defun %operator (value)
+  "A getenv whose CL_HARNESS_ISOLATION is VALUE."
+  (lambda (name) (and (equal name "CL_HARNESS_ISOLATION") value)))
+
+(deftest isolation-resolves-to-the-sandbox-when-it-is-there
+  (with-project (project state)
+    (let ((sandbox (make-sandbox :image "clh:test")))
+      (multiple-value-bind (chosen record)
+          (resolve-mission-isolation (%spec project) :sandbox sandbox :check #'%image-there
+                                                     :getenv (%operator nil))
+        (ok (eq sandbox chosen))
+        (ok (equal "isolation" (gethash "kind" record)))
+        (ok (equal "docker" (gethash "mode" record)))
+        (ok (equal "preferred" (gethash "requested" record)))
+        (ok (equal "sha256:abc" (gethash "image_id" record)))
+        (ok (equal "ffb8a96" (gethash "cl_mcp" record))))
+      (multiple-value-bind (chosen record)
+          (resolve-mission-isolation (%spec project) :sandbox sandbox :check #'%image-missing
+                                                     :getenv (%operator nil))
+        (ok (null chosen) "preferred falls back to the host")
+        (ok (equal "none" (gethash "mode" record)))
+        (ok (search "not available" (gethash "reason" record))))
+      (multiple-value-bind (chosen record)
+          (resolve-mission-isolation (%spec project "\"isolation\": \"none\"")
+                                     :sandbox sandbox
+                                     :check (lambda (sandbox)
+                                              (declare (ignore sandbox))
+                                              (error "none must not look for docker"))
+                                     :getenv (%operator nil))
+        (ok (null chosen))
+        (ok (equal "none" (gethash "requested" record)))
+        (ok (equal "none" (gethash "mode" record)))))))
+
+(deftest a-required-isolation-that-is-not-there-stops-the-mission
+  (with-project (project state)
+    (let ((sandbox (make-sandbox :image "clh:test")))
+      (ok (handler-case
+              (progn (resolve-mission-isolation (%spec project "\"isolation\": \"required\"")
+                                                :sandbox sandbox :check #'%image-missing
+                                                :getenv (%operator nil))
+                     nil)
+            (mission-spec-error (condition) (search "not available" (princ-to-string condition)))))
+      (testing "the operator's CL_HARNESS_ISOLATION only makes it stricter"
+        (ok (handler-case
+                (progn (resolve-mission-isolation (%spec project) :sandbox sandbox
+                                                                  :check #'%image-missing
+                                                                  :getenv (%operator "required"))
+                       nil)
+              (mission-spec-error () t)))
+        (ok (handler-case
+                (progn (resolve-mission-isolation (%spec project "\"isolation\": \"required\"")
+                                                  :sandbox sandbox :check #'%image-missing
+                                                  :getenv (%operator "none"))
+                       nil)
+              (mission-spec-error () t))))
+      (ok (handler-case
+              (progn (resolve-mission-isolation (%spec project) :sandbox sandbox
+                                                                :check #'%image-there
+                                                                :getenv (%operator "always"))
+                     nil)
+            (error (condition) (search "CL_HARNESS_ISOLATION" (princ-to-string condition)))))
+      (testing "run-mission-spec stops before it makes a worktree"
+        (ok (handler-case
+                (progn (run-mission-spec (%spec project "\"isolation\": \"required\"")
+                                         :state-root state :stream (make-broadcast-stream)
+                                         :step-fn (lambda (prompt) (declare (ignore prompt)) "")
+                                         :isolation (lambda (spec)
+                                                      (resolve-mission-isolation
+                                                       spec :sandbox sandbox
+                                                            :check #'%image-missing
+                                                            :getenv (%operator nil))))
+                       nil)
+              (mission-spec-error () t)))
+        (ok (null (uiop:directory-exists-p state)))
+        (ok (equal "" (%git project "branch" "--list" "cl-harness/*")))))))
+
+(deftest a-sandboxed-cl-mcp-sees-the-protected-paths-and-dot-git-read-only
+  (with-project (project state)
+    (let ((worktree (prepare-mission-worktree (%spec project) :state-root state
+                                                              :stamp "20261130-000004")))
+      (ensure-directories-exist (merge-pathnames "tests/" worktree))
+      (let ((root (uiop:native-namestring worktree)))
+        (multiple-value-bind (argv read-only)
+            (%mission-stdio-command (%spec project) root (make-sandbox :image "clh:test" :user "1:1")
+                                    "clh-fix-a-1")
+          (ok (equal (list "env" (format nil "MCP_PROJECT_ROOT=~A" root) "docker" "run")
+                     (subseq argv 0 4))
+              "MCP_PROJECT_ROOT reaches the container through docker run -e")
+          (ok (find (format nil "type=bind,src=~Atests,dst=~:*~Atests,readonly" root) argv
+                    :test #'equal))
+          (ok (find (format nil "type=bind,src=~A.git,dst=~:*~A.git,readonly" root) argv
+                    :test #'equal))
+          (ok (find "cl-harness.mission=fix-a" argv :test #'equal))
+          (ok (equal '(".git" "tests/") read-only)))
+        (ok (equal (list* "env" (format nil "MCP_PROJECT_ROOT=~A" root) *default-stdio-command*)
+                   (%mission-stdio-command (%spec project) root nil nil))
+            "without a sandbox, cl-mcp runs on the host as before")))))
+
+(defclass closing-transport (red-transport)
+  ((closed :initform nil :accessor transport-closed-p))
+  (:documentation "A red cl-mcp that remembers being closed."))
+
+(defmethod transport-close ((transport closing-transport))
+  (setf (transport-closed-p transport) t))
+
+(deftest a-mission-closes-its-cl-mcp-and-states-its-isolation
+  (with-project (project state)
+    (let ((transport (make-instance 'closing-transport))
+          (replies (list "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"stuck\"}"))
+          (output (make-string-output-stream)))
+      (multiple-value-bind (status report-path)
+          (run-mission-spec (%spec project) :state-root state :stream output
+                            :step-fn (lambda (prompt) (declare (ignore prompt)) (pop replies))
+                            :isolation (lambda (spec)
+                                         (resolve-mission-isolation
+                                          spec :sandbox (make-sandbox :image "clh:test")
+                                               :check #'%image-missing :getenv (%operator nil)))
+                            :environment-factory
+                            (lambda (root log)
+                              (make-cl-mcp-environment
+                               :client (make-mcp-client transport)
+                               :condition :runtime-native :event-log log :project-root root)))
+        (ok (eq :failed status))
+        (ok (transport-closed-p transport) "a plan's steps and an escalation's attempts left
+a cl-mcp (a sandbox's container) running each")
+        (let ((report (uiop:read-file-string report-path))
+              (json (parse-json (uiop:read-file-string
+                                 (merge-pathnames "report.json"
+                                                  (uiop:pathname-directory-pathname report-path))))))
+          (ok (search "- isolation: none (preferred) — docker image clh:test is not available"
+                      report))
+          (ok (equal "none" (gethash "mode" (gethash "isolation" (gethash "mission" json)))))))
+      (ok (search ";; isolation: none (preferred)" (get-output-stream-string output))))))
 
 (deftest acceptance-joins-contracts-and-the-public-api
   (with-project (project state)

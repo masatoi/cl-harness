@@ -20,6 +20,7 @@
                 #:open-event-log
                 #:read-events)
   (:import-from #:cl-harness/src/agent/environment
+                #:environment
                 #:make-cl-mcp-environment
                 #:environment-action-space
                 #:perform-action
@@ -401,6 +402,33 @@ RELATIVE-PATH with CONTENT; the directory is removed afterwards."
                :client (make-mcp-client transport))))
     (environment-close env)
     (ok (scripted-closed-p transport))))
+
+(deftest environment-close-runs-the-cleanup-once-after-the-transport
+  (let* ((transport (make-instance 'scripted-transport :script *base-script*))
+         (calls '())
+         (env (make-cl-mcp-environment
+               :client (make-mcp-client transport)
+               :cleanup (lambda () (push (scripted-closed-p transport) calls)))))
+    (environment-close env)
+    (environment-close env)
+    (ok (equal '(t) calls)
+        "the cleanup (the sandbox's docker rm -f) runs once, the transport closed before it")))
+
+(deftest a-server-that-fails-the-handshake-is-closed-and-cleaned-up
+  (let ((transport (make-instance 'scripted-transport
+                                  :script (list (cons "initialize"
+                                                      "\"error\":{\"code\":-32603,\"message\":\"no\"}"))))
+        (calls '()))
+    (ok (handler-case (progn (make-cl-mcp-environment
+                              :client (make-mcp-client transport)
+                              :cleanup (lambda () (push :cleanup calls)))
+                             nil)
+          (error () t)))
+    (ok (scripted-closed-p transport))
+    (ok (equal '(:cleanup) calls))))
+
+(deftest an-environment-without-resources-closes-quietly
+  (ok (null (environment-close (make-instance 'environment)))))
 
 (deftest action-not-allowed-prints-without-initargs
   (ok (stringp (princ-to-string (make-condition 'action-not-allowed)))))

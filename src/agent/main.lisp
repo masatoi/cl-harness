@@ -171,6 +171,12 @@
   (:import-from #:cl-harness/src/agent/anthropic
                 #:anthropic-provider
                 #:make-anthropic-provider)
+  (:import-from #:cl-harness/src/agent/sandbox
+                #:sandbox
+                #:make-sandbox
+                #:sandbox-from-environment
+                #:check-sandbox
+                #:sandbox-stdio-command)
   (:import-from #:cl-harness/src/agent/action
                 #:parse-action
                 #:agent-action
@@ -385,6 +391,11 @@
    #:make-openai-provider
    #:make-anthropic-provider
    #:anthropic-provider
+   #:sandbox
+   #:make-sandbox
+   #:sandbox-from-environment
+   #:check-sandbox
+   #:sandbox-stdio-command
    #:make-profiled-provider
    #:make-model-profile
    #:model-profile

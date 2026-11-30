@@ -28,6 +28,7 @@
            #:mission-spec-source-file
            #:mission-spec-test-file
            #:mission-spec-test-package
+           #:mission-spec-isolation
            #:mission-spec-error
            #:mission-spec-error-message
            #:parse-mission-spec
@@ -49,7 +50,9 @@ is the cost budget of the model calls, or NIL (none; a model with a known price
 requires one: docs/superpowers/specs/2026-11-30-cost-budget-design.md §3). KIND
 is :fix (turn failing tests green) or :tdd (write the tests, then the code, in
 SOURCE-FILE and TEST-FILE, whose package is TEST-PACKAGE; Phase 3b,
-2026-11-30-mission-plan-design.md §1)."
+2026-11-30-mission-plan-design.md §1). ISOLATION is where its cl-mcp runs: :required
+in the sandbox or not at all, :preferred in the sandbox when docker and its image
+are there, :none on the host (2026-11-30-sandbox-design.md §2.3)."
   (id nil :type string)
   (goal nil :type string)
   (project nil :type string)
@@ -66,11 +69,13 @@ SOURCE-FILE and TEST-FILE, whose package is TEST-PACKAGE; Phase 3b,
   (kind :fix :type (member :fix :tdd))
   (source-file nil :type (or null string))
   (test-file nil :type (or null string))
-  (test-package nil :type (or null string)))
+  (test-package nil :type (or null string))
+  (isolation :preferred :type (member :none :preferred :required)))
 
 (alexandria:define-constant +spec-keys+
     '("id" "goal" "project" "system" "test_system" "acceptance" "scope" "protected"
-      "keep_api" "budget" "kind" "source_file" "test_file" "test_package")
+      "keep_api" "budget" "kind" "source_file" "test_file" "test_package"
+      "isolation")
   :test #'equal
   :documentation "The top-level keys of a mission spec.")
 
@@ -164,7 +169,14 @@ must not be silently ignored)."
         (kind (let ((kind (gethash "kind" table)))
                 (cond ((or (null kind) (equal kind "fix")) :fix)
                       ((equal kind "tdd") :tdd)
-                      (t (%spec-error "kind must be \"fix\" or \"tdd\", not ~S" kind))))))
+                      (t (%spec-error "kind must be \"fix\" or \"tdd\", not ~S" kind)))))
+        (isolation (let ((isolation (gethash "isolation" table)))
+                     (cond ((null isolation) :preferred)
+                           ((equal isolation "required") :required)
+                           ((equal isolation "preferred") :preferred)
+                           ((equal isolation "none") :none)
+                           (t (%spec-error "isolation must be \"required\", \"preferred\" ~
+or \"none\", not ~S" isolation))))))
     (when acceptance (%check-keys acceptance +acceptance-keys+ "acceptance"))
     (when budget (%check-keys budget +budget-keys+ "budget"))
     (make-mission-spec
@@ -206,7 +218,8 @@ starting with a letter or digit" id))
      :kind kind
      :source-file (and (eq kind :tdd) (%relative-file table "source_file"))
      :test-file (and (eq kind :tdd) (%relative-file table "test_file"))
-     :test-package (and (eq kind :tdd) (%required-string table "test_package")))))
+     :test-package (and (eq kind :tdd) (%required-string table "test_package"))
+     :isolation isolation)))
 
 (defun read-mission-spec (path)
   "The MISSION-SPEC in the JSON file at PATH."

@@ -1,0 +1,10 @@
+#!/bin/sh
+# The stdio cl-mcp server of a cl-harness sandbox (tools/sandbox/Dockerfile).
+# Bare SBCL loads the baked cl-mcp and serves JSON-RPC on stdin and stdout; what
+# loading prints goes to stderr, so stdout carries nothing but JSON-RPC. Without
+# Roswell, cl-mcp starts its pool workers with this same sbcl.
+exec sbcl --noinform --non-interactive --no-sysinit --no-userinit \
+  --eval '(require :asdf)' \
+  --eval '(require :sb-posix)' \
+  --eval '(let ((*standard-output* *error-output*)) (asdf:load-system "cl-mcp"))' \
+  --eval '(cl-mcp:run :transport :stdio)'

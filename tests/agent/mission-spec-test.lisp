@@ -23,7 +23,8 @@
                 #:mission-spec-kind
                 #:mission-spec-source-file
                 #:mission-spec-test-file
-                #:mission-spec-test-package))
+                #:mission-spec-test-package
+                #:mission-spec-isolation))
 
 (in-package #:cl-harness/tests/agent/mission-spec-test)
 
@@ -125,6 +126,15 @@
                                                        "\"source_file\": \"../a.lisp\""
                                                        "\"test_file\": \"tests/a.lisp\""
                                                        "\"test_package\": \"p\"")))))
+
+(deftest isolation-is-preferred-unless-the-spec-says
+  (ok (eq :preferred (mission-spec-isolation (%spec (%minimal))))
+      "the sandbox when docker and its image are there")
+  (ok (eq :required (mission-spec-isolation (%spec (%minimal "\"isolation\": \"required\"")))))
+  (ok (eq :none (mission-spec-isolation (%spec (%minimal "\"isolation\": \"none\"")))))
+  (ok (eq :preferred (mission-spec-isolation (%spec (%minimal "\"isolation\": \"preferred\"")))))
+  (ok (search "isolation" (%error-message (%minimal "\"isolation\": \"docker\""))))
+  (ok (search "isolation" (%error-message (%minimal "\"isolation\": true")))))
 
 (deftest read-mission-spec-reads-a-file
   (uiop:with-temporary-file (:stream out :pathname path :type "json")

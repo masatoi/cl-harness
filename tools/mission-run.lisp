@@ -19,6 +19,15 @@
 ;;;; the first attempt learned (docs/superpowers/specs/2026-11-30-escalation-design.md).
 ;;;; Its provider follows the rules above; a Claude model there is a paid call too.
 ;;;;
+;;;; cl-mcp, which runs the model's code, runs in a docker sandbox when the spec's
+;;;; isolation asks for it (default "preferred": when docker and the image are
+;;;; there): no network, nothing writable but the worktree, memory, CPU and process
+;;;; limits. CL_HARNESS_ISOLATION=required makes every mission need it (it never
+;;;; weakens a spec); CL_HARNESS_SANDBOX_IMAGE (default cl-harness-sandbox:latest,
+;;;; built by tools/sandbox/build.sh), CL_HARNESS_SANDBOX_MEMORY (4g), _CPUS (4) and
+;;;; _PIDS (512) shape it. The report says where cl-mcp ran
+;;;; (docs/superpowers/specs/2026-11-30-sandbox-design.md).
+;;;;
 ;;;; (ros run --load does not pass script arguments on, hence the variables.)
 ;;;;
 ;;;; The spec format is docs/superpowers/specs/2026-11-30-mission-spec-and-report-design.md §1.
@@ -26,7 +35,8 @@
 ;;;; cl-harness/<id>-<stamp>; the project's own working tree is not touched.
 ;;;; The report (Markdown and JSON), the event log and the worktree are under
 ;;;; CLH_MISSION_STATE (default ~/.local/share/cl-harness/missions/). Exit code: 0
-;;;; done (every step of a plan), 1 parked or failed, 2 a spec or setup error.
+;;;; done (every step of a plan), 1 parked or failed, 2 a spec or setup error (a
+;;;; required sandbox that is not there among them).
 
 (require :asdf)
 

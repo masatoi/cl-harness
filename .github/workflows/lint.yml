@@ -28,7 +28,8 @@ jobs:
         run: |
           OUTPUT=$(mallet src/*.lisp src/agent/*.lisp next/src/*.lisp \
                           tests/*.lisp tests/agent/*.lisp tests/compat/*.lisp next/tests/*.lisp \
-                          tools/bench/*.lisp tools/compat/*.lisp tools/ci/*.lisp 2>&1) || true
+                          tools/bench/*.lisp tools/compat/*.lisp tools/ci/*.lisp \
+                          tools/sandbox/*.lisp 2>&1) || true
           echo "$OUTPUT"
           if ! echo "$OUTPUT" | grep -q "No problems found"; then
             echo "::error::Mallet found problems"

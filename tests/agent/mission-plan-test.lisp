@@ -17,7 +17,8 @@
                 #:mission-spec-kind
                 #:mission-spec-protected
                 #:mission-spec-budget-actions
-                #:mission-spec-budget-usd)
+                #:mission-spec-budget-usd
+                #:mission-spec-isolation)
   (:import-from #:cl-harness/src/agent/mission-plan
                 #:mission-plan-id
                 #:mission-plan-goal
@@ -61,6 +62,13 @@
       (ok (equal '(("tests/" "specs/") ("tests/")) (mapcar #'mission-spec-protected steps)))
       (ok (equal '(40 80) (mapcar #'mission-spec-budget-actions steps)))
       (ok (equal '(10 10) (mapcar #'mission-spec-budget-usd steps))))))
+
+(deftest every-step-inherits-the-plans-isolation
+  (let ((steps (mission-plan-steps
+                (%plan (format nil "{\"id\": \"p\", \"goal\": \"g\", \"project\": \"/p\", ~
+\"system\": \"s\", \"test_system\": \"s/tests\", \"isolation\": \"required\", \"steps\": [~
+{\"id\": \"a\", \"goal\": \"a\"}, {\"id\": \"b\", \"goal\": \"b\", \"isolation\": \"none\"}]}")))))
+    (ok (equal '(:required :none) (mapcar #'mission-spec-isolation steps)))))
 
 (deftest a-plan-is-told-from-a-spec-by-its-steps
   (ok (mission-plan-table-p (parse-json +plan+)))

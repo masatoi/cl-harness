@@ -369,6 +369,46 @@ CLH_MISSION_SPEC=plan.json ros run --load tools/mission-run.lisp
 - 設計は `docs/superpowers/specs/2026-11-30-escalation-design.md` にあります。
 - Claude のモデルは有料で、spec に `budget.usd` が要ります。
 
+### サンドボックスで走らせる（2026-11-30〜）
+
+モデルの書いたコードは、cl-mcp の worker で動きます。mission では、その cl-mcp を docker のコンテナに閉じ込められます。
+
+- **ネットワーク:** 外へ出られない。
+- **書き込み:** 作業ツリーにだけ書ける。spec の保護したパスと `.git` は、読み取り専用。
+- **上限:** メモリ、CPU、プロセス数。
+
+まず、イメージを一度作ります。
+
+```bash
+tools/sandbox/build.sh                       # cl-harness-sandbox:latest（数分）
+ros run --load tools/sandbox/smoke.lisp      # 14 項目の実地確認
+```
+
+- 作り方: ホストの SBCL と、ホストで解決した cl-mcp・cl-spec・rove とその依存を焼き込む。quicklisp もネットワークも使わない。
+- 作り直す時: cl-mcp を更新したとき。題材の依存が増えたときは、その system を `CLH_SANDBOX_SYSTEMS="my-app/tests"` に入れて作り直す。
+
+spec の `"isolation"` で決めます。
+
+| 値 | 動き |
+|---|---|
+| `"preferred"`（既定） | docker とイメージがあればコンテナで走る。なければホストで走り、その理由を報告に書く。 |
+| `"required"` | コンテナで走る。走れなければ、作業ツリーを作る前に終了コード 2 で止まる。 |
+| `"none"` | ホストで走る。 |
+
+環境変数は次のとおりです。
+
+- `CL_HARNESS_ISOLATION=required`: すべての mission にコンテナを求める。放置して回すとき向け。spec を弱める向きには効かない。
+- `CL_HARNESS_SANDBOX_IMAGE`、`CL_HARNESS_SANDBOX_MEMORY`（4g）、`CL_HARNESS_SANDBOX_CPUS`（4）、`CL_HARNESS_SANDBOX_PIDS`（512）: イメージと上限を変える。
+
+報告の `- isolation:` の行に、どこで走ったかが出ます。
+
+- コンテナ: イメージ、焼き込んだ cl-mcp の版、上限、読み取り専用のパス。
+- ホスト: その理由。
+
+mission のコミットでは、ハーネスは作業ツリーの `.git` を読まず、プロジェクトのフックも走らせません。フックがコンテナの外で mission のコードを動かさないようにするためです。
+
+設計は `docs/superpowers/specs/2026-11-30-sandbox-design.md` にあります。
+
 ---
 
 ## 7. 何が起きたかを読む（イベントログ）
