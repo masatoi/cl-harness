@@ -753,3 +753,86 @@ exporting EXPORTS."))
         (let ((report (uiop:read-file-string report-path)))
           (ok (search "## Earlier attempts" report))
           (ok (search "- (step function): failed" report)))))))
+
+(defun %scripted-provider (replies prompts)
+  "(values PROVIDER PROMPTS-CELL): an OpenAI-compatible provider whose model gives
+REPLIES in turn (then gives up), pushing each request body onto (car PROMPTS)."
+  (make-openai-provider
+   :base-url "http://localhost:8000/v1" :api-key "k" :model "stronger-model"
+   :transport (lambda (url headers body)
+                (declare (ignore url headers))
+                (push body (car prompts))
+                (values (with-output-to-string (out)
+                          (yason:encode
+                           (alexandria:plist-hash-table
+                            (list "choices"
+                                  (list (alexandria:plist-hash-table
+                                         (list "message"
+                                               (alexandria:plist-hash-table
+                                                (list "role" "assistant"
+                                                      "content"
+                                                      (or (pop replies)
+                                                          "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"x\"}"))
+                                                :test #'equal)
+                                               "finish_reason" "stop")
+                                         :test #'equal)))
+                            :test #'equal)
+                           out))
+                        200 (make-hash-table :test #'equal)))))
+
+(deftest a-plan-step-that-does-not-finish-goes-up-to-the-next-model
+  ;; the step starts again from the commit before it; its failed attempt keeps
+  ;; a branch of its own; the steps after it go on with the first model
+  (with-project (project state)
+    (let* ((prompts (list '()))
+           (stronger (%scripted-provider
+                      (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                            "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}")
+                      prompts))
+           (replies (list "{\"type\":\"tool_call\",\"tool\":\"run-tests\",\"arguments\":{\"system\":\"s/tests\"}}"
+                          "{\"type\":\"finish\",\"status\":\"fixed\",\"summary\":\"green\"}"
+                          "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"stuck\"}"))
+           (environments 0)
+           (plan (%plan project "{\"id\": \"first\", \"goal\": \"Make it green.\"}"
+                        "{\"id\": \"second\", \"goal\": \"Make it green too.\"}")))
+      (multiple-value-bind (status report-path branch)
+          (run-mission-plan plan :state-root state :stream (make-broadcast-stream)
+                                 :step-fn (lambda (prompt)
+                                            (declare (ignore prompt))
+                                            (or (pop replies)
+                                                "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"x\"}"))
+                                 :escalate-to (list stronger)
+                                 :environment-factory
+                                 (lambda (root log)
+                                   (incf environments)
+                                   (when (= 2 environments)
+                                     ;; the second step's first attempt changes a file
+                                     (with-open-file (out (merge-pathnames "src/a.lisp" root)
+                                                          :direction :output :if-exists :supersede)
+                                       (write-line "(defun a () :broken)" out)))
+                                   (make-cl-mcp-environment
+                                    :client (make-mcp-client
+                                             (make-instance (if (= 2 environments)
+                                                                'red-transport
+                                                                'green-transport)))
+                                    :condition :runtime-native :event-log log :project-root root)))
+        (ok (eq :done status) "the stronger model finished the step")
+        (ok (= 3 environments))
+        (let ((attempt (format nil "~A-second-1" branch)))
+          (ok (search "cl-harness: two-steps/second [failed]"
+                      (%git project "log" "-1" "--format=%s" attempt))
+              "the failed attempt keeps a branch of its own")
+          (ok (search ":broken" (%git project "show" (format nil "~A:src/a.lisp" attempt)))))
+        (ok (search "(defun a () 1)" (%git project "show" (format nil "~A:src/a.lisp" branch)))
+            "the plan's branch went back to the commit before the step")
+        (ok (not (search "[failed]" (%git project "log" "--format=%s" branch)))
+            "and does not carry the failed attempt")
+        (ok (search "A previous attempt (model (step function)) did not finish"
+                    (car (last (car prompts))))
+            "the stronger model is told what the first attempt learned")
+        (let ((report (uiop:read-file-string report-path)))
+          (ok (search "| second | fix | done |" report))
+          (ok (search "## Earlier attempts" report))
+          (ok (search (format nil "- second: (step function) failed — model gave up: stuck ~
+(branch ~A-second-1)" branch)
+                      report)))))))

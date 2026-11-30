@@ -21,11 +21,12 @@
 ;;;; most the mission may spend on model calls; the mission parks before a call
 ;;;; that could pass it (docs/superpowers/specs/2026-11-30-cost-budget-design.md).
 ;;;;
-;;;; CL_HARNESS_ESCALATE_MODEL names a model to go up to when a single mission does
-;;;; not finish: it starts again from the original code on its own branch, told what
-;;;; the first attempt learned (docs/superpowers/specs/2026-11-30-escalation-design.md).
-;;;; Its provider follows the rules above; a Claude model there is a paid call too.
-;;;; In a batch it applies to each mission (not to plans).
+;;;; CL_HARNESS_ESCALATE_MODEL names a model to go up to when a mission does not
+;;;; finish: it starts again on its own branch, told what the first attempt learned
+;;;; (docs/superpowers/specs/2026-11-30-escalation-design.md). A single mission
+;;;; starts again from the original code; a plan's step from the commit before it,
+;;;; and the steps after it go on with the first model. Its provider follows the
+;;;; rules above; a Claude model there is a paid call too.
 ;;;;
 ;;;; cl-mcp, which runs the model's code, runs in a docker sandbox when the spec's
 ;;;; isolation asks for it (default "preferred": when docker and the image are
@@ -84,9 +85,8 @@ first model, or none."
                        (if value (parse-integer value) 1))))
     (cl-harness-next:run-missions
      (mapcar (lambda (mission)
-               (append (list mission :provider provider :step-fn step-fn)
-                       (and escalate-to (not (%plan-p mission))
-                            (list :escalate-to escalate-to))))
+               (list* mission :provider provider :step-fn step-fn
+                      (and escalate-to (list :escalate-to escalate-to))))
              missions)
      :concurrency concurrency :state-root state-root)))
 
@@ -110,23 +110,20 @@ first model, or none."
                                "{\"type\":\"finish\",\"status\":\"give_up\",\"summary\":\"dry run\"}")))
                (escalate-model (and (not dry-run-p) (%variable "CL_HARNESS_ESCALATE_MODEL")))
                (mission (first missions)))
-          (cond
-            ((rest missions)
-             (uiop:quit (if (%run-batch missions :state-root state-root :step-fn step-fn
-                                                 :escalate-model escalate-model)
-                            0 1)))
-            ((%plan-p mission)
-             (when escalate-model
-               (error "CL_HARNESS_ESCALATE_MODEL applies to a single mission; a plan stops at ~
-its first step that is not done"))
-             (uiop:quit (if (eq :done (cl-harness-next:run-mission-plan
-                                       mission :state-root state-root :step-fn step-fn))
-                            0 1)))
-            (t
-             (uiop:quit (if (eq :done (cl-harness-next:run-mission-spec
-                                       mission :state-root state-root :step-fn step-fn
-                                               :escalate-to (%escalation escalate-model)))
-                            0 1)))))
+          (uiop:quit
+           (if (cond
+                 ((rest missions)
+                  (%run-batch missions :state-root state-root :step-fn step-fn
+                                       :escalate-model escalate-model))
+                 ((%plan-p mission)
+                  (eq :done (cl-harness-next:run-mission-plan
+                             mission :state-root state-root :step-fn step-fn
+                                     :escalate-to (%escalation escalate-model))))
+                 (t
+                  (eq :done (cl-harness-next:run-mission-spec
+                             mission :state-root state-root :step-fn step-fn
+                                     :escalate-to (%escalation escalate-model)))))
+               0 1)))
       (cl-harness/src/agent/mission-spec:mission-spec-error (condition)
         (format *error-output* "~A~%" condition)
         (uiop:quit 2))

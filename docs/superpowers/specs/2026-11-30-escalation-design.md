@@ -51,3 +51,18 @@ You start from the original code; its changes are on branch cl-harness/fix-a-202
 - **I3:** どの試行の DONE も、その試行の clean gate の緑を持つ。
 - **I4:** 試行ごとに作業ツリーとブランチを分ける。project の作業ツリーには書かない。
 - **U3:** 有料のモデルは、利用者が `CL_HARNESS_ESCALATE_MODEL` と `budget.usd` を与えたときだけ使う。
+
+## 計画のステップの昇格(2026-11-30 追記)
+
+`run-mission-plan :escalate-to`(CLI では計画にも `CL_HARNESS_ESCALATE_MODEL`)。
+
+- **どこから始めるか:** ステップの試行は、元の HEAD ではなく、そのステップの前のコミットから始める。前のステップの成果の上でやり直すためである。
+- **失敗した試行の扱い:**
+  - 変更があれば、そのコミットを `<計画のブランチ>-<ステップ id>-<k>` のブランチに残す。
+  - そのうえで、worktree を `reset --hard` と `clean -fdx` で、ステップの前に戻す。git は控えた gitdir で走らせる。
+  - 変更がなければ、何も残さない。引き継ぎ資料には「it changed nothing」と書く。
+- **次の試行:** goal に、前の試行の `%handoff-note` を添える。
+  - 報告は `<plan-dir>/<ステップ id>-<k>/` に書く。
+  - plan.md には「## Earlier attempts」の節を足す。
+- **後続のステップ:** 最初の provider で続ける。昇格は、そのステップだけのものである。
+

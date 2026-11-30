@@ -197,6 +197,15 @@ run that code on the host (2026-11-30-sandbox-design.md §2.5)."
                                "-m" message))))
         (git #'%git-or-fail "rev-parse" "--short" "HEAD")))))
 
+(defun %worktree-git (worktree git-dir &rest arguments)
+  "git ARGUMENTS in WORKTREE on its git directory GIT-DIR (not its .git file), or
+an error; the output."
+  (with-recursive-lock-held (*git-lock*)
+    (apply #'%git-or-fail worktree
+           (format nil "--git-dir=~A" git-dir)
+           (format nil "--work-tree=~A" (uiop:native-namestring worktree))
+           arguments)))
+
 (defun mission-acceptance-fn (spec)
   "(values ACCEPTANCE-ORACLES-FN API-ORACLE): SPEC's acceptance beyond the test
 system — its contracts, its public API — for the guided dial's gates, or NIL;
@@ -581,7 +590,7 @@ what it tried, the remaining failures and its findings, at most five of each
         (handoff (or (gethash "handoff" report) (make-hash-table :test #'equal))))
     (with-output-to-string (out)
       (format out "~%~%A previous attempt (model ~A) did not finish: ~A~@[ (~A)~].~%~
-You start from the original code; its changes are on branch ~A.~%"
+You start from the original code; ~:[it changed nothing~;its changes are on branch ~:*~A~].~%"
               model (or (gethash "stopped_by" handoff) "other")
               (and (gethash "reason" mission) (%clip-line (gethash "reason" mission) 200))
               branch)
@@ -708,9 +717,75 @@ first attempt only."
                              attempt-provider (pop remaining)
                              attempt-step-fn nil)))))))))
 
-(defun %step-row (spec status reason commit report report-path)
+(defun %run-plan-step (step worktree git-dir plan-dir branch plan-id
+                       &key provider step-fn environment-factory isolation escalate-to
+                            (stream *standard-output*))
+  "Run the plan's STEP in WORKTREE (on its git directory GIT-DIR), going up to the
+providers of ESCALATE-TO while it does not finish, and return (values ROW STATUS):
+its row (%STEP-ROW) and the last attempt's status.
+Each attempt starts from the commit before the step: an attempt that did not
+finish keeps its commit on a branch of its own, <BRANCH>-<step id>-<k>, and the
+worktree goes back. The next attempt's goal carries what that one learned
+(%HANDOFF-NOTE). The first attempt runs on PROVIDER or STEP-FN, its report in
+PLAN-DIR's <step id>/; the k-th in <step id>-<k>/."
+  (let ((before (%worktree-git worktree git-dir "rev-parse" "HEAD"))
+        (attempt-spec step)
+        (attempt-provider provider)
+        (attempt-step-fn step-fn)
+        (remaining escalate-to)
+        (earlier '()))
+    (loop for attempt from 1
+          do (let ((step-dir (uiop:ensure-directory-pathname
+                              (merge-pathnames (if (= attempt 1)
+                                                   (mission-spec-id step)
+                                                   (format nil "~A-~D" (mission-spec-id step) attempt))
+                                               plan-dir))))
+               (ensure-directories-exist step-dir)
+               (multiple-value-bind (status reason report)
+                   (%run-in-worktree attempt-spec worktree step-dir
+                                     :provider attempt-provider :step-fn attempt-step-fn
+                                     :environment-factory environment-factory
+                                     :isolation isolation)
+                 (let ((commit (commit-mission-worktree
+                                worktree
+                                (format nil "cl-harness: ~A/~A [~(~A~)]~%~%~A~%~%~A"
+                                        plan-id (mission-spec-id step) status
+                                        (%first-line (mission-spec-goal step)) (or reason ""))
+                                :git-dir git-dir)))
+                   (multiple-value-bind (markdown report-path)
+                       (%write-report report step-dir branch commit)
+                     (declare (ignore markdown))
+                     (when (or (eq status :done) (null remaining))
+                       (return (values (%step-row step status reason commit report report-path
+                                                  (reverse earlier))
+                                       status)))
+                     (let ((model (%attempt-model attempt-provider))
+                           (attempt-branch (and commit
+                                                (format nil "~A-~A-~D" branch
+                                                        (mission-spec-id step) attempt))))
+                       (when commit
+                         (%worktree-git worktree git-dir "branch" attempt-branch commit)
+                         (%worktree-git worktree git-dir "reset" "-q" "--hard" before)
+                         (%worktree-git worktree git-dir "clean" "-q" "-fdx"))
+                       (format stream "~&;; step ~A attempt ~D (~A): ~(~A~); going up to ~A~%"
+                               (mission-spec-id step) attempt model status
+                               (%attempt-model (first remaining)))
+                       (push (alexandria:plist-hash-table
+                              (list "model" model
+                                    "status" (string-downcase (symbol-name status))
+                                    "reason" reason
+                                    "branch" attempt-branch
+                                    "report" (uiop:native-namestring report-path))
+                              :test #'equal)
+                             earlier)
+                       (setf attempt-spec (%escalated-spec step report model attempt-branch)
+                             attempt-provider (pop remaining)
+                             attempt-step-fn nil)))))))))
+
+(defun %step-row (spec status reason commit report report-path &optional earlier)
   "The plan report's entry for the step SPEC: its STATUS (NIL: not run), REASON,
-COMMIT, cost (from its REPORT) and REPORT-PATH."
+COMMIT, cost (from its REPORT) and REPORT-PATH; EARLIER, the attempts before the
+last one (models that did not finish the step)."
   (let ((usd (and report (gethash "usd" (gethash "cost" (gethash "mission" report))))))
     (alexandria:plist-hash-table
      (list "id" (mission-spec-id spec)
@@ -719,7 +794,8 @@ COMMIT, cost (from its REPORT) and REPORT-PATH."
            "reason" reason
            "commit" commit
            "usd" usd
-           "report" (and report-path (uiop:native-namestring report-path)))
+           "report" (and report-path (uiop:native-namestring report-path))
+           "earlier" earlier)
      :test #'equal)))
 
 (defun %table-cell (text)
@@ -744,13 +820,21 @@ and where each step's own report is."
                 (%table-cell (gethash "reason" row))
                 (gethash "commit" row)
                 (and (realp usd) (plusp usd) usd))))
+    (when (some (lambda (row) (gethash "earlier" row)) rows)
+      (format out "~%## Earlier attempts~%~%")
+      (dolist (row rows)
+        (dolist (attempt (gethash "earlier" row))
+          (format out "- ~A: ~A ~A~@[ — ~A~]~:[ (no changes)~; (branch ~:*~A)~]~%"
+                  (gethash "id" row) (gethash "model" attempt) (gethash "status" attempt)
+                  (and (gethash "reason" attempt) (%clip-line (gethash "reason" attempt) 200))
+                  (gethash "branch" attempt)))))
     (format out "~%- branch: ~A~%" branch)
     (dolist (row rows)
       (when (gethash "report" row)
         (format out "- ~A: ~A~%" (gethash "id" row) (gethash "report" row))))))
 
 (defun run-mission-plan (plan &key state-root provider step-fn environment-factory isolation
-                                (stream *standard-output*))
+                                escalate-to (stream *standard-output*))
   "Run the steps of PLAN (a MISSION-PLAN) one after another on one branch, each a
 mission on the worktree as the steps before it left it, and return (values
 STATUS PLAN-REPORT-PATH BRANCH) (2026-11-30-mission-plan-design.md §3). STATUS
@@ -759,13 +843,15 @@ the steps after it do not run. Each step's change is committed on the branch
 and its report is in <plan-dir>/<step-id>/; the plan's report is plan.md (and
 plan.json) in <plan-dir>. PROVIDER, STEP-FN, ENVIRONMENT-FACTORY and ISOLATION
 are as for RUN-MISSION-SPEC, for every step; every step's budget and isolation
-are checked before the first runs."
+are checked before the first runs. ESCALATE-TO, as for RUN-MISSION-SPEC, goes
+up a step that does not finish, from the commit before it (%RUN-PLAN-STEP); the
+steps after it start again on PROVIDER."
   (let ((provider (or provider (and (null step-fn) (provider-from-environment))))
         (steps (mission-plan-steps plan))
         (resolver (or isolation (and (null environment-factory) #'resolve-mission-isolation))))
-    (when provider
+    (dolist (candidate (if provider (cons provider escalate-to) escalate-to))
       (dolist (step steps)
-        (check-mission-budget step provider)))
+        (check-mission-budget step candidate)))
     (let ((isolations (mapcar (lambda (step)
                                 (and resolver
                                      (multiple-value-bind (sandbox record) (funcall resolver step)
@@ -785,34 +871,24 @@ are checked before the first runs."
                 for index from 1
                 do (if stopped-at
                        (push (%step-row step nil nil nil nil nil) rows)
-                       (let ((step-dir (uiop:ensure-directory-pathname
-                                        (merge-pathnames (mission-spec-id step) plan-dir))))
-                         (ensure-directories-exist step-dir)
+                       (progn
                          (when step-isolation
                            (format stream "~&;; step ~D/~D ~A: isolation: ~A~%" index (length steps)
                                    (mission-spec-id step) (isolation-summary (cdr step-isolation))))
-                         (multiple-value-bind (step-status reason report)
-                             (%run-in-worktree step worktree step-dir
-                                               :provider provider :step-fn step-fn
-                                               :environment-factory environment-factory
-                                               :isolation step-isolation)
-                           (let ((commit (commit-mission-worktree
-                                          worktree
-                                          (format nil "cl-harness: ~A/~A [~(~A~)]~%~%~A~%~%~A"
-                                                  (mission-plan-id plan) (mission-spec-id step)
-                                                  step-status (%first-line (mission-spec-goal step))
-                                                  (or reason ""))
-                                          :git-dir git-dir)))
-                             (multiple-value-bind (markdown report-path)
-                                 (%write-report report step-dir branch commit)
-                               (declare (ignore markdown))
-                               (push (%step-row step step-status reason commit report report-path)
-                                     rows)
-                               (format stream "~&;; step ~D/~D ~A: ~(~A~)~@[ — ~A~]~%" index
-                                       (length steps) (mission-spec-id step) step-status reason)
-                               (unless (eq step-status :done)
-                                 (setf status step-status
-                                       stopped-at index))))))))
+                         (multiple-value-bind (row step-status)
+                             (%run-plan-step step worktree git-dir plan-dir branch
+                                             (mission-plan-id plan)
+                                             :provider provider :step-fn step-fn
+                                             :environment-factory environment-factory
+                                             :isolation step-isolation
+                                             :escalate-to escalate-to :stream stream)
+                           (push row rows)
+                           (format stream "~&;; step ~D/~D ~A: ~(~A~)~@[ — ~A~]~%" index
+                                   (length steps) (mission-spec-id step) step-status
+                                   (gethash "reason" row))
+                           (unless (eq step-status :done)
+                             (setf status step-status
+                                   stopped-at index))))))
           (let* ((rows (nreverse rows))
                  (markdown (%plan-markdown plan rows status stopped-at branch))
                  (path (merge-pathnames "plan.md" plan-dir)))
