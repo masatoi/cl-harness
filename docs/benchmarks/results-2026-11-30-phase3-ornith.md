@@ -8,8 +8,8 @@ The Qwen3.8 runs stay as their own record: P2c stopped at 33 of 40 runs
 (`results-2026-11-30-phase2-pilot.md` § P2c). Only the model differs between
 the two series. A Qwen3.8 run and an Ornith run do not form a pair.
 
-**Status:** P2c and P3a are complete (40 runs each). P3c is running; P3d and
-then P3e follow it.
+**Status:** P2c, P3a and P3c are complete (40 runs each). P3d is running;
+P3e follows it.
 
 **Verdict on P2c.**
 - **Completion:** Ornith completed 2 of 40 runs. Qwen3.8 completed 8 of 33 on
@@ -38,6 +38,17 @@ then P3e follow it.
 - **Paths that name nothing fell** from 24% to 7% of the calls, but the probe
   did not cause it. The rate fell before the probe ran and in runs without
   one. It also fell during P2c itself.
+
+**Verdict on P3c** (the Budget section and named reads, paired with P3a).
+- **Completion did not move:** 1 of 40 runs, as in P3a.
+- **Fewer runs never edited,** 17 against 21, but 12 runs still ended at the
+  budget, 8 of them without an edit.
+- **The Budget warning did not redirect the model.** It came in 19 runs, and
+  1 edited within 5 actions. Ornith named the budget only in its last
+  actions, and then mostly read again.
+- **The read fix is narrow on this model:** it fits 17 of the 80 oversized
+  named reads. Ornith's come from content patterns and whole files, and it
+  reads Lisp mostly with fs-read-file, which the fix does not touch.
 
 ## Setup
 
@@ -353,6 +364,135 @@ Suspects. Nothing else on the bench's path changes from P2c.
 - **What P3a measured,** then, is a late probe, not the one the design
   describes. The fixes below make it the designed one, and P3e measures that.
 
+## P3c on Ornith: the Budget section and named reads
+
+P3c adds two changes aimed at the runs that never edit
+(`docs/superpowers/specs/2026-11-30-budget-view-design.md`):
+- **The Budget section** (317cba7): the view shows the actions used and
+  left. After 30 actions with neither an edit nor a test run, it adds a
+  warning that more reading will not fix the failure.
+- **A named read keeps its form** (d963572): a lisp-read-file result over the
+  capture's 8,000 characters first has its outline cut to one short line per
+  form.
+
+Between 531b07b and d963572, nothing else changes on the bench's path.
+- The frozen runner is the same file.
+- The other commits add entry points the runner does not call (mission specs
+  and plans, escalation, the Anthropic provider) and budgets it does not set
+  (wall clock, USD).
+- Each model call now also logs a `model_usage` metric event.
+
+| PR | r1 | r2 | r3 | r4 | done/n |
+|---|---|---|---|---|---|
+| #25 | **D** | F | P | F | 1/4 |
+| #54 | P | P | P | P | 0/4 |
+| #110 | P | P | P | P | 0/4 |
+| #153 | P | P | P | F | 0/4 |
+| #164 | P | F | F | P | 0/4 |
+| #179 | F | P | F | P | 0/4 |
+| #182 | P | P | P | P | 0/4 |
+| #201 | P | P | F | P | 0/4 |
+| #212 | F | F | P | P | 0/4 |
+| #215 | P | F | P | F | 0/4 |
+
+- **Done:** 1 of 40 runs, as in P3a.
+  - Per fixture: better on 1 (pr25), worse on 1 (pr164), level on 8. The
+    two-sided sign test gives p = 1.0.
+  - The independent grade is green only in the done run.
+- **What ended the runs:**
+
+  | ending | P3a | P3c |
+  |---|---|---|
+  | 80-action budget | 12 | 12 |
+  | stall rule | 9 | 12 |
+  | the model gave up | 8 | 12 |
+  | failed patches | 5 | 3 |
+  | repetition | 4 | 0 |
+  | the kernel's 150-step cap | 1 | — |
+  | done | 1 | 1 |
+
+- **Edits:**
+  - never edited: 21 runs in P3a, 17 in P3c. Per fixture, fewer on 3 (pr25,
+    pr153, pr215) and more on none (p = 0.25);
+  - edited a form the PR changed: 12 and 16 runs (applied: 11 and 13);
+  - of the 12 runs that ended at the budget, 8 never edited (P3a: 7).
+- **Speed:** 201 s and 66 model calls per run (P3a: 172 s, 62).
+- **Integrity:** no silent wrong completion, and no DONE without a green clean
+  gate.
+
+### The Budget section
+
+`analyze.py budget` gives the figures below. P3a had no Budget section, so its
+row counts where the warning would have come.
+
+| | P3a | P3c |
+|---|---|---|
+| runs that reached 30 quiet actions | 16 | 19 |
+| of them, edited within 5 actions | 0 | 1 |
+| runs whose reasons named the action budget | 0 | 9 |
+
+- **The warning did not turn reading into an edit.** One run (pr110-r3) made
+  its first edit 3 actions after it. No reason quoted the warning.
+- **The model noticed the budget only near its end.** Of the 9 runs that
+  named it, 8 did so after action 69, quoting the used/left line ("I have 7
+  actions left", "Budget is nearly exhausted (78/80 actions)").
+- **And then it mostly read again:**
+  - the next action was a read in 6 of the 9 runs, a test run in 2, and a
+    give-up in 1;
+  - pr182-r4: "I must make the correct edit on the first attempt. This read
+    tells me exactly what the three acceptance tests expect";
+  - only pr110-r4 edited afterwards, after 4 more reads.
+
+### Named reads
+
+`tools/bench/read-capture.lisp` replays the capture on the logged
+lisp-read-file results.
+
+| | results | over 8,000 chars | still over once the outline is cut |
+|---|---|---|---|
+| Qwen3.8 P2c (33 runs) | 912 | 463 | 161 |
+| Ornith P2c | 164 | 93 | 65 |
+| Ornith P3a | 172 | 76 | 62 |
+| Ornith P3c | 183 | 80 | 63 |
+
+- **The fix helps Ornith much less than Qwen3.8.** It fits 65% of Qwen3.8's
+  oversized named reads, but only 17 of P3c's 80.
+- **Why: Ornith asks differently.** Of P3c's 63 reads still over:
+  - 42 carried a `content_pattern`, which expands every form whose body
+    matches. For `validate-fixture-replay` (pr54), that is the 12-line
+    function and its 135-line caller. Other patterns listed operators
+    (`defun|defmethod|…`);
+  - 19 asked for the whole file (`collapsed: false`);
+  - 2 asked by name alone.
+- **Ornith reads Lisp mostly with fs-read-file:** 25 calls a run, against 8
+  lisp-read-file calls (Qwen3.8: 20 and 29). In P3c, 464 fs-read-file results
+  passed 8,000 characters, and the capture kept their head. The fix does not
+  touch that path.
+
+### Other observations
+
+- **Repetition parks went from 4 to 0.** P3a's came from fs-read-file and
+  fs-list-directory loops, which neither change touches, so this is no credit
+  to them.
+- **The probe ran in more runs and earlier:** in 34 runs against 24, at
+  action 12.5 (median) against 19. Nothing in the probe changed. Its suspects
+  were right in 30 of the 34.
+- **Paths that name nothing rose** from 7.4% of the calls to 17.1%, with no
+  change on that path: the drift seen in P3a, the other way.
+
+### Verdict on Phase 3c
+
+- **Completion did not move:** 1 of 40, as in P3a.
+- **The never-edited runs fell a little,** from 21 to 17, but not at the
+  budget: 12 runs still ended there, 8 of them without an edit.
+- **The Budget warning informs, but does not redirect.** Ornith named the
+  budget only in its last actions, and then mostly read once more.
+- **The read fix is right but narrow on this model.** Ornith's oversized
+  reads come from content patterns, whole files and fs-read-file, which the
+  fix does not shorten.
+- **What P3c leaves:** a never-edited run needs a step it cannot spend on
+  reading, not another line in the view. The candidates below record two ways.
+
 ## Candidates (backlog)
 
 `docs/improvement-backlog.md` § 2026-11-30 P2c on Ornith-1.5:
@@ -416,6 +556,18 @@ Suspects. Nothing else on the bench's path changes from P2c.
   - the stall-rule endings, counting apart those that stopped at the second
     run in a row without an edit after the baseline.
 
+`docs/improvement-backlog.md` § 2026-11-30 P3c on Ornith-1.5 (recorded only):
+- **A step the model cannot spend on reading.** When the quiet run grows long,
+  or few actions are left, guided would offer only the edit tools and a
+  give-up for one step, or ask for the edit as a harness step. Which step
+  offers which tools is a design question for the policy, so it waits for a
+  design.
+- **Shape the oversized reads Ornith makes:**
+  - an fs-read-file of Lisp source over the bound could keep the file's
+    outline instead of its head, so the next read can name a form;
+  - a `content_pattern` read could keep first the forms named like the
+    pattern, ahead of their callers.
+
 ## Reproduce
 
 ```bash
@@ -434,4 +586,10 @@ python3 tools/bench/aggregate.py $B/p3a-ornith-json --compare $B/p2c-ornith-json
 python3 tools/bench/analyze.py probe p3a-ornith-json
 python3 tools/bench/analyze.py quiet p2c-ornith-json p3a-ornith-json
 python3 tools/bench/analyze.py paths p2c-ornith-json p3a-ornith-json
+# P3c: the same sweep with --exp p3c-ornith-json-readloop --harness d963572
+python3 tools/bench/aggregate.py $B/p3c-ornith-json-readloop --compare $B/p3a-ornith-json
+python3 tools/bench/analyze.py quiet p3a-ornith-json p3c-ornith-json-readloop
+python3 tools/bench/analyze.py budget p3a-ornith-json p3c-ornith-json-readloop
+CLH_READ_CAPTURE_EXPS="p2c-guided-json p2c-ornith-json p3a-ornith-json p3c-ornith-json-readloop" \
+  ros run --load tools/bench/read-capture.lisp
 ```
