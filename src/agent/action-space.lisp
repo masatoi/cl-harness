@@ -79,6 +79,21 @@ a `prefix*' glob. Only a trailing * is supported; anything else errors."
 (defun %matches-any-rule-p (tool-name rules)
   (some (lambda (rule) (%match-rule tool-name rule)) rules))
 
+(alexandria:define-constant +harness-owned-tools+
+    '("fs-set-project-root")
+  :test #'equal
+  :documentation
+  "Tools no action space admits, whatever its rules: the harness owns what they
+change. fs-set-project-root moves cl-mcp's project root, and the environment's
+write guards resolve every path against the root the harness gave it (PR #14
+review): re-rooted at tests/, a write to x.lisp passed as the root's x.lisp and
+landed in tests/x.lisp.")
+
+(defun %admitted-p (tool-name rules)
+  "True when RULES admit TOOL-NAME and the harness does not own it."
+  (and (not (member tool-name +harness-owned-tools+ :test #'string=))
+       (%matches-any-rule-p tool-name rules)))
+
 (defclass action-space ()
   ((mode :initarg :mode :initform nil :reader action-space-mode
          :documentation "Reporting label (:file-only etc.), or NIL.")
@@ -104,14 +119,15 @@ built-in rules for MODE; MODE may be NIL when RULES are supplied."
 
 (defun allowed-tools (space)
   "Tool names SPACE permits: the live catalog (or +KNOWN-TOOL-NAMES+)
-filtered by the allow rules, in source order."
+filtered by the allow rules, in source order, without +HARNESS-OWNED-TOOLS+."
   (let ((source (or (action-space-available-tools space)
                     +known-tool-names+)))
     (remove-if-not (lambda (name)
-                     (%matches-any-rule-p name (action-space-rules space)))
+                     (%admitted-p name (action-space-rules space)))
                    source)))
 
 (defun action-allowed-p (space tool-name)
-  "True when SPACE's rules permit TOOL-NAME."
+  "True when SPACE's rules permit TOOL-NAME and the harness does not own it
+(+HARNESS-OWNED-TOOLS+)."
   (check-type tool-name string)
-  (and (%matches-any-rule-p tool-name (action-space-rules space)) t))
+  (and (%admitted-p tool-name (action-space-rules space)) t))

@@ -67,3 +67,18 @@
   (let ((space (make-action-space :runtime-native :rules '("run-tests"))))
     (ok (action-allowed-p space "run-tests"))
     (ok (not (action-allowed-p space "repl-eval")))))
+
+(deftest the-project-root-is-never-the-models-to-move
+  ;; fs-set-project-root moves cl-mcp's root, and the write guards resolve every
+  ;; path against the harness's root (PR #14 review): re-rooted at tests/, a
+  ;; write to x.lisp passes as the root's x.lisp and lands in tests/x.lisp. No
+  ;; rules admit it, a policy pack's included.
+  (dolist (space (list (make-action-space :generic-mcp)
+                       (make-action-space :runtime-native)
+                       (make-action-space nil :rules '("fs-*"))
+                       (make-action-space nil :rules '("fs-set-project-root"))))
+    (ng (action-allowed-p space "fs-set-project-root")))
+  (let ((space (make-action-space :runtime-native
+                                  :available-tools '("fs-read-file" "fs-set-project-root"))))
+    (ok (action-allowed-p space "fs-read-file") "the other fs- tools stay")
+    (ok (equal '("fs-read-file") (allowed-tools space)) "nor is it shown")))

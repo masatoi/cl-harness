@@ -63,7 +63,9 @@ rules are checked by the spec suite (S9) instead.")
 
 (defparameter +reviewed-runtime-native-tools+
   '("clgrep-search" "clhs-lookup" "code-describe" "code-find" "code-find-references"
-    "fs-get-project-info" "fs-list-directory" "fs-read-file" "fs-set-project-root"
+    "fs-get-project-info" "fs-list-directory" "fs-read-file"
+    ;; not fs-set-project-root: the write guards resolve paths against the
+    ;; harness's root, so the root is the harness's alone (PR #14 review)
     "fs-write-file" "inspect-object" "lisp-check-parens" "lisp-edit-form"
     "lisp-macroexpand" "lisp-patch-form" "lisp-read-file" "load-system"
     "pool-kill-worker" "pool-status" "repl-eval" "run-tests"
