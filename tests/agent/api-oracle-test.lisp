@@ -140,8 +140,12 @@ would run it in a worker."
         (environment (make-instance
                       'canned-environment
                       :stdout "{\"api\":1,\"packages\":[{\"name\":\"APP\",\"found\":false}]}")))
-    (capture-api-baseline oracle environment)
+    (ok (search "APP" (nth-value 1 (capture-api-baseline oracle environment)))
+        "the capture says so, so a mission can stop before it starts (PR #14 re-review)")
     (setf (canned-stdout environment) +baseline-stdout+)
+    (ng (nth-value 1 (capture-api-baseline (make-instance 'api-oracle :packages '("APP"))
+                                           environment))
+        "a capture that found every package has nothing to say")
     (let ((verdict (evaluate oracle environment)))
       (ng (verdict-pass-p verdict))
       (ok (search "APP" (verdict-reason verdict)))

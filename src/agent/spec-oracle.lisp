@@ -211,13 +211,26 @@ mission recorded none, so a changed definition cannot be told"
                                 "items" (mapcar #'%item-evidence items))
                           :test #'equal))))))))
 
+(defun %baseline-gaps (oracle result)
+  "Each of ORACLE's requested names the batch RESULT gave no definition digest
+for, as \"NAME: why\", matched to the items as %JUDGE matches them."
+  (let ((items (and (hash-table-p result)
+                    (remove-if-not #'hash-table-p (gethash "results" result)))))
+    (loop for name in (%requested oracle)
+          for item = (find name items :key #'%item-name :test #'string-equal)
+          unless (and item (stringp (gethash "definition_digest" item)))
+            collect (format nil "~A: ~:[not in the batch's results~;its definition digest ~
+is not complete~]" name item))))
+
 (defun capture-contract-baseline (oracle environment)
   "Run ORACLE's batch through ENVIRONMENT (no kill) and record every item's
 definition digest as the mission baseline in ORACLE-BASELINE-DIGESTS. Call it
 once before the mission starts; the events it records also put the starting
-counterexamples in front of the agent. Returns the batch result, or NIL with a
-failure reason as the second value. ORACLE keeps a baseline from then on, even
-when the capture failed: a name it did not record fails the gate."
+counterexamples in front of the agent. Returns the batch result, or NIL, with a
+failure reason as the second value: the batch's own, or the requested names it
+recorded no digest for. ORACLE keeps a baseline from then on, even when the
+capture failed: a name it did not record fails the gate, so a mission must not
+start on a capture that names a failure (PR #14 re-review)."
   (let ((digests (or (oracle-baseline-digests oracle)
                      (setf (oracle-baseline-digests oracle)
                            (make-hash-table :test #'equalp)))))
@@ -228,7 +241,10 @@ when the capture failed: a name it did not record fails the gate."
                      (stringp (gethash "definition_digest" item)))
             (setf (gethash (%item-name item) digests)
                   (gethash "definition_digest" item)))))
-      (values result failure))))
+      (values result
+              (or failure
+                  (let ((gaps (%baseline-gaps oracle result)))
+                    (and gaps (format nil "no definition digest for ~{~A~^; ~}" gaps))))))))
 
 (defun narrow-spec-oracle (oracle &key functions properties (mode (oracle-mode oracle)))
   "A spec oracle that checks only FUNCTIONS and PROPERTIES (qualified names)

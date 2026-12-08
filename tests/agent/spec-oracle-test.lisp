@@ -127,6 +127,24 @@ way the real environment does."))
     (ok (eq (oracle-baseline-digests oracle)
             (oracle-baseline-digests (first (funcall acceptance :clean)))))))
 
+(deftest the-capture-names-what-it-has-no-digest-for
+  ;; The final gate fails on a requested name with no baseline digest, so a
+  ;; mission needs to know before it starts (PR #14 re-review).
+  (flet ((capture (&rest functions)
+           (capture-contract-baseline
+            (first (funcall (contract-acceptance :spec-system "clh-compat-clamp/specs"
+                                                 :functions functions :properties +properties+)
+                            :incremental))
+            (%env '("load-system" :spec "load-check-it")
+                  '("load-system" :spec "load-specs")
+                  '("spec-check-batch" :spec "batch-red")))))
+    (ng (nth-value 1 (capture +clamp+)) "every name got its digest")
+    (let* ((missing "clh-compat-clamp/src/main::no-such-function")
+           (failure (nth-value 1 (capture +clamp+ missing))))
+      (ok (search missing failure))
+      (ng (search (string-upcase +clamp+) (string-upcase failure))
+          "a name that got its digest is not listed"))))
+
 (deftest a-missing-baseline-digest-fails-the-final-gate
   ;; Without a baseline digest the gate cannot tell a weakened contract from
   ;; the original, so it must not pass (PR #14 review, finding 4; design

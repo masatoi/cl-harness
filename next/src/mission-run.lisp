@@ -482,19 +482,38 @@ goes to LOG first, with what is mounted read-only."
        :allowed-paths (mission-spec-scope spec)
        :cleanup (and sandbox (lambda () (sandbox-remove sandbox name)))))))
 
+(define-condition mission-not-started (error)
+  ((reason :initarg :reason :reader mission-not-started-reason))
+  (:report (lambda (condition stream)
+             (write-string (mission-not-started-reason condition) stream)))
+  (:documentation "Signalled before a mission's agent runs when its final gate
+could never pass, whatever the agent did: a baseline it compares against could
+not be taken."))
+
 (defun %capture-baselines (spec environment acceptance api-oracle)
   "Before the mission: the contracts' definition digests and the public API,
-taken in ENVIRONMENT with the system loaded. A failed capture stays a failure:
-the final gate then fails on the missing baseline instead of passing."
+taken in ENVIRONMENT with the system loaded. The final gate fails on a contract
+or package without a baseline (fail-closed, 2026-11-29-cl-spec-oracle-design.md
+§2.1), so a capture that fails, or misses a name SPEC gives, signals
+MISSION-NOT-STARTED instead of starting a mission that could never finish
+(PR #14 re-review)."
   (when api-oracle
     (perform-action environment "load-system"
                     (alexandria:plist-hash-table
                      (list "system" (mission-spec-system spec)) :test #'equal))
-    (capture-api-baseline api-oracle environment))
+    (let ((failure (nth-value 1 (capture-api-baseline api-oracle environment))))
+      (when failure
+        (error 'mission-not-started
+               :reason (format nil "the public API's baseline could not be taken: ~A"
+                               failure)))))
   (when (and acceptance (mission-spec-contracts spec))
     (let ((contract-oracle (first (funcall acceptance :incremental))))
       (when contract-oracle
-        (capture-contract-baseline contract-oracle environment)))))
+        (let ((failure (nth-value 1 (capture-contract-baseline contract-oracle environment))))
+          (when failure
+            (error 'mission-not-started
+                   :reason (format nil "the contracts' baseline could not be taken: ~A"
+                                   failure))))))))
 
 (defun %check-environment (spec root sandbox)
   "A fresh cl-mcp for SPEC's independent check: SANDBOX's image in a new container
@@ -559,14 +578,16 @@ environment the way it makes the mission's."
 (defun %run-in-worktree (spec worktree mission-dir &key provider step-fn environment-factory
                                                         isolation)
   "Run SPEC's mission in WORKTREE, an existing git worktree, with its event log in
-MISSION-DIR, and return (values STATUS REASON REPORT): REPORT is the evidence
-report's table. STEP-FN defaults to guided's on PROVIDER. ISOLATION is
-(SANDBOX . RECORD) from RESOLVE-MISSION-ISOLATION, or NIL: the sandbox cl-mcp
-runs in (NIL: on the host) and the record the log states before it starts. The
-environment is closed when the mission ends, its sandbox's container with it.
-A done mission in a sandbox is checked once more in a fresh container that sees
-the worktree read-only (%INDEPENDENT-CHECK); when that is red, the mission is
-:failed, not done."
+MISSION-DIR, and return (values STATUS REASON REPORT NOT-STARTED): REPORT is the
+evidence report's table; NOT-STARTED is true when the mission stopped, :failed,
+before its agent ran, for a reason no other model could change (a baseline its
+final gate needs could not be taken: MISSION-NOT-STARTED). STEP-FN defaults to
+guided's on PROVIDER. ISOLATION is (SANDBOX . RECORD) from
+RESOLVE-MISSION-ISOLATION, or NIL: the sandbox cl-mcp runs in (NIL: on the host)
+and the record the log states before it starts. The environment is closed when
+the mission ends, its sandbox's container with it. A done mission in a sandbox is
+checked once more in a fresh container that sees the worktree read-only
+(%INDEPENDENT-CHECK); when that is red, the mission is :failed, not done."
   (let* ((log-path (merge-pathnames "events.jsonl" mission-dir))
          (root (uiop:native-namestring worktree))
          (started (get-internal-real-time))
@@ -582,37 +603,40 @@ the worktree read-only (%INDEPENDENT-CHECK); when that is red, the mission is
          (opened nil))
     (multiple-value-bind (acceptance api-oracle) (mission-acceptance-fn spec)
       (enqueue-mission queue mission)
-      (multiple-value-bind (status reason)
+      (multiple-value-bind (status reason not-started)
           (unwind-protect
-               (run-mission
-                mission queue
-                :environment-factory
-                (lambda (m log)
-                  (declare (ignore m))
-                  (let ((environment
-                          (if environment-factory
-                              (progn (when (cdr isolation)
-                                       (emit-event log :note (cdr isolation)))
-                                     (funcall environment-factory root log))
-                              (%cl-mcp-environment spec root log :sandbox (car isolation)
-                                                                 :record (cdr isolation)))))
-                    (setf opened environment)
-                    (%capture-baselines spec environment acceptance api-oracle)
-                    environment))
-                :policy-factory
-                (lambda (m)
-                  (declare (ignore m))
-                  (%mission-policy spec step-fn provider acceptance))
-                :governor-factory
-                (lambda (m)
-                  (declare (ignore m))
-                  (make-instance 'governor
-                                 :max-actions (mission-spec-budget-actions spec)
-                                 :max-seconds (round (* 60 (mission-spec-budget-minutes spec)))
-                                 :max-usd (mission-spec-budget-usd spec)
-                                 :max-consecutive-failed-patches 4
-                                 :max-consecutive-identical-actions 5))
-                :max-steps 400)
+               (handler-case
+                   (run-mission
+                    mission queue
+                    :environment-factory
+                    (lambda (m log)
+                      (declare (ignore m))
+                      (let ((environment
+                              (if environment-factory
+                                  (progn (when (cdr isolation)
+                                           (emit-event log :note (cdr isolation)))
+                                         (funcall environment-factory root log))
+                                  (%cl-mcp-environment spec root log :sandbox (car isolation)
+                                                                     :record (cdr isolation)))))
+                        (setf opened environment)
+                        (%capture-baselines spec environment acceptance api-oracle)
+                        environment))
+                    :policy-factory
+                    (lambda (m)
+                      (declare (ignore m))
+                      (%mission-policy spec step-fn provider acceptance))
+                    :governor-factory
+                    (lambda (m)
+                      (declare (ignore m))
+                      (make-instance 'governor
+                                     :max-actions (mission-spec-budget-actions spec)
+                                     :max-seconds (round (* 60 (mission-spec-budget-minutes spec)))
+                                     :max-usd (mission-spec-budget-usd spec)
+                                     :max-consecutive-failed-patches 4
+                                     :max-consecutive-identical-actions 5))
+                    :max-steps 400)
+                 (mission-not-started (condition)
+                   (values :failed (format nil "the mission did not start: ~A" condition) t)))
             (when opened
               (environment-close opened)))
         (when (eq status :done)
@@ -627,7 +651,8 @@ the worktree read-only (%INDEPENDENT-CHECK); when that is red, the mission is
                               internal-time-units-per-second)))
           (values status reason
                   (build-mission-report log-path :spec spec :status status :reason reason
-                                                 :seconds seconds)))))))
+                                                 :seconds seconds)
+                  not-started))))))
 
 (defun %write-report (report mission-dir branch commit)
   "Write REPORT, with BRANCH and COMMIT, as report.json and report.md in
@@ -720,10 +745,12 @@ ENVIRONMENT-FACTORY and no ISOLATION, nothing is resolved (the factory's
 environment is not a cl-mcp this function starts).
 
 ESCALATE-TO is a list of providers tried in turn while the mission does not
-finish: each attempt starts from the original code on a branch of its own
-(<id>-<stamp>-<k>), its goal followed by what the attempt before it learned
-(%HANDOFF-NOTE), and the last attempt's report lists the earlier ones
-(2026-11-30-escalation-design.md). The returned values are the last attempt's.
+finish, unless it did not start (a baseline its final gate needs could not be
+taken, which no model can change; %RUN-IN-WORKTREE): each attempt starts from
+the original code on a branch of its own (<id>-<stamp>-<k>), its goal followed
+by what the attempt before it learned (%HANDOFF-NOTE), and the last attempt's
+report lists the earlier ones (2026-11-30-escalation-design.md). The returned
+values are the last attempt's.
 
 PROVIDER defaults to PROVIDER-FROM-ENVIRONMENT (CL_HARNESS_LLM_MODEL, and the
 endpoint's URL and key, or ANTHROPIC_API_KEY for a Claude model) unless STEP-FN
@@ -753,7 +780,7 @@ first attempt only."
                  (format stream "~&;; mission ~A~:[~*~; (attempt ~D)~]: worktree ~A, branch ~A~%"
                          (mission-spec-id spec) (> attempt 1) attempt
                          (uiop:native-namestring worktree) branch)
-                 (multiple-value-bind (status reason report)
+                 (multiple-value-bind (status reason report not-started)
                      (%run-in-worktree attempt-spec worktree mission-dir
                                        :provider attempt-provider :step-fn attempt-step-fn
                                        :environment-factory environment-factory
@@ -769,7 +796,7 @@ first attempt only."
                        (setf (gethash "escalation" report) (reverse earlier)))
                      (multiple-value-bind (markdown report-path)
                          (%write-report report mission-dir branch commit)
-                       (when (or (eq status :done) (null remaining))
+                       (when (or (eq status :done) (null remaining) not-started)
                          (format stream "~&~A~%- branch: ~A~@[ (commit ~A)~]~%- report: ~A~%"
                                  markdown branch commit (uiop:native-namestring report-path))
                          (return (values status report-path branch)))
@@ -792,7 +819,8 @@ first attempt only."
                        &key provider step-fn environment-factory isolation escalate-to
                             (stream *standard-output*))
   "Run the plan's STEP in WORKTREE (on its git directory GIT-DIR), going up to the
-providers of ESCALATE-TO while it does not finish, and return (values ROW STATUS):
+providers of ESCALATE-TO while it does not finish (but not when it did not
+start: %RUN-IN-WORKTREE), and return (values ROW STATUS):
 its row (%STEP-ROW) and the last attempt's status.
 Each attempt starts from the commit before the step: an attempt that did not
 finish keeps its commit on a branch of its own, <BRANCH>-<step id>-<k>, and the
@@ -812,7 +840,7 @@ PLAN-DIR's <step id>/; the k-th in <step id>-<k>/."
                                                    (format nil "~A-~D" (mission-spec-id step) attempt))
                                                plan-dir))))
                (ensure-directories-exist step-dir)
-               (multiple-value-bind (status reason report)
+               (multiple-value-bind (status reason report not-started)
                    (%run-in-worktree attempt-spec worktree step-dir
                                      :provider attempt-provider :step-fn attempt-step-fn
                                      :environment-factory environment-factory
@@ -826,7 +854,7 @@ PLAN-DIR's <step id>/; the k-th in <step id>-<k>/."
                    (multiple-value-bind (markdown report-path)
                        (%write-report report step-dir branch commit)
                      (declare (ignore markdown))
-                     (when (or (eq status :done) (null remaining))
+                     (when (or (eq status :done) (null remaining) not-started)
                        (return (values (%step-row step status reason commit report report-path
                                                   (reverse earlier))
                                        status)))

@@ -80,6 +80,7 @@ JSON ファイル。例:
   - 最終ゲート(clean image)で同じスナップショットを取って比べる `api-oracle` を、`with-acceptance` で clean gate に AND する。
   - 消えた記号、種類が変わった記号、lambda list が変わった記号を理由に書く。
   - 方式は Phase 1.5 の契約と同じで、定義を凍結して照合する。
+- **ベースラインが取れないとき:** 最終ゲートは、ベースラインのない契約やパッケージで必ず不合格になる(fail-closed、`2026-11-29-cl-spec-oracle-design.md` §2.1)。そのため、開始時のスナップショットや契約の digest が取れないとき(system が読み込めない、digest が不完全、パッケージが見つからない)は、エージェントを走らせずに mission を `failed` で終える。理由(「the mission did not start: …」)を報告に書く。どのモデルでも変わらない理由なので、上位のモデルにも上げない。
 - **budget:**
   - `actions` は governor の max-actions にする。
   - `minutes` は `run-mission` の壁時計の上限にする(新規)。超えたら park する。

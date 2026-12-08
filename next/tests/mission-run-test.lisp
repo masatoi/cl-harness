@@ -878,6 +878,48 @@ exporting EXPORTS."))
           (ok (search "## Earlier attempts" report))
           (ok (search "- (step function): failed" report)))))))
 
+(deftest a-mission-whose-baseline-cannot-be-taken-does-not-start
+  ;; The final gate fails on a contract with no baseline digest (fail-closed,
+  ;; 2026-11-29-cl-spec-oracle-design.md §2.1), so a mission whose capture
+  ;; misses one could never finish: it stops before its agent runs, and no
+  ;; other model is tried, since none could change that (PR #14 re-review).
+  ;; red-transport's spec-check-batch has no results, so no name gets a digest.
+  (with-project (project state)
+    (let* ((steps 0)
+           (requests '())
+           (stronger (make-openai-provider
+                      :base-url "http://localhost:8000/v1" :api-key "k" :model "stronger-model"
+                      :transport (lambda (url headers body)
+                                   (declare (ignore url headers))
+                                   (push body requests)
+                                   (error "no model call expected")))))
+      (multiple-value-bind (status report-path)
+          (run-mission-spec (%spec project (format nil "\"acceptance\": {\"contracts\": ~
+                                                         {\"spec_system\": \"s/specs\", ~
+                                                         \"functions\": [\"s::a\"]}}"))
+                            :state-root state :stream (make-broadcast-stream)
+                            :step-fn (lambda (prompt)
+                                       (declare (ignore prompt))
+                                       (incf steps)
+                                       "{\"type\":\"finish\",\"status\":\"give_up\"}")
+                            :escalate-to (list stronger)
+                            :environment-factory
+                            (lambda (root log)
+                              (make-cl-mcp-environment
+                               :client (make-mcp-client (make-instance 'red-transport))
+                               :condition :runtime-native :event-log log :project-root root)))
+        (ok (eq :failed status))
+        (ok (zerop steps) "the agent never ran")
+        (ok (null requests) "no other model was tried")
+        (ok (= 1 (length (remove "" (uiop:split-string
+                                     (%git project "branch" "--list" "cl-harness/*")
+                                     :separator '(#\Newline))
+                                 :test #'equal)))
+            "one attempt, one branch")
+        (let ((report (uiop:read-file-string report-path)))
+          (ok (search "did not start" report))
+          (ok (search "s::a" report)))))))
+
 (defun %scripted-provider (replies prompts)
   "(values PROVIDER PROMPTS-CELL): an OpenAI-compatible provider whose model gives
 REPLIES in turn (then gives up), pushing each request body onto (car PROMPTS)."

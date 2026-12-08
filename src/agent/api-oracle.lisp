@@ -121,13 +121,15 @@ the mission: nothing a caller used is gone or changed."))
     (error (condition)
       (values nil (princ-to-string condition)))))
 
+(defun %unknown-packages (oracle snapshot)
+  "ORACLE's packages that SNAPSHOT did not find: a package with no API there has
+none to compare, so its changes cannot be told."
+  (remove-if (lambda (package) (gethash package snapshot)) (oracle-api-packages oracle)))
+
 (defmethod evaluate ((oracle api-oracle) environment)
   (let* ((baseline (oracle-api-baseline oracle))
-         ;; a package the capture did not find has no API to compare: its
-         ;; changes cannot be told, so the gate must not pass on it
-         (unknown (and baseline
-                       (remove-if (lambda (package) (gethash package baseline))
-                                  (oracle-api-packages oracle)))))
+         ;; the gate must not pass on a package the capture did not find
+         (unknown (and baseline (%unknown-packages oracle baseline))))
     (cond
       ((null baseline)
        (make-verdict :oracle :api :pass-p nil
@@ -151,12 +153,18 @@ the mission" unknown)))
 
 (defun capture-api-baseline (oracle environment)
   "Take the snapshot ORACLE compares against, through ENVIRONMENT, before the
-mission starts (the system loaded). Returns the snapshot, or NIL with the
-failure as the second value."
+mission starts (the system loaded). Returns the snapshot, or NIL, with a failure
+as the second value: the probe's, or the packages of ORACLE the snapshot did not
+find. The gate fails on such a package, so a mission must not start on a
+capture that names a failure (PR #14 re-review)."
   (multiple-value-bind (snapshot failure) (%take-snapshot oracle environment)
     (when snapshot
       (setf (oracle-api-baseline oracle) snapshot))
-    (values snapshot failure)))
+    (values snapshot
+            (or failure
+                (let ((unknown (%unknown-packages oracle snapshot)))
+                  (and unknown (format nil "no API baseline for ~{~A~^, ~}: not found before ~
+the mission" unknown)))))))
 
 (defun api-acceptance (packages)
   "An ACCEPTANCE-ORACLES-FN for a policy: the API oracle for PACKAGES in the
