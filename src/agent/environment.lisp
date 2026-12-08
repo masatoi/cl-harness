@@ -405,11 +405,28 @@ the server (and its pool workers) inherit."
       command))
 
 (defun %resolve-under (path root)
-  "PATH (a string) as an absolute pathname: relative ones against ROOT."
-  (let ((pathname (uiop:parse-native-namestring path)))
-    (if (and root (uiop:relative-pathname-p pathname))
-        (merge-pathnames pathname (uiop:ensure-directory-pathname root))
-        pathname)))
+  "PATH (a string) as the pathname a write to it lands on when no symlink is on
+the way: against ROOT when it is relative, with each . dropped and each ..
+taking away the name before it. cl-mcp resolves both before it writes, so the
+guards must judge src/../tests/x.lisp as tests/x.lisp and ./src/x.lisp as
+src/x.lisp (PR #14 review). NIL when a .. climbs above where PATH starts, or
+when PATH is relative, ROOT is NIL and PATH names nothing (\"\", \".\")."
+  (let* ((full (if (and root (not (uiop:string-prefix-p "/" path)))
+                   (concatenate 'string
+                                (uiop:native-namestring (uiop:ensure-directory-pathname root))
+                                path)
+                   path))
+         (absolute (uiop:string-prefix-p "/" full))
+         (names '()))
+    (dolist (name (uiop:split-string full :separator "/"))
+      (cond ((member name '("" ".") :test #'string=))
+            ((string/= name "..") (push name names))
+            (names (pop names))
+            (t (return-from %resolve-under nil))))
+    (when (or absolute names)
+      (uiop:parse-native-namestring
+       (format nil "~:[~;/~]~{~A~^/~}~:[~;/~]"
+               absolute (reverse names) (and names (uiop:string-suffix-p full "/")))))))
 
 (defun %protected-target (env tool-name arguments)
   "(PATH . PROTECTED-DIRECTORY) when TOOL-NAME is a patch tool whose target
@@ -420,9 +437,9 @@ path lies under one of ENV's protected directories, else NIL."
       (when (stringp path)
         (let ((target (%resolve-under path (environment-project-root env))))
           (loop for protected in (environment-protected-paths env)
-                for directory = (uiop:ensure-directory-pathname
-                                 (%resolve-under protected (environment-project-root env)))
-                when (uiop:subpathp target directory)
+                for directory = (%resolve-under protected (environment-project-root env))
+                when (and target directory
+                          (uiop:subpathp target (uiop:ensure-directory-pathname directory)))
                   return (cons path protected)))))))
 
 (defun %segment-match-p (pattern segment)
@@ -469,9 +486,9 @@ ENV's allowed paths, else NIL (also when ENV allows every path)."
              (member tool-name +patch-tool-names+ :test #'string=))
     (let ((path (or (gethash "file_path" arguments) (gethash "path" arguments))))
       (when (stringp path)
-        (let* ((root (uiop:ensure-directory-pathname (environment-project-root env)))
+        (let* ((root (%resolve-under "" (environment-project-root env)))
                (target (%resolve-under path root))
-               (relative (and (uiop:subpathp target root)
+               (relative (and target root (uiop:subpathp target root)
                               (uiop:native-namestring (uiop:enough-pathname target root)))))
           (unless (and relative
                        (some (lambda (glob) (%glob-match-p glob relative))

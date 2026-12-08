@@ -170,6 +170,34 @@ splices the scripted fragment for the request's method."))
         (ok (refusal "src/sub/string-util.lisp") "* does not cross a directory")
         (ok (refusal "/elsewhere/src/cache.lisp") "outside the project is outside the scope")))))
 
+(deftest the-write-guards-judge-the-path-after-dot-segments
+  ;; cl-mcp resolves . and .. before it writes (PR #14 review, finding 2):
+  ;; src/../tests/x.lisp writes tests/x.lisp, and ./src/cache.lisp is
+  ;; src/cache.lisp. The guards judge the path that will be written.
+  (with-log-path (path)
+    (let* ((log (open-event-log path))
+           (env (make-cl-mcp-environment
+                 :client (make-mcp-client (make-instance 'scripted-transport
+                                                         :script *base-script*))
+                 :event-log log :project-root "/proj/"
+                 :protected-paths '("tests/")
+                 :allowed-paths '("src/**"))))
+      (flet ((refusal (file)
+               (handler-case
+                   (progn (perform-action env "lisp-edit-form"
+                                          (alexandria:plist-hash-table
+                                           (list "file_path" file) :test #'equal))
+                          nil)
+                 (action-not-allowed (c) (princ-to-string c)))))
+        (ok (search "protected" (refusal "src/../tests/core-test.lisp")))
+        (ok (search "protected" (refusal "./tests/core-test.lisp")))
+        (ok (search "protected" (refusal "/proj/src/../tests/core-test.lisp")))
+        (ok (search "outside this mission's scope" (refusal "src/../proj.asd")))
+        (ok (search "outside this mission's scope" (refusal "src/../../elsewhere/src/x.lisp")))
+        (ng (refusal "./src/cache.lisp"))
+        (ng (refusal "src/./cache.lisp"))
+        (ng (refusal "src/lru/../cache.lisp"))))))
+
 (deftest tool-groups-ride-the-spawn-command
   (let ((with (cl-harness/src/agent/environment::%spawn-command '("ros" "run") '("cl-spec")))
         (without (cl-harness/src/agent/environment::%spawn-command '("ros" "run") nil)))
