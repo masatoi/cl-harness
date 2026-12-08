@@ -651,6 +651,25 @@ exporting EXPORTS."))
               (mission-spec-error () t)))
         (ok (null (uiop:directory-exists-p state)))))))
 
+(deftest an-unpriced-claude-model-is-refused
+  ;; The Claude API bills a model the price table does not list (an older id,
+  ;; a dated snapshot) as surely as one it does, but without a price no USD
+  ;; budget can be kept: such a mission ran up to 400 steps with no cap
+  ;; (PR #14 review, finding 5).
+  (with-project (project state)
+    (flet ((refusal (spec model)
+             (handler-case
+                 (progn (check-mission-budget spec (make-anthropic-provider :api-key "sk-ant-test"
+                                                                            :model model))
+                        nil)
+               (mission-spec-error (condition) (princ-to-string condition)))))
+      (dolist (model '("claude-opus-4-5" "claude-sonnet-4-5-20250929"))
+        (ok (search "no price is known" (refusal (%spec project) model)) model)
+        (ok (search "no price is known" (refusal (%spec project "\"budget\": {\"usd\": 10}") model))
+            model))
+      (ok (null (refusal (%spec project "\"budget\": {\"usd\": 10}") "claude-opus-5-5"))
+          "a priced model with a budget still runs"))))
+
 (defclass red-transport (mcp-transport)
   ()
   (:documentation "A cl-mcp whose tests always fail one test."))

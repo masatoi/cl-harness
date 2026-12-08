@@ -81,6 +81,8 @@
                 #:governor)
   (:import-from #:cl-harness/src/agent/model
                 #:provider-model)
+  (:import-from #:cl-harness/src/agent/anthropic
+                #:anthropic-provider)
   (:import-from #:cl-harness/src/agent/usage
                 #:find-model-price
                 #:model-price-input
@@ -278,7 +280,9 @@ _API_KEY. A missing variable is an error that names it."
   "Signal MISSION-SPEC-ERROR when SPEC's cost budget does not fit PROVIDER's
 model: a model with a known price needs budget.usd (what a mission may spend is
 the user's call), and a budget on a model without a known price could not be
-kept (2026-11-30-cost-budget-design.md §3)."
+kept (2026-11-30-cost-budget-design.md §3). A model the Claude API bills whose
+price is not known is refused whatever the budget: its spend could not be
+capped (PR #14 review, finding 5)."
   (let* ((model (provider-model provider))
          (price (find-model-price model))
          (usd (mission-spec-budget-usd spec)))
@@ -287,6 +291,12 @@ kept (2026-11-30-cost-budget-design.md §3)."
                   :message (format nil "budget.usd is required: ~A is a paid model ($~,2F in, ~
 $~,2F out per million tokens)"
                                    model (model-price-input price) (model-price-output price))))
+          ((and (null price) (typep provider 'anthropic-provider))
+           (error 'mission-spec-error
+                  :message (format nil "no price is known for ~A, a model the Claude API bills, ~
+so its spend could not be capped: pick a model whose price is known, or add its price to ~
+*model-prices*"
+                                   model)))
           ((and usd (null price))
            (error 'mission-spec-error
                   :message (format nil "budget.usd is set, but no price is known for ~A, so ~
