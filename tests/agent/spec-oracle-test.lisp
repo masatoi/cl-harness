@@ -127,10 +127,40 @@ way the real environment does."))
     (ok (eq (oracle-baseline-digests oracle)
             (oracle-baseline-digests (first (funcall acceptance :clean)))))))
 
+(deftest a-missing-baseline-digest-fails-the-final-gate
+  ;; Without a baseline digest the gate cannot tell a weakened contract from
+  ;; the original, so it must not pass (PR #14 review, finding 4; design
+  ;; 2026-11-29-cl-spec-oracle-design.md §3.2).
+  (let ((clean-gate (lambda () (%env '("pool-kill-worker" :spec "kill-worker")
+                                     '("load-system" :spec "clean-load-check-it")
+                                     '("load-system" :spec "clean-load-specs")
+                                     '("spec-check-batch" :spec "clean-batch")))))
+    (testing "the capture before the mission failed to load the system"
+      (let* ((acceptance (contract-acceptance :spec-system "clh-compat-clamp/specs"
+                                              :functions (list +clamp+)
+                                              :properties +properties+))
+             (incremental (first (funcall acceptance :incremental))))
+        (ok (nth-value 1 (capture-contract-baseline
+                          incremental (%env '("load-system" :base "load-reader-error")))))
+        (let ((verdict (evaluate (first (funcall acceptance :clean)) (funcall clean-gate))))
+          (ng (verdict-pass-p verdict))
+          (ok (search "baseline" (verdict-reason verdict))))))
+    (testing "the capture recorded the function but not the properties"
+      (let ((digests (make-hash-table :test #'equalp)))
+        (setf (gethash (string-upcase +clamp+) digests) "fnv1a64-v2:ff15e3008cdf2d6e")
+        (let ((verdict (evaluate (%oracle :mode :clean :baseline-digests digests)
+                                 (funcall clean-gate))))
+          (ng (verdict-pass-p verdict))
+          (ok (search "CLAMP-" (string-upcase (verdict-reason verdict)))))))
+    (testing "an oracle without a baseline (a grade on restored specs) compares nothing"
+      (ok (verdict-pass-p (evaluate (%oracle :mode :clean) (funcall clean-gate)))))))
+
 (deftest a-narrowed-oracle-checks-one-name-against-the-same-baseline
   ;; the template's per-target check: one function, the mission's seed,
   ;; trials and baseline digests (a contract edited mid-mission still fails)
-  (let* ((digests (make-hash-table :test #'equalp))
+  (let* ((digests (let ((table (make-hash-table :test #'equalp)))
+                    (setf (gethash (string-upcase +clamp+) table) "fnv1a64-v2:ff15e3008cdf2d6e")
+                    table))
          (wide (%oracle :seed "7" :trials 33 :baseline-digests digests))
          (narrow (narrow-spec-oracle wide :functions (list +clamp+)))
          (env (%env '("load-system" :spec "load-check-it")

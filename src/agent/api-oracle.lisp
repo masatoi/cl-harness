@@ -122,21 +122,32 @@ the mission: nothing a caller used is gone or changed."))
       (values nil (princ-to-string condition)))))
 
 (defmethod evaluate ((oracle api-oracle) environment)
-  (let ((baseline (oracle-api-baseline oracle)))
-    (if (null baseline)
-        (make-verdict :oracle :api :pass-p nil
-                      :reason "no API baseline was taken before the mission")
-        (multiple-value-bind (current failure) (%take-snapshot oracle environment)
-          (if failure
-              (make-verdict :oracle :api :pass-p nil :reason failure)
-              (let ((changes (api-changes baseline current)))
-                (make-verdict :oracle :api :pass-p (null changes)
-                              :reason (if changes
-                                          (format nil "public API changed: ~{~A~^; ~}" changes)
-                                          (format nil "public API of ~{~A~^, ~} unchanged"
-                                                  (oracle-api-packages oracle)))
-                              :evidence (alexandria:plist-hash-table
-                                         (list "changes" changes) :test #'equal))))))))
+  (let* ((baseline (oracle-api-baseline oracle))
+         ;; a package the capture did not find has no API to compare: its
+         ;; changes cannot be told, so the gate must not pass on it
+         (unknown (and baseline
+                       (remove-if (lambda (package) (gethash package baseline))
+                                  (oracle-api-packages oracle)))))
+    (cond
+      ((null baseline)
+       (make-verdict :oracle :api :pass-p nil
+                     :reason "no API baseline was taken before the mission"))
+      (unknown
+       (make-verdict :oracle :api :pass-p nil
+                     :reason (format nil "no API baseline for ~{~A~^, ~}: not found before ~
+the mission" unknown)))
+      (t
+       (multiple-value-bind (current failure) (%take-snapshot oracle environment)
+         (if failure
+             (make-verdict :oracle :api :pass-p nil :reason failure)
+             (let ((changes (api-changes baseline current)))
+               (make-verdict :oracle :api :pass-p (null changes)
+                             :reason (if changes
+                                         (format nil "public API changed: ~{~A~^; ~}" changes)
+                                         (format nil "public API of ~{~A~^, ~} unchanged"
+                                                 (oracle-api-packages oracle)))
+                             :evidence (alexandria:plist-hash-table
+                                        (list "changes" changes) :test #'equal)))))))))
 
 (defun capture-api-baseline (oracle environment)
   "Take the snapshot ORACLE compares against, through ENVIRONMENT, before the

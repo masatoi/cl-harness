@@ -132,6 +132,21 @@ would run it in a worker."
     (setf (canned-stdout environment) "no report")
     (ok (search "printed no report" (verdict-reason (evaluate oracle environment))))))
 
+(deftest a-package-the-baseline-did-not-find-fails-the-gate
+  ;; keep_api names APP, but the capture before the mission did not find it
+  ;; (its system failed to load): the gate cannot tell what a caller used, so
+  ;; it must not report the API unchanged (PR #14 review, finding 4).
+  (let ((oracle (make-instance 'api-oracle :packages '("APP")))
+        (environment (make-instance
+                      'canned-environment
+                      :stdout "{\"api\":1,\"packages\":[{\"name\":\"APP\",\"found\":false}]}")))
+    (capture-api-baseline oracle environment)
+    (setf (canned-stdout environment) +baseline-stdout+)
+    (let ((verdict (evaluate oracle environment)))
+      (ng (verdict-pass-p verdict))
+      (ok (search "APP" (verdict-reason verdict)))
+      (ng (search "unchanged" (verdict-reason verdict))))))
+
 (deftest the-api-oracle-joins-only-the-final-gate
   (multiple-value-bind (acceptance oracle) (api-acceptance '("APP"))
     (ok (typep oracle 'api-oracle))

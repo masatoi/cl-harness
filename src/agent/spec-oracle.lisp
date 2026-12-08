@@ -50,10 +50,14 @@ e.g. \"my-app/specs\".")
    (backend-system :initarg :backend-system :initform "cl-spec/check-it"
                    :reader %backend-system)
    (baseline-digests :initarg :baseline-digests
-                     :initform (make-hash-table :test #'equalp)
+                     :initform nil
                      :accessor oracle-baseline-digests
                      :documentation "Name → definition digest captured before the
-mission (CAPTURE-CONTRACT-BASELINE). Shared by a mission's oracles."))
+mission (CAPTURE-CONTRACT-BASELINE), an EQUALP hash-table shared by a mission's
+oracles; NIL when the oracle keeps no baseline (a grade on restored specs). With
+a table, every requested name must have its digest there, unchanged: a capture
+that failed, or missed a name, fails the gate (design
+2026-11-29-cl-spec-oracle-design.md §3.2)."))
   (:documentation "Acceptance oracle over cl-spec function specs and
 properties, through cl-mcp's spec tools."))
 
@@ -155,13 +159,19 @@ Returns (values RESULT NIL) or (values NIL FAILURE-REASON)."
                                 (let ((text (%counterexample-text item)))
                                   (and (plusp (length text)) text))
                                 (gethash "seed" item)))))
-        (multiple-value-bind (expected present-p) (gethash (%item-name item) baseline)
-          (when (and present-p (not (equal expected (gethash "definition_digest" item))))
-            (return-from %judge
-              (values nil (format nil "~A definition changed during the mission ~
+        (when baseline
+          (multiple-value-bind (expected present-p) (gethash (%item-name item) baseline)
+            (unless present-p
+              (return-from %judge
+                (values nil (format nil "~A has no baseline digest: the capture before the ~
+mission recorded none, so a changed definition cannot be told"
+                                    (%item-name item)))))
+            (unless (equal expected (gethash "definition_digest" item))
+              (return-from %judge
+                (values nil (format nil "~A definition changed during the mission ~
 (digest ~A, baseline ~A)"
-                                  (%item-name item) (gethash "definition_digest" item)
-                                  expected)))))))
+                                    (%item-name item) (gethash "definition_digest" item)
+                                    expected))))))))
     (cond
       ((not (equal "completed" (gethash "status" result)))
        (values nil (format nil "spec-check-batch status ~A~@[: ~A~]" (gethash "status" result)
@@ -206,15 +216,19 @@ Returns (values RESULT NIL) or (values NIL FAILURE-REASON)."
 definition digest as the mission baseline in ORACLE-BASELINE-DIGESTS. Call it
 once before the mission starts; the events it records also put the starting
 counterexamples in front of the agent. Returns the batch result, or NIL with a
-failure reason as the second value."
-  (multiple-value-bind (result failure) (%run-batch oracle environment)
-    (when result
-      (dolist (item (gethash "results" result))
-        (when (and (hash-table-p item) (%item-name item)
-                   (stringp (gethash "definition_digest" item)))
-          (setf (gethash (%item-name item) (oracle-baseline-digests oracle))
-                (gethash "definition_digest" item)))))
-    (values result failure)))
+failure reason as the second value. ORACLE keeps a baseline from then on, even
+when the capture failed: a name it did not record fails the gate."
+  (let ((digests (or (oracle-baseline-digests oracle)
+                     (setf (oracle-baseline-digests oracle)
+                           (make-hash-table :test #'equalp)))))
+    (multiple-value-bind (result failure) (%run-batch oracle environment)
+      (when result
+        (dolist (item (gethash "results" result))
+          (when (and (hash-table-p item) (%item-name item)
+                     (stringp (gethash "definition_digest" item)))
+            (setf (gethash (%item-name item) digests)
+                  (gethash "definition_digest" item)))))
+      (values result failure))))
 
 (defun narrow-spec-oracle (oracle &key functions properties (mode (oracle-mode oracle)))
   "A spec oracle that checks only FUNCTIONS and PROPERTIES (qualified names)
