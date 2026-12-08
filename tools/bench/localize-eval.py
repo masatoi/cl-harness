@@ -89,7 +89,7 @@ def main():
     args = parser.parse_args()
     out_dir = args.out or tempfile.mkdtemp(prefix="clh-localize-")
     os.makedirs(out_dir, exist_ok=True)
-    top5 = top10 = 0
+    top5 = top10 = missing = 0
     for task in args.tasks:
         task_dir = os.path.join(TASKS, task)
         meta = json.load(open(os.path.join(task_dir, "task.json")))
@@ -99,6 +99,11 @@ def main():
         shutil.copytree(os.path.join(task_dir, meta.get("fixture-dir", "fixture")), copy)
         input_path = os.path.join(work, "input.json")
         report_path = os.path.join(out_dir, f"{task}.report.txt")
+        # a report an earlier run left in OUT_DIR is not this probe's: were
+        # the probe to fail, it would be scored in its place (PR #14 review,
+        # finding 15)
+        if os.path.exists(report_path):
+            os.remove(report_path)
         json.dump({"root": copy, "test_system": meta["test-system"],
                    "failing": names, "reasons": reasons}, open(input_path, "w"))
         harness = os.path.join(os.path.abspath(args.harness), "")
@@ -119,6 +124,7 @@ def main():
                 report = json.loads(line)
                 break
         if report is None:
+            missing += 1
             print(f"{task:16s} no report (exit {proc.returncode}): {proc.stderr[-300:]}")
             continue
         first, mention_hit, fix_count = score(task_dir, report)
@@ -130,7 +136,8 @@ def main():
               f"probe {report.get('seconds')} s, process {seconds} s"
               + (f" | error: {report['error']}" if report.get("error") else ""))
     print(f"\nfix form in the top 5 (or a mention): {top5}/{len(args.tasks)}; "
-          f"top 10: {top10}/{len(args.tasks)}; reports in {out_dir}")
+          f"top 10: {top10}/{len(args.tasks)}; no report: {missing}; "
+          f"reports in {out_dir}")
 
 
 if __name__ == "__main__":
