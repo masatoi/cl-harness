@@ -280,9 +280,13 @@ _API_KEY. A missing variable is an error that names it."
   "Signal MISSION-SPEC-ERROR when SPEC's cost budget does not fit PROVIDER's
 model: a model with a known price needs budget.usd (what a mission may spend is
 the user's call), and a budget on a model without a known price could not be
-kept (2026-11-30-cost-budget-design.md §3). A model the Claude API bills whose
-price is not known is refused whatever the budget: its spend could not be
-capped (PR #14 review, finding 5)."
+kept (2026-11-30-cost-budget-design.md §3). A Claude model whose price is not
+known is refused whatever the budget: its spend could not be capped (PR #14
+review, finding 5). That holds through any provider: no Claude model has open
+weights, so an endpoint that serves one (a proxy on the OpenAI-compatible API,
+say) bills for it (PR #14 re-review). A Claude model is one whose profile's api
+is :anthropic (PROVIDER-FROM-ENVIRONMENT's test), or any model on the Messages
+API."
   (let* ((model (provider-model provider))
          (price (find-model-price model))
          (usd (mission-spec-budget-usd spec)))
@@ -291,11 +295,13 @@ capped (PR #14 review, finding 5)."
                   :message (format nil "budget.usd is required: ~A is a paid model ($~,2F in, ~
 $~,2F out per million tokens)"
                                    model (model-price-input price) (model-price-output price))))
-          ((and (null price) (typep provider 'anthropic-provider))
+          ((and (null price)
+                (or (typep provider 'anthropic-provider)
+                    (eq :anthropic (model-profile-api (find-model-profile model)))))
            (error 'mission-spec-error
-                  :message (format nil "no price is known for ~A, a model the Claude API bills, ~
-so its spend could not be capped: pick a model whose price is known, or add its price to ~
-*model-prices*"
+                  :message (format nil "no price is known for ~A, a Claude model, which is billed ~
+wherever it is served, so its spend could not be capped: pick a model whose price is known, or ~
+add its price to *model-prices*"
                                    model)))
           ((and usd (null price))
            (error 'mission-spec-error

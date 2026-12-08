@@ -658,18 +658,33 @@ exporting EXPORTS."))
   ;; budget can be kept: such a mission ran up to 400 steps with no cap
   ;; (PR #14 review, finding 5).
   (with-project (project state)
-    (flet ((refusal (spec model)
-             (handler-case
-                 (progn (check-mission-budget spec (make-anthropic-provider :api-key "sk-ant-test"
-                                                                            :model model))
-                        nil)
-               (mission-spec-error (condition) (princ-to-string condition)))))
+    (flet ((refusal (spec provider)
+             (handler-case (progn (check-mission-budget spec provider) nil)
+               (mission-spec-error (condition) (princ-to-string condition))))
+           (claude (model)
+             (make-anthropic-provider :api-key "sk-ant-test" :model model)))
       (dolist (model '("claude-opus-4-5" "claude-sonnet-4-5-20250929"))
-        (ok (search "no price is known" (refusal (%spec project) model)) model)
-        (ok (search "no price is known" (refusal (%spec project "\"budget\": {\"usd\": 10}") model))
+        (ok (search "no price is known" (refusal (%spec project) (claude model))) model)
+        (ok (search "no price is known"
+                    (refusal (%spec project "\"budget\": {\"usd\": 10}") (claude model)))
             model))
-      (ok (null (refusal (%spec project "\"budget\": {\"usd\": 10}") "claude-opus-5-5"))
-          "a priced model with a budget still runs"))))
+      (ok (null (refusal (%spec project "\"budget\": {\"usd\": 10}") (claude "claude-opus-5-5")))
+          "a priced model with a budget still runs")
+      (testing "a Claude model behind an OpenAI-compatible endpoint"
+        ;; No Claude model has open weights: an endpoint that serves one (a
+        ;; LiteLLM proxy, say) bills for it as surely (PR #14 re-review).
+        (let ((proxy (make-openai-provider :base-url "http://localhost:4000/v1" :api-key "k"
+                                           :model "claude-opus-4-5")))
+          (ok (search "no price is known" (refusal (%spec project) proxy))
+              "refused without a budget")
+          (ok (search "no price is known"
+                      (refusal (%spec project "\"budget\": {\"usd\": 10}") proxy))
+              "and with one"))
+        (ok (null (refusal (%spec project)
+                           (make-openai-provider :base-url "http://localhost:8000/v1"
+                                                 :api-key "k"
+                                                 :model "/models/Qwen3.8-27B-NVFP4")))
+            "an unpriced local model without a budget still runs")))))
 
 (defclass red-transport (mcp-transport)
   ()
