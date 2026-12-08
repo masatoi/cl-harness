@@ -173,6 +173,7 @@ def report(exp_dir, base_dir=None):
                    + ("" if not silent else ": " + ", ".join(
                        f"{m['fixture']} r{m['repetition']}" for m in silent)))
     asd_columns = (("grade_asd_restored", "graded on the fixture's .asd (the agent changed it)"),
+                   ("grade_asd_removed", "graded without the .asd the agent added"),
                    ("grade_asd_kept", "graded on the agent's changed .asd (the task's scope)"))
     for key, label in asd_columns:
         changed = [m for m in runs.values() if m.get(key)]

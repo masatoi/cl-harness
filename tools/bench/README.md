@@ -93,7 +93,8 @@ after the mission on a copy whose `tests/`, `specs/` and `.asd` files are
 restored from the fixture, in a fresh cl-mcp, under the mission seed and a
 hidden seed (`grade_*`, `silent_wrong_completion` in `metadata.json`). The
 `.asd` decides what the test and spec systems load, so an agent's `.asd` is
-graded only when the task's scope lists it (`grade_asd_restored`,
+graded only when the task's scope lists it: one it changed or deleted is put
+back, one it added is taken out (`grade_asd_restored`, `grade_asd_removed`,
 `grade_asd_kept`). A grade that could not be taken is `grade_error`, with the
 other grade columns and `silent_wrong_completion` null. Reference solutions
 live in each fixture's `reference/` (never copied into a sandbox);

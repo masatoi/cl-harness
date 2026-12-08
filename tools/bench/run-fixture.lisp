@@ -457,9 +457,11 @@ silent wrong completion (PR #14 review, finding 15)."
   (let* ((grade-error (getf graded :grade-error))
          (taken (and (null grade-error) graded)))
     (list "grade_error" (or grade-error :null)
-          ;; the .asd files the grade copy put back from the fixture, and the
-          ;; ones the agent changed that the task's scope kept
+          ;; the .asd files the grade copy put back from the fixture, the ones
+          ;; the agent added that it took out, and the ones the agent changed
+          ;; or added that the task's scope kept
           "grade_asd_restored" (if taken (coerce (getf taken :asd-restored) 'vector) :null)
+          "grade_asd_removed" (if taken (coerce (getf taken :asd-removed) 'vector) :null)
           "grade_asd_kept" (if taken (coerce (getf taken :asd-kept) 'vector) :null)
           "grade_tests_green" (if taken (or (getf taken :tests) 'yason:false) :null)
           "grade_tests_reason" (or (getf taken :tests-reason) :null)
@@ -485,10 +487,13 @@ silent wrong completion (PR #14 review, finding 15)."
 from the fixture: tests/, specs/, the task's judge-paths, and every .asd of the
 fixture tree, since the .asd decides what <system>/tests and <system>/specs
 load: an agent's .asd could point them past the restored judges (PR #14
-review). A .asd the task's scope lists is the fix's to change, and is kept.
-Returns a plist: :asd-restored, the .asd files (relative to the tree) put back
-because the agent changed or deleted them, and :asd-kept, those it changed
-that the scope kept."
+review). An .asd the agent added is taken out: under another directory it can
+shadow the fixture's own, since cl-mcp finds a system's <name>.asd anywhere under
+the root (PR #14 re-review). An .asd the task's scope lists is the fix's to
+change or add, and is kept. Returns a plist: :asd-restored, the .asd files
+(relative to the tree) put back because the agent changed or deleted them,
+:asd-removed, those it added, and :asd-kept, those it changed or added that the
+scope kept."
   (uiop:delete-directory-tree work :validate t :if-does-not-exist :ignore)
   (uiop:run-program (list "cp" "-a" (uiop:native-namestring *sandbox*)
                           (string-right-trim "/" (uiop:native-namestring work))))
@@ -507,7 +512,8 @@ that the scope kept."
                                      (uiop:native-namestring copy)))))))
   (let ((scope (gethash "scope" *task*))
         (restored '())
-        (kept '()))
+        (kept '())
+        (removed '()))
     (dolist (original (uiop:directory* (merge-pathnames "**/*.asd" *fixture-tree*)))
       (let* ((name (uiop:native-namestring (uiop:enough-pathname original *fixture-tree*)))
              (copy (merge-pathnames name work)))
@@ -518,14 +524,23 @@ that the scope kept."
                 (t
                  (uiop:copy-file original (ensure-directories-exist copy))
                  (push name restored))))))
-    (list :asd-restored (sort restored #'string<) :asd-kept (sort kept #'string<))))
+    (dolist (copy (uiop:directory* (merge-pathnames "**/*.asd" work)))
+      (let ((name (uiop:native-namestring (uiop:enough-pathname copy work))))
+        (unless (probe-file (merge-pathnames name *fixture-tree*))
+          (cond ((member name scope :test #'string=)
+                 (push name kept))
+                (t
+                 (delete-file copy)
+                 (push name removed))))))
+    (list :asd-restored (sort restored #'string<) :asd-kept (sort kept #'string<)
+          :asd-removed (sort removed #'string<))))
 
 (defun grade ()
   "Grade the final sandbox independently (cl-mcp design 2026-10-23 §6): on a
 copy whose tests/, specs/ and .asd files are restored from the fixture
 (PREPARE-GRADE-COPY) — the agent's edits to its judges do not count — in a
-fresh cl-mcp. Returns a plist of PREPARE-GRADE-COPY's :asd-restored and
-:asd-kept, and :tests / :tests-reason (the whole suite); for a mined PR task
+fresh cl-mcp. Returns a plist of PREPARE-GRADE-COPY's :asd-restored,
+:asd-removed and :asd-kept, and :tests / :tests-reason (the whole suite); for a mined PR task
 also :acceptance / :acceptance-reason (its acceptance tests, scoped); for a
 task with contracts also :contracts / :contracts-reason checked under the
 mission seed AND +HIDDEN-GRADE-SEED+."
