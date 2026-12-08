@@ -8,16 +8,28 @@ F gave up/failed, T wall-clock timeout, E runner error. Only D counts as a
 success. A next-dial D without a green clean-verification oracle result is
 an integrity violation (invariant I3) and is listed separately.
 
+The runs the experiment set out to make are its manifest's fixtures times its
+repetitions. A run sweep.sh judged invalid (the endpoint down, or serving
+another model, after it) counts as redone only when a valid run of the same
+fixture and repetition is there; any run still missing is listed, and the mean
+per repetition is taken over complete repetitions only.
+
 --compare pairs fixtures between BASE and EXP by DONE rate (D count over the
 repetitions present in both) and reports improved / worsened / unchanged with
 a two-sided exact sign test over the non-tied fixtures.
 """
 import argparse
+import glob
 import json
 import math
 import os
+import re
 import statistics
 import sys
+
+
+# sweep.sh's invalid/<fixture>-r<rep>-<epoch seconds>[-<attempt>]
+INVALID_NAME = re.compile(r"^(?P<fixture>.+)-r(?P<rep>\d+)-\d+(?:-\d+)?$")
 
 
 def load(exp_dir):
@@ -31,9 +43,35 @@ def load(exp_dir):
             continue
         m = json.load(open(meta))
         runs[(m["fixture"], int(m["repetition"]))] = m
+    invalid = []  # (fixture, repetition) of each invalid run, as sweep.sh names it
     invalid_dir = os.path.join(exp_dir, "invalid")
-    invalid = len(os.listdir(invalid_dir)) if os.path.isdir(invalid_dir) else 0
+    for name in sorted(os.listdir(invalid_dir)) if os.path.isdir(invalid_dir) else []:
+        match = INVALID_NAME.match(name)
+        invalid.append((match["fixture"], int(match["rep"])) if match else (name, None))
     return manifest, runs, invalid
+
+
+def resolve_fixture(manifest, fixture, seen):
+    """The run id of the manifest's FIXTURE, as sweep.sh resolves it: the task
+    root's directory FIXTURE, else the first FIXTURE-*; without the task root,
+    the first id in SEEN that is FIXTURE or starts with FIXTURE-."""
+    root = manifest.get("task_root")
+    if root and os.path.isdir(os.path.join(root, fixture)):
+        return fixture
+    found = sorted(glob.glob(os.path.join(glob.escape(root), fixture + "-*"))) if root else []
+    if found:
+        return os.path.basename(found[0])
+    named = sorted(s for s in seen if s == fixture or s.startswith(fixture + "-"))
+    return named[0] if named else fixture
+
+
+def expected_grid(manifest, runs, invalid):
+    """(fixtures, repetitions) the experiment set out to run: the manifest's
+    fixtures and repetitions, with any other one a run or an invalid run names."""
+    seen = {f for f, _ in runs} | {f for f, r in invalid if r is not None}
+    fixtures = {resolve_fixture(manifest, f, seen) for f in manifest.get("fixtures", [])} | seen
+    reps = set(range(1, int(manifest.get("repetitions") or 0) + 1)) | {r for _, r in runs}
+    return sorted(fixtures), sorted(reps)
 
 
 def sign_test_p(improved, worsened):
@@ -56,8 +94,10 @@ def fmt_mean(values):
 
 def report(exp_dir, base_dir=None):
     manifest, runs, invalid = load(exp_dir)
-    fixtures = sorted({f for f, _ in runs})
-    reps = sorted({r for _, r in runs})
+    fixtures, reps = expected_grid(manifest, runs, invalid)
+    missing = [(f, r) for r in reps for f in fixtures if (f, r) not in runs]
+    complete = [r for r in reps if all((f, r) in runs for f in fixtures)]
+    redone = sum(1 for key in invalid if key in runs)
     out = []
     title = manifest.get("experiment", os.path.basename(exp_dir.rstrip("/")))
     out.append(f"## {title}\n")
@@ -73,7 +113,12 @@ def report(exp_dir, base_dir=None):
                 manifest.get("cl_mcp", {}).get("sha", "?")[:9],
                 manifest.get("cl_spec", {}).get("sha", "?")[:9],
                 manifest.get("model")))
-    out.append(f"- runs: {len(runs)} valid, {invalid} invalid (infrastructure, redone)\n")
+    out.append(f"- runs: {len(runs)} valid of {len(fixtures) * len(reps)}; {len(invalid)} invalid "
+               f"(infrastructure; {redone} redone)")
+    if missing:
+        out.append("- missing runs (not counted): "
+                   + ", ".join(f"{f} r{r}" for f, r in missing))
+    out.append("")
     header = "| fixture | " + " | ".join(f"r{r}" for r in reps) + " | DONE/n |"
     out.append(header)
     out.append("|" + "---|" * (len(reps) + 2))
@@ -82,14 +127,21 @@ def report(exp_dir, base_dir=None):
         done = sum(1 for c in cells if c == "D")
         present = sum(1 for c in cells if c != "·")
         out.append(f"| {f} | " + " | ".join(cells) + f" | {done}/{present} |")
-    totals = []
+    totals = {}
     for r in reps:
         rs = [runs[(f, r)] for f in fixtures if (f, r) in runs]
-        totals.append(sum(1 for m in rs if m["outcome"] == "D"))
-    out.append("| **total** | " + " | ".join(f"**{t}**" for t in totals) + " | |")
+        totals[r] = sum(1 for m in rs if m["outcome"] == "D")
+    out.append("| **total** | "
+               + " | ".join(f"**{totals[r]}**" if r in complete else f"{totals[r]} (incomplete)"
+                            for r in reps)
+               + " | |")
     out.append("")
-    out.append(f"- DONE per repetition: mean {fmt_mean(totals)} over {len(reps)} repetition(s) "
-               f"of {len(fixtures)} fixtures")
+    incomplete = [r for r in reps if r not in complete]
+    out.append(f"- DONE per repetition: mean {fmt_mean([totals[r] for r in complete])} over "
+               f"{len(complete)} complete repetition(s) of {len(fixtures)} fixtures"
+               + ("" if not incomplete else "; not in the mean: " + ", ".join(
+                   f"r{r} ({sum(1 for f in fixtures if (f, r) in runs)} of {len(fixtures)} runs)"
+                   for r in incomplete)))
     done_runs = [m for m in runs.values() if m["outcome"] == "D"]
     elapsed = [m["elapsed_s"] for m in runs.values() if m.get("elapsed_s")]
     calls = [m["llm_calls"] for m in runs.values() if isinstance(m.get("llm_calls"), int)]

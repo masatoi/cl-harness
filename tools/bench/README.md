@@ -21,8 +21,11 @@ one command.
 - **I3 audit.** Every next-dial DONE must carry a green `clean-verification`
   oracle result in its event log; `aggregate.py` lists any that does not.
 - **Infrastructure failures are not agent failures.** A run after which the
-  endpoint is down moves to `invalid/` with a reason file and is redone
-  (cl-mcp design 2026-10-23 §7); the report counts invalid runs.
+  endpoint is down, or serves another model, moves to `invalid/` with a
+  reason file and is redone at once (cl-mcp design 2026-10-23 §7); after three
+  in a row the sweep stops with exit 2, and the same command resumes. The
+  report counts invalid runs and how many were redone, lists any run still
+  missing, and takes the mean per repetition over complete repetitions only.
 
 ## Files
 
@@ -31,6 +34,7 @@ one command.
 | `snapshot.sh REPO REV` | prints the snapshot directory of REPO at REV, creating it once |
 | `run-fixture.lisp` | ONE mission, ONE dial (`legacy`, `scripted`, `guided`, `template`) in a standalone process; writes `metadata.json`, `events.jsonl` / `transcript.jsonl`, `diff.patch`, `sandbox/` |
 | `sweep.sh` | sequential sweep over repetitions × fixtures with a manifest; resumable |
+| `test-sweep.sh [BENCH-DIR]` | checks `sweep.sh` and `aggregate.py` on invalid runs against stub `curl` and `ros` (no LLM): redone at once, stopped after three in a row, a run still missing listed and left out of the mean |
 | `aggregate.py EXP [--compare BASE]` | markdown report: outcome table, per-repetition totals, mean/sd, I3 audit, paired per-fixture comparison with an exact two-sided sign test |
 | `analyze.py endings\|refusals\|repeats\|reads\|quiet\|budget\|paths\|stall\|giveup\|edits EXP...`, `compare BASE EXP`, `evidence EXP`, `probe EXP` | bottleneck analysis from the event logs: the layer that ended each run, refused calls by cause, repeated identical calls, read windows, the first edit and the longest run without one, the red test runs behind a stall-rule park, the Budget warning and what followed it, paths that named nothing and why the re-root rule left them, the stop gate's verdicts, the give-ups whose reason names the fix's forms or cites the budget, refused edit calls by cause, paired per-run deltas, for mined tasks whether a run read the fix's files and forms, and when the spectrum probe ran and what it gave |
 | `read-capture.lisp` | replays the change ledger's capture on the logged lisp-read-file results (`CLH_READ_CAPTURE_EXPS`): how many passed its bound, and how many still do once the outline is shortened, by how the read asked |

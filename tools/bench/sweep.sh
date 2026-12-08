@@ -7,7 +7,9 @@
 # (tools/bench/snapshot.sh), so a sweep is pinned to three commits and a
 # working-tree edit cannot leak into it. Re-running the same command resumes:
 # finished runs (runs/<fixture>-r<k>/metadata.json) are skipped, and the
-# manifest must match or the sweep refuses to continue.
+# manifest must match or the sweep refuses to continue. A run after which the
+# endpoint is down, or serves another model, is kept under invalid/ and redone
+# at once; after three such runs in a row the sweep stops (exit 2).
 #
 # Usage:
 #   tools/bench/sweep.sh --exp ID --dial legacy|scripted|guided|template \
@@ -147,27 +149,35 @@ for r in $(seq 1 "$n"); do
     id=$(basename "$fixture")
     run_dir=$exp_dir/runs/$id-r$r
     [ -f "$run_dir/metadata.json" ] && continue
-    wait_endpoint || die "LLM endpoint unreachable; resume later with the same command"
-    rm -rf "$run_dir"; mkdir -p "$run_dir"
-    env CL_SOURCE_REGISTRY="(:source-registry (:directory \"$clh_dir/\") :inherit-configuration)" \
-        CLH_BENCH_FIXTURE="$fixture" CLH_BENCH_DIAL="$dial" CLH_BENCH_RUN_DIR="$run_dir/" \
-        CLH_BENCH_HINT="$hint" CLH_BENCH_REPETITION="$r" CLH_BENCH_ACCEPTANCE="$acceptance" \
-        CLH_BENCH_LEGACY_BUDGET="$legacy_budget" CLH_BENCH_JSON_MODE="$json_mode" \
-        CLH_CL_MCP_DIR="$mcp_dir" CLH_CL_SPEC_DIR="$spec_dir" \
-        CLH_BENCH_HARNESS_SHA="$clh_sha" CLH_BENCH_CL_MCP_SHA="$mcp_sha" CLH_BENCH_CL_SPEC_SHA="$spec_sha" \
-        timeout --kill-after=60 "$timeout_s" ros run --load "$exp_dir/run-fixture.lisp" \
-        > "$run_dir/stdout.log" 2>&1
-    rc=$?
-    if ! endpoint_up; then
+    attempt=0
+    while :; do
+      attempt=$((attempt + 1))
+      wait_endpoint || die "LLM endpoint unreachable; resume later with the same command"
+      rm -rf "$run_dir"; mkdir -p "$run_dir"
+      env CL_SOURCE_REGISTRY="(:source-registry (:directory \"$clh_dir/\") :inherit-configuration)" \
+          CLH_BENCH_FIXTURE="$fixture" CLH_BENCH_DIAL="$dial" CLH_BENCH_RUN_DIR="$run_dir/" \
+          CLH_BENCH_HINT="$hint" CLH_BENCH_REPETITION="$r" CLH_BENCH_ACCEPTANCE="$acceptance" \
+          CLH_BENCH_LEGACY_BUDGET="$legacy_budget" CLH_BENCH_JSON_MODE="$json_mode" \
+          CLH_CL_MCP_DIR="$mcp_dir" CLH_CL_SPEC_DIR="$spec_dir" \
+          CLH_BENCH_HARNESS_SHA="$clh_sha" CLH_BENCH_CL_MCP_SHA="$mcp_sha" \
+          CLH_BENCH_CL_SPEC_SHA="$spec_sha" \
+          timeout --kill-after=60 "$timeout_s" ros run --load "$exp_dir/run-fixture.lisp" \
+          > "$run_dir/stdout.log" 2>&1
+      rc=$?
+      endpoint_up && break
       # 10/23 §7: an infrastructure failure is not an agent failure. Keep the
-      # record, take the run out of the denominator, and redo it.
-      inv=$exp_dir/invalid/$id-r$r-$(date +%s)
+      # record, take the run out of the denominator, and redo it, here and
+      # now: a sweep that moved on left the run missing and still said
+      # complete (PR #14 review, finding 15). The attempt in the name keeps
+      # two failures in one second apart (mv would put the second inside the
+      # first).
+      inv=$exp_dir/invalid/$id-r$r-$(date +%s)-$attempt
       mv "$run_dir" "$inv"
       echo "endpoint down, or not serving $CL_HARNESS_LLM_MODEL, after the run (exit $rc)" > "$inv/INVALID"
-      echo "[$(date +%T)] $exp $id r$r INVALID (endpoint down or another model); will redo"
-      wait_endpoint || die "LLM endpoint unreachable; resume later with the same command"
-      continue
-    fi
+      echo "[$(date +%T)] $exp $id r$r INVALID (endpoint down or another model); redoing it"
+      [ $attempt -lt 3 ] \
+        || die "$id r$r was invalid $attempt times in a row; resume later with the same command"
+    done
     if [ ! -f "$run_dir/metadata.json" ]; then
       python3 - "$run_dir/metadata.json" "$id" "$dial" "$r" "$rc" <<'PY'
 import json, sys
