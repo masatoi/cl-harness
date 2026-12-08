@@ -171,20 +171,38 @@ touched, and uncommitted changes there are not part of the mission."
                      (format nil "~A-~A" (mission-spec-id spec) stamp)
                      state-root))
 
+(alexandria:define-constant +worktree-git-options+
+    '("-c" "core.hooksPath=/dev/null" "-c" "core.fsmonitor=false"
+      "-c" "diff.ignoreSubmodules=all" "-c" "submodule.recurse=false")
+  :test #'equal
+  :documentation
+  "Options of every git the harness runs on a mission's worktree once the
+mission's code could have written there; that code must get no command run on
+the host (PR #14 review, finding 1). No hook runs, under a relative
+core.hooksPath (husky's .githooks) too; no fsmonitor command runs; and no git
+runs inside a repository nested in the worktree, whose config that code could
+have written (a gitlink's status runs git status in it), nor recurses into one.
+git passes -c on to the gits it starts.")
+
+(defun %worktree-git-arguments (worktree git-dir arguments)
+  "ARGUMENTS of a git on WORKTREE preceded by +WORKTREE-GIT-OPTIONS+ and, given
+GIT-DIR, the options that use it in place of WORKTREE's .git file."
+  (append +worktree-git-options+
+          (and git-dir
+               (list (format nil "--git-dir=~A" git-dir)
+                     (format nil "--work-tree=~A" (uiop:native-namestring worktree))))
+          arguments))
+
 (defun commit-mission-worktree (worktree message &key git-dir)
   "Commit everything WORKTREE's mission changed, with MESSAGE; the commit's
 hash, or NIL when nothing changed. Uses the repository's git identity, else
 cl-harness's. GIT-DIR, the worktree's git directory as PREPARE-MISSION-WORKTREE
 read it, is used in place of the worktree's .git file, which the mission's code
-could have pointed at a config of its own. No hook runs: a project's hook would
-run that code on the host (2026-11-30-sandbox-design.md §2.5)."
+could have pointed at a config of its own. Every git runs with
++WORKTREE-GIT-OPTIONS+: no hook, fsmonitor or nested repository's config runs
+that code on the host (2026-11-30-sandbox-design.md §2.5)."
   (flet ((git (function &rest arguments)
-           (apply function worktree
-                  (append (and git-dir
-                               (list (format nil "--git-dir=~A" git-dir)
-                                     (format nil "--work-tree=~A"
-                                             (uiop:native-namestring worktree))))
-                          arguments))))
+           (apply function worktree (%worktree-git-arguments worktree git-dir arguments))))
     (with-recursive-lock-held (*git-lock*)
       (when (plusp (length (git #'%git "status" "--porcelain")))
         (git #'%git-or-fail "add" "-A")
@@ -192,19 +210,14 @@ run that code on the host (2026-11-30-sandbox-design.md §2.5)."
                             '()
                             '("-c" "user.name=cl-harness" "-c" "user.email=cl-harness@localhost"))))
           (apply #'git #'%git-or-fail
-                 (append identity
-                         (list "-c" "core.hooksPath=/dev/null" "commit" "-q" "--no-verify"
-                               "-m" message))))
+                 (append identity (list "commit" "-q" "--no-verify" "-m" message))))
         (git #'%git-or-fail "rev-parse" "--short" "HEAD")))))
 
 (defun %worktree-git (worktree git-dir &rest arguments)
-  "git ARGUMENTS in WORKTREE on its git directory GIT-DIR (not its .git file), or
-an error; the output."
+  "git ARGUMENTS in WORKTREE on its git directory GIT-DIR (not its .git file), with
++WORKTREE-GIT-OPTIONS+, or an error; the output."
   (with-recursive-lock-held (*git-lock*)
-    (apply #'%git-or-fail worktree
-           (format nil "--git-dir=~A" git-dir)
-           (format nil "--work-tree=~A" (uiop:native-namestring worktree))
-           arguments)))
+    (apply #'%git-or-fail worktree (%worktree-git-arguments worktree git-dir arguments))))
 
 (defun mission-acceptance-fn (spec)
   "(values ACCEPTANCE-ORACLES-FN API-ORACLE): SPEC's acceptance beyond the test

@@ -149,6 +149,63 @@ directory for missions; both removed afterwards."
         (ok (not (probe-file marker))
             "a project's hook would run the mission's code on the host")))))
 
+(defun %marker-script (path marker)
+  "Write an executable shell script at PATH that touches MARKER; PATH."
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede)
+    (format out "#!/bin/sh~%touch '~A'~%" (uiop:native-namestring marker)))
+  (uiop:run-program (list "chmod" "+x" (uiop:native-namestring path)))
+  path)
+
+(deftest the-harnesss-git-runs-no-hook-the-mission-wrote
+  ;; Only the commit had its hooks off (PR #14 review, finding 1). Under a
+  ;; relative core.hooksPath (husky's .githooks), git status and git add ran
+  ;; the hooks the mission's code wrote in the worktree, on the host.
+  (with-project (project state)
+    (let ((marker (merge-pathnames "hook-ran" state)))
+      (ensure-directories-exist marker)
+      (%git project "config" "core.hooksPath" ".githooks")
+      (multiple-value-bind (worktree mission-dir branch git-dir)
+          (prepare-mission-worktree (%spec project) :state-root state :stamp "20261130-000004")
+        (declare (ignore mission-dir branch))
+        (dolist (hook '("post-index-change" "reference-transaction" "pre-commit" "post-commit"))
+          (%marker-script (merge-pathnames (format nil ".githooks/~A" hook) worktree) marker))
+        (with-open-file (out (merge-pathnames "src/a.lisp" worktree) :direction :output
+                                                                     :if-exists :supersede)
+          (write-line "(defun a () 2)" out))
+        (ok (stringp (commit-mission-worktree worktree "m" :git-dir git-dir)))
+        (ok (not (probe-file marker)) "no hook the mission wrote runs on the host")))))
+
+(deftest the-harnesss-git-runs-nothing-a-nested-repositorys-config-names
+  ;; A repository the mission's code makes inside the worktree has a config
+  ;; that code wrote (PR #14 review, finding 1): once committed as a gitlink,
+  ;; git status ran git status inside it, which ran its core.fsmonitor.
+  (with-project (project state)
+    (let ((marker (merge-pathnames "monitor-ran" state)))
+      (ensure-directories-exist marker)
+      (multiple-value-bind (worktree mission-dir branch git-dir)
+          (prepare-mission-worktree (%spec project) :state-root state :stamp "20261130-000005")
+        (declare (ignore mission-dir branch))
+        (let ((sub (merge-pathnames "sub/" worktree)))
+          (ensure-directories-exist sub)
+          (with-open-file (out (merge-pathnames "f" sub) :direction :output)
+            (write-line "1" out))
+          (%git sub "init" "-q")
+          (%git sub "add" "f")
+          (%git sub "-c" "user.name=x" "-c" "user.email=x@example.com" "commit" "-q" "-m" "s")
+          (%git sub "config" "core.fsmonitor"
+                (uiop:native-namestring
+                 (%marker-script (merge-pathnames "monitor.sh" state) marker)))
+          (ok (stringp (commit-mission-worktree worktree "first" :git-dir git-dir)))
+          (with-open-file (out (merge-pathnames "f" sub) :direction :output :if-exists :supersede)
+            (write-line "2" out))
+          (with-open-file (out (merge-pathnames "src/a.lisp" worktree) :direction :output
+                                                                       :if-exists :supersede)
+            (write-line "(defun a () 3)" out))
+          (commit-mission-worktree worktree "second" :git-dir git-dir)
+          (ok (not (probe-file marker))
+              "no command a nested repository's config names runs on the host"))))))
+
 (defun %image-info ()
   (let ((labels (make-hash-table :test #'equal))
         (info (make-hash-table :test #'equal)))
