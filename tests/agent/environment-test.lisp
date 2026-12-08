@@ -198,6 +198,35 @@ splices the scripted fragment for the request's method."))
         (ng (refusal "src/./cache.lisp"))
         (ng (refusal "src/lru/../cache.lisp"))))))
 
+(deftest a-path-that-climbs-past-the-top-is-judged-where-it-lands
+  ;; A .. at / stays at /, as POSIX resolves it and cl-mcp writes: under the
+  ;; root /proj/, ../../../../proj/tests/x.lisp is /proj/tests/x.lisp, however
+  ;; many .. climb past / (PR #14 re-review). There is no scope here, so the
+  ;; protected-path guard is the only one that can stop it.
+  (with-log-path (path)
+    (flet ((refusal (env file)
+             (handler-case
+                 (progn (perform-action env "lisp-edit-form"
+                                        (alexandria:plist-hash-table
+                                         (list "file_path" file) :test #'equal))
+                        nil)
+               (action-not-allowed (c) (princ-to-string c))))
+           (env (&optional (root "/proj/"))
+             (make-cl-mcp-environment
+              :client (make-mcp-client (make-instance 'scripted-transport
+                                                      :script *base-script*))
+              :event-log (open-event-log path) :project-root root
+              :protected-paths '("tests/"))))
+      (let ((env (env)))
+        (ok (search "protected" (refusal env "../../../../proj/tests/core-test.lisp")))
+        (ok (search "protected" (refusal env "/../proj/tests/core-test.lisp")))
+        (ok (search "protected" (refusal env "/../../proj/src/../tests/core-test.lisp")))
+        (ng (refusal env "../../../../proj/src/cache.lisp")))
+      (testing "without a root, a path that climbs above its start cannot be placed: refused"
+        (let ((env (env nil)))
+          (ok (search "protected" (refusal env "../proj/tests/core-test.lisp")))
+          (ng (refusal env "src/cache.lisp")))))))
+
 (deftest an-exempt-file-under-a-protected-directory-may-be-written
   ;; A tdd mission's test file: its authoring phase writes it, while every
   ;; other file under tests/ stays frozen (PR #14 review, finding 3).

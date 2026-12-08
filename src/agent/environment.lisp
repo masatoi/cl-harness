@@ -411,11 +411,14 @@ the server (and its pool workers) inherit."
 
 (defun %resolve-under (path root)
   "PATH (a string) as the pathname a write to it lands on when no symlink is on
-the way: against ROOT when it is relative, with each . dropped and each ..
-taking away the name before it. cl-mcp resolves both before it writes, so the
-guards must judge src/../tests/x.lisp as tests/x.lisp and ./src/x.lisp as
-src/x.lisp (PR #14 review). NIL when a .. climbs above where PATH starts, or
-when PATH is relative, ROOT is NIL and PATH names nothing (\"\", \".\")."
+the way: against ROOT when it is relative, with each . dropped, each .. taking
+away the name before it, and a .. at / staying at /, as POSIX resolves it.
+cl-mcp resolves all three before it writes, so the guards must judge
+src/../tests/x.lisp as tests/x.lisp, ./src/x.lisp as src/x.lisp, and, under the
+root /p/, ../../../p/tests/x.lisp as /p/tests/x.lisp however many .. climb past
+/ (PR #14 review and re-review). NIL when where PATH lands is not known here:
+PATH is relative, ROOT is NIL, and a .. climbs above where PATH starts or PATH
+names nothing (\"\", \".\")."
   (let* ((full (if (and root (not (uiop:string-prefix-p "/" path)))
                    (concatenate 'string
                                 (uiop:native-namestring (uiop:ensure-directory-pathname root))
@@ -427,6 +430,7 @@ when PATH is relative, ROOT is NIL and PATH names nothing (\"\", \".\")."
       (cond ((member name '("" ".") :test #'string=))
             ((string/= name "..") (push name names))
             (names (pop names))
+            (absolute)                  ; .. at / stays at /
             (t (return-from %resolve-under nil))))
     (when (or absolute names)
       (uiop:parse-native-namestring
@@ -436,22 +440,27 @@ when PATH is relative, ROOT is NIL and PATH names nothing (\"\", \".\")."
 (defun %protected-target (env tool-name arguments)
   "(PATH . PROTECTED-DIRECTORY) when TOOL-NAME is a patch tool whose target
 path lies under one of ENV's protected directories and is none of its exempt
-files, else NIL."
+files, else NIL. A target %RESOLVE-UNDER cannot place (a relative path that
+climbs above its start, with no project root) might land under any of them, so
+it is refused too: (PATH . PROTECTED-DIRECTORIES), the list of them."
   (when (and (environment-protected-paths env)
              (member tool-name +patch-tool-names+ :test #'string=))
     (let ((path (or (gethash "file_path" arguments) (gethash "path" arguments)))
           (root (environment-project-root env)))
       (when (stringp path)
         (let ((target (%resolve-under path root)))
-          (unless (or (null target)
-                      (some (lambda (exempt)
-                              (uiop:pathname-equal target (%resolve-under exempt root)))
-                            (environment-exempt-paths env)))
-            (loop for protected in (environment-protected-paths env)
-                  for directory = (%resolve-under protected root)
-                  when (and directory
-                            (uiop:subpathp target (uiop:ensure-directory-pathname directory)))
-                    return (cons path protected))))))))
+          (cond ((null target) (cons path (environment-protected-paths env)))
+                ((some (lambda (exempt)
+                         (uiop:pathname-equal target (%resolve-under exempt root)))
+                       (environment-exempt-paths env))
+                 nil)
+                (t
+                 (loop for protected in (environment-protected-paths env)
+                       for directory = (%resolve-under protected root)
+                       when (and directory
+                                 (uiop:subpathp target
+                                                (uiop:ensure-directory-pathname directory)))
+                         return (cons path protected)))))))))
 
 (defun %segment-match-p (pattern segment)
   "True when one path SEGMENT matches PATTERN, where * is any run of characters
@@ -623,7 +632,11 @@ protected path or outside the mission's scope, or a body-only replace that would
 destroy a definition."
   (let ((protected (%protected-target env tool-name arguments))
         (outside (%out-of-scope-target env tool-name arguments)))
-    (cond (protected
+    (cond ((and protected (listp (cdr protected)))
+           (format nil "~S cannot be placed without a project root (it climbs above where ~
+it starts, or names nothing), so it may be under a protected path (~{~A~^, ~}): the files ~
+this mission is judged by are frozen" (car protected) (cdr protected)))
+          (protected
            (format nil "~A is under a protected path (~A): the files this mission ~
 is judged by are frozen" (car protected) (cdr protected)))
           (outside
