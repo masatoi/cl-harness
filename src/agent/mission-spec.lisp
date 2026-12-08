@@ -45,7 +45,8 @@
 (defstruct (mission-spec (:conc-name mission-spec-))
   "A parsed mission spec (design §1). PROJECT is a directory namestring ending
 in /; SCOPE and PROTECTED are relative to it. CONTRACTS is the acceptance
-contracts object as written (the bench task.json shape), or NIL. BUDGET-USD
+contracts object as written (the bench task.json shape), or NIL; with contracts,
+PROTECTED holds specs/ too, whatever the spec lists. BUDGET-USD
 is the cost budget of the model calls, or NIL (none; a model with a known price
 requires one: docs/superpowers/specs/2026-11-30-cost-budget-design.md §3). KIND
 is :fix (turn failing tests green) or :tdd (write the tests, then the code, in
@@ -148,6 +149,14 @@ trial budget (Phase 1.5's contract acceptance).")
     (%check-relative path key)
     path))
 
+(defun %specs-directory-p (path)
+  "True when PATH (relative) names the project's specs/ directory, however it is
+spelled (specs, specs/, ./specs/): where a mission's contracts and the helpers
+they call conventionally live."
+  (equal '("specs")
+         (remove-if (lambda (name) (member name '("" ".") :test #'string=))
+                    (uiop:split-string path :separator "/"))))
+
 (defun %positive (table budget key default type)
   "BUDGET's KEY, a positive number of TYPE, or DEFAULT when absent."
   (declare (ignore table))
@@ -209,8 +218,14 @@ starting with a letter or digit" id))
                 (%check-relative glob "scope")))
      :protected (let ((dirs (or (%string-list table "protected" "protected")
                                 (list "tests/"))))
-                  (dolist (dir dirs dirs)
-                    (%check-relative dir "protected")))
+                  (dolist (dir dirs)
+                    (%check-relative dir "protected"))
+                  ;; the contracts are the oracle, with the helpers they call
+                  ;; (design 2026-11-29-cl-spec-oracle-design.md §3.1)
+                  (if (and acceptance (%object acceptance "contracts")
+                           (notany #'%specs-directory-p dirs))
+                      (append dirs (list "specs/"))
+                      dirs))
      :keep-api (%string-list table "keep_api" "keep_api")
      :budget-actions (%positive table budget "actions" 80 'integer)
      :budget-minutes (%positive table budget "minutes" 30 'real)

@@ -80,6 +80,28 @@
     (ok (equal '(80 30) (list (mission-spec-budget-actions spec)
                               (mission-spec-budget-minutes spec))))))
 
+(deftest a-mission-with-contracts-protects-specs
+  ;; The contracts are the mission's oracle, and the helpers they call live
+  ;; with them: cl-spec's definition_digest does not cover a helper, so a
+  ;; weakened one passed the digest check (PR #14 review, finding 10; design
+  ;; 2026-11-29-cl-spec-oracle-design.md §3.1 freezes the spec system's files).
+  (let ((contracts (concatenate 'string "\"acceptance\": {\"contracts\": "
+                                "{\"spec_system\": \"s/specs\", \"functions\": [\"s:f\"]}}")))
+    (ok (equal '("tests/" "specs/") (mission-spec-protected (%spec (%minimal contracts))))
+        "by default")
+    (ok (equal '("src/gen/" "specs/")
+               (mission-spec-protected
+                (%spec (%minimal contracts "\"protected\": [\"src/gen/\"]"))))
+        "and when the spec lists its own")
+    (ok (equal '("tests/" "specs/")
+               (mission-spec-protected
+                (%spec (%minimal contracts "\"protected\": [\"tests/\", \"specs/\"]"))))
+        "once")
+    (ok (equal '("tests/" "./specs")
+               (mission-spec-protected
+                (%spec (%minimal contracts "\"protected\": [\"tests/\", \"./specs\"]"))))
+        "however the spec spells it")))
+
 (deftest a-bad-spec-says-which-field
   (ok (search "goal" (%error-message "{\"id\": \"m1\", \"project\": \"/p\", \"system\": \"s\",
                                         \"test_system\": \"s/tests\"}")))
