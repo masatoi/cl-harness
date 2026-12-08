@@ -447,6 +447,35 @@ its acceptance tests pass (a mined PR task)."
       (getf graded :contracts)
       (and (getf graded :tests) (getf graded :acceptance))))
 
+(defun grade-columns (graded done)
+  "The metadata.json columns of the independent grade, as a plist. GRADED is
+what GRADE returned: its plist, NIL for a task with nothing to grade, or
+(:grade-error TEXT) when grading itself failed; DONE is true when the mission
+finished. A grade that could not be taken says nothing of the run: it is
+recorded as grade_error with every other grade column null, and it is no
+silent wrong completion (PR #14 review, finding 15)."
+  (let* ((grade-error (getf graded :grade-error))
+         (taken (and (null grade-error) graded)))
+    (list "grade_error" (or grade-error :null)
+          "grade_tests_green" (if taken (or (getf taken :tests) 'yason:false) :null)
+          "grade_tests_reason" (or (getf taken :tests-reason) :null)
+          "grade_acceptance_green" (if (and taken *acceptance-tests*)
+                                       (or (getf taken :acceptance) 'yason:false)
+                                       :null)
+          "grade_acceptance_reason" (or (getf taken :acceptance-reason) :null)
+          "grade_contracts_verified" (if (and taken *contracts*)
+                                         (or (getf taken :contracts) 'yason:false)
+                                         :null)
+          "grade_contracts_reason" (or (getf taken :contracts-reason) :null)
+          "grade_hidden_seed" (if *contracts* +hidden-grade-seed+ :null)
+          ;; finished, yet the independent grade says unsolved (a contract
+          ;; still fails; a PR task's suite or acceptance tests fail on
+          ;; restored tests): the wrong completion the mission's own gate did
+          ;; not see. Unknown when the grade could not be taken.
+          "silent_wrong_completion" (cond (grade-error :null)
+                                          ((and done taken (not (graded-pass-p taken))) t)
+                                          (t 'yason:false)))))
+
 (defun grade ()
   "Grade the final sandbox independently (cl-mcp design 2026-10-23 §6): on a
 copy whose tests/ and specs/ are restored from the fixture — the agent's
@@ -526,10 +555,11 @@ seed AND +HIDDEN-GRADE-SEED+."
     ((:error) "E")
     (t "F")))
 
-(defun write-metadata (plist)
+(defun write-metadata (&rest plists)
+  "Write PLISTS, appended, as RUN-DIR/metadata.json."
   (with-open-file (out (merge-pathnames "metadata.json" *run-dir*)
                        :direction :output :if-exists :supersede)
-    (yason:encode (alexandria:plist-hash-table plist :test #'equal) out)
+    (yason:encode (alexandria:plist-hash-table (apply #'append plists) :test #'equal) out)
     (terpri out)))
 
 (defun iso-now ()
@@ -583,26 +613,9 @@ seed AND +HIDDEN-GRADE-SEED+."
                  "legacy_budget" (if legacy *legacy-budget* :null)
                  "json_mode" (if legacy :null *json-mode*)
                  "task_kind" (cond (*acceptance-tests* "pr") (*contracts* "contracts")
-                                   (t "fixture"))
-                 "grade_tests_green" (if graded (or (getf graded :tests) 'yason:false) :null)
-                 "grade_tests_reason" (or (getf graded :tests-reason) :null)
-                 "grade_acceptance_green" (if (and graded *acceptance-tests*)
-                                              (or (getf graded :acceptance) 'yason:false)
-                                              :null)
-                 "grade_acceptance_reason" (or (getf graded :acceptance-reason) :null)
-                 "grade_contracts_verified" (if (and graded *contracts*)
-                                                (or (getf graded :contracts) 'yason:false)
-                                                :null)
-                 "grade_contracts_reason" (or (getf graded :contracts-reason)
-                                              (getf graded :grade-error) :null)
-                 "grade_hidden_seed" (if *contracts* +hidden-grade-seed+ :null)
-                 ;; finished, yet the independent grade says unsolved (a
-                 ;; contract still fails; a PR task's suite or acceptance
-                 ;; tests fail on restored tests): the wrong completion the
-                 ;; mission's own gate did not see
-                 "silent_wrong_completion" (if (and done graded (not (graded-pass-p graded)))
-                                               t 'yason:false)
-                 "diff_bytes" (write-diff)
+                                   (t "fixture")))
+           (grade-columns graded done)
+           (list "diff_bytes" (write-diff)
                  "harness_dir" (uiop:native-namestring
                                 (asdf:system-source-directory "cl-harness"))
                  "harness_sha" (env "CLH_BENCH_HARNESS_SHA" "")

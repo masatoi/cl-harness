@@ -172,6 +172,11 @@ def report(exp_dir, base_dir=None):
         out.append(f"- silent wrong completions (DONE, grade red): {len(silent)}"
                    + ("" if not silent else ": " + ", ".join(
                        f"{m['fixture']} r{m['repetition']}" for m in silent)))
+    grade_errors = [m for m in runs.values() if m.get("grade_error")]
+    if grade_errors:
+        out.append(f"- grade errors (the grade could not be taken; not graded): "
+                   f"{len(grade_errors)}: " + ", ".join(
+                       f"{m['fixture']} r{m['repetition']}" for m in grade_errors))
     out.append(f"- integrity (I3): {len(violations)} DONE without a green clean gate"
                + ("" if not violations else ": " + ", ".join(
                    f"{m['fixture']} r{m['repetition']}" for m in violations)))
