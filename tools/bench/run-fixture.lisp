@@ -457,6 +457,10 @@ silent wrong completion (PR #14 review, finding 15)."
   (let* ((grade-error (getf graded :grade-error))
          (taken (and (null grade-error) graded)))
     (list "grade_error" (or grade-error :null)
+          ;; the .asd files the grade copy put back from the fixture, and the
+          ;; ones the agent changed that the task's scope kept
+          "grade_asd_restored" (if taken (coerce (getf taken :asd-restored) 'vector) :null)
+          "grade_asd_kept" (if taken (coerce (getf taken :asd-kept) 'vector) :null)
           "grade_tests_green" (if taken (or (getf taken :tests) 'yason:false) :null)
           "grade_tests_reason" (or (getf taken :tests-reason) :null)
           "grade_acceptance_green" (if (and taken *acceptance-tests*)
@@ -476,31 +480,57 @@ silent wrong completion (PR #14 review, finding 15)."
                                           ((and done taken (not (graded-pass-p taken))) t)
                                           (t 'yason:false)))))
 
+(defun prepare-grade-copy (work)
+  "Copy the final sandbox to WORK, a directory, and put the task's judges back
+from the fixture: tests/, specs/, the task's judge-paths, and every .asd of the
+fixture tree, since the .asd decides what <system>/tests and <system>/specs
+load: an agent's .asd could point them past the restored judges (PR #14
+review). A .asd the task's scope lists is the fix's to change, and is kept.
+Returns a plist: :asd-restored, the .asd files (relative to the tree) put back
+because the agent changed or deleted them, and :asd-kept, those it changed
+that the scope kept."
+  (uiop:delete-directory-tree work :validate t :if-does-not-exist :ignore)
+  (uiop:run-program (list "cp" "-a" (uiop:native-namestring *sandbox*)
+                          (string-right-trim "/" (uiop:native-namestring work))))
+  ;; a mined task lists its judges (cl-spec keeps tests.lisp and specs.lisp
+  ;; at the root); directories end in a slash
+  (dolist (judge (remove-duplicates (append '("tests/" "specs/") (gethash "judge-paths" *task*))
+                                    :test #'equal))
+    (let ((original (merge-pathnames judge *fixture-tree*))
+          (copy (merge-pathnames judge work)))
+      (cond ((uiop:directory-exists-p original)
+             (uiop:delete-directory-tree copy :validate t :if-does-not-exist :ignore)
+             (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
+                                     (string-right-trim "/" (uiop:native-namestring copy)))))
+            ((probe-file original)
+             (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
+                                     (uiop:native-namestring copy)))))))
+  (let ((scope (gethash "scope" *task*))
+        (restored '())
+        (kept '()))
+    (dolist (original (uiop:directory* (merge-pathnames "**/*.asd" *fixture-tree*)))
+      (let* ((name (uiop:native-namestring (uiop:enough-pathname original *fixture-tree*)))
+             (copy (merge-pathnames name work)))
+        (unless (and (probe-file copy)
+                     (string= (uiop:read-file-string original) (uiop:read-file-string copy)))
+          (cond ((member name scope :test #'string=)
+                 (push name kept))
+                (t
+                 (uiop:copy-file original (ensure-directories-exist copy))
+                 (push name restored))))))
+    (list :asd-restored (sort restored #'string<) :asd-kept (sort kept #'string<))))
+
 (defun grade ()
   "Grade the final sandbox independently (cl-mcp design 2026-10-23 §6): on a
-copy whose tests/ and specs/ are restored from the fixture — the agent's
-edits to its judges do not count — in a fresh cl-mcp. Returns a plist of
-:tests / :tests-reason (the whole suite); for a mined PR task also
-:acceptance / :acceptance-reason (its acceptance tests, scoped); for a task
-with contracts also :contracts / :contracts-reason checked under the mission
-seed AND +HIDDEN-GRADE-SEED+."
-  (let ((work (merge-pathnames "grade/" *run-dir*)))
-    (uiop:delete-directory-tree work :validate t :if-does-not-exist :ignore)
-    (uiop:run-program (list "cp" "-a" (uiop:native-namestring *sandbox*)
-                            (string-right-trim "/" (uiop:native-namestring work))))
-    ;; a mined task lists its judges (cl-spec keeps tests.lisp and specs.lisp
-    ;; at the root); directories end in a slash
-    (dolist (judge (remove-duplicates (append '("tests/" "specs/") (gethash "judge-paths" *task*))
-                                      :test #'equal))
-      (let ((original (merge-pathnames judge *fixture-tree*))
-            (copy (merge-pathnames judge work)))
-        (cond ((uiop:directory-exists-p original)
-               (uiop:delete-directory-tree copy :validate t :if-does-not-exist :ignore)
-               (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
-                                       (string-right-trim "/" (uiop:native-namestring copy)))))
-              ((probe-file original)
-               (uiop:run-program (list "cp" "-a" (uiop:native-namestring original)
-                                       (uiop:native-namestring copy)))))))
+copy whose tests/, specs/ and .asd files are restored from the fixture
+(PREPARE-GRADE-COPY) — the agent's edits to its judges do not count — in a
+fresh cl-mcp. Returns a plist of PREPARE-GRADE-COPY's :asd-restored and
+:asd-kept, and :tests / :tests-reason (the whole suite); for a mined PR task
+also :acceptance / :acceptance-reason (its acceptance tests, scoped); for a
+task with contracts also :contracts / :contracts-reason checked under the
+mission seed AND +HIDDEN-GRADE-SEED+."
+  (let* ((work (merge-pathnames "grade/" *run-dir*))
+         (copied (prepare-grade-copy work)))
     (sb-posix:setenv "MCP_PROJECT_ROOT" (uiop:native-namestring work) 1)
     (let ((environment (cl-harness-agent:make-cl-mcp-environment
                         :command (mcp-command) :request-timeout 600
@@ -512,6 +542,7 @@ seed AND +HIDDEN-GRADE-SEED+."
                                         :mode :incremental :clear-fasls t)
                          environment)))
              (append
+              copied
               (list :tests (cl-harness-agent:verdict-pass-p tests)
                     :tests-reason (cl-harness-agent:verdict-reason tests))
               (when *acceptance-tests*

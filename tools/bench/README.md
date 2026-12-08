@@ -89,9 +89,13 @@ contract files, captures the digest baseline before the mission and ANDs the
 contracts into every gate. The template dial also takes its targets from the
 contracts when it finds no stub: each failing function contract becomes a body
 target on its defun, judged by that contract alone. Whatever the acceptance, a contract task is graded
-after the mission on a copy whose `tests/` and `specs/` are restored from the
-fixture, in a fresh cl-mcp, under the mission seed and a hidden seed
-(`grade_*`, `silent_wrong_completion` in `metadata.json`). Reference solutions
+after the mission on a copy whose `tests/`, `specs/` and `.asd` files are
+restored from the fixture, in a fresh cl-mcp, under the mission seed and a
+hidden seed (`grade_*`, `silent_wrong_completion` in `metadata.json`). The
+`.asd` decides what the test and spec systems load, so an agent's `.asd` is
+graded only when the task's scope lists it (`grade_asd_restored`,
+`grade_asd_kept`). A grade that could not be taken is `grade_error`, with the
+other grade columns and `silent_wrong_completion` null. Reference solutions
 live in each fixture's `reference/` (never copied into a sandbox);
 `tools/bench/calibrate.lisp` re-checks every family's start state and
 reference before a fixture is trusted.
