@@ -47,7 +47,10 @@
                 #:policy-fix-policy
                 #:policy-test-file)
   (:import-from #:cl-harness-next/src/llm-policies
-                #:guided-policy))
+                #:guided-policy)
+  (:import-from #:cl-harness/src/agent/verification-oracle
+                #:acceptance-tests-oracle
+                #:oracle-acceptance-tests))
 
 (in-package #:cl-harness-next/tests/mission-run-test)
 
@@ -576,6 +579,18 @@ exporting EXPORTS."))
       (ok api-oracle)
       (ok (null (funcall fn :incremental)))
       (ok (equal (list api-oracle) (funcall fn :clean))))))
+
+(deftest the-acceptance-tests-join-the-clean-gate-by-name
+  ;; on top of the whole suite, in the clean image only (PR #14 review,
+  ;; finding 11; 2026-11-30-mission-spec-and-report-design.md §1)
+  (with-project (project state)
+    (let* ((fn (mission-acceptance-fn
+                (%spec project "\"acceptance\": {\"tests\": [\"s/tests::a-is-two\"]}")))
+           (clean (funcall fn :clean)))
+      (ok (null (funcall fn :incremental)))
+      (ok (= 1 (length clean)))
+      (ok (typep (first clean) 'acceptance-tests-oracle))
+      (ok (equal '("s/tests::a-is-two") (oracle-acceptance-tests (first clean)))))))
 
 (deftest the-provider-comes-from-the-environment
   (flet ((provider (&rest variables)

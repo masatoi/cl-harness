@@ -63,7 +63,8 @@
                 #:verdict-pass-p
                 #:verdict-reason)
   (:import-from #:cl-harness/src/agent/verification-oracle
-                #:verification-oracle)
+                #:verification-oracle
+                #:acceptance-tests-oracle)
   (:import-from #:cl-harness/src/agent/all-of-oracle
                 #:with-acceptance)
   (:import-from #:cl-harness/src/agent/sandbox
@@ -221,9 +222,15 @@ that code on the host (2026-11-30-sandbox-design.md §2.5)."
 
 (defun mission-acceptance-fn (spec)
   "(values ACCEPTANCE-ORACLES-FN API-ORACLE): SPEC's acceptance beyond the test
-system — its contracts, its public API — for the guided dial's gates, or NIL;
-the API oracle, when SPEC keeps an API, for CAPTURE-API-BASELINE."
-  (let* ((contracts (mission-spec-contracts spec))
+system — its acceptance tests by name and its public API in the clean gate, its
+contracts in every gate — for the guided dial's gates, or NIL; the API oracle,
+when SPEC keeps an API, for CAPTURE-API-BASELINE."
+  (let* ((tests (mission-spec-acceptance-tests spec))
+         (tests-oracle (and tests
+                            (make-instance 'acceptance-tests-oracle
+                                           :test-system (mission-spec-test-system spec)
+                                           :tests tests)))
+         (contracts (mission-spec-contracts spec))
          (contracts-fn
            (and contracts
                 (contract-acceptance :spec-system (gethash "spec_system" contracts)
@@ -233,9 +240,10 @@ the API oracle, when SPEC keeps an API, for CAPTURE-API-BASELINE."
                                      :trials (or (gethash "trials" contracts) 100)))))
     (multiple-value-bind (api-fn api-oracle)
         (and (mission-spec-keep-api spec) (api-acceptance (mission-spec-keep-api spec)))
-      (values (and (or contracts-fn api-fn)
+      (values (and (or tests-oracle contracts-fn api-fn)
                    (lambda (mode)
-                     (append (and contracts-fn (funcall contracts-fn mode))
+                     (append (and tests-oracle (eq mode :clean) (list tests-oracle))
+                             (and contracts-fn (funcall contracts-fn mode))
                              (and api-fn (funcall api-fn mode)))))
               api-oracle))))
 

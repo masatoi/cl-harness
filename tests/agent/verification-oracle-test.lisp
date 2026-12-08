@@ -27,7 +27,8 @@
                 #:verdict-reason
                 #:verdict-oracle)
   (:import-from #:cl-harness/src/agent/verification-oracle
-                #:verification-oracle))
+                #:verification-oracle
+                #:acceptance-tests-oracle))
 
 (in-package #:cl-harness/tests/agent/verification-oracle-test)
 
@@ -132,6 +133,38 @@ push-down order (most recent first).")))
                                   environment)))
     (ok (not (member "pool-kill-worker" (tool-calls transport)
                      :test #'string=)))))
+
+(deftest acceptance-tests-pass-only-when-each-ran-by-name
+  ;; A mission's acceptance.tests are checked by name on top of the whole
+  ;; suite (2026-11-30-mission-spec-and-report-design.md §1): a test no file
+  ;; defines must not pass with it (PR #14 review, finding 11).
+  (flet ((verdict (run-tests)
+           (let* ((transport (make-instance 'tool-scripted-transport
+                                            :responses (list (cons "run-tests" run-tests))))
+                  (environment (make-cl-mcp-environment :client (make-mcp-client transport)
+                                                        :condition :runtime-native)))
+             (values (evaluate (make-instance 'acceptance-tests-oracle
+                                              :test-system "s/tests"
+                                              :tests '("s/tests::a-is-two"
+                                                       "s/tests::b-is-three"))
+                               environment)
+                     (cdr (assoc "run-tests" (tool-call-arguments transport)
+                                 :test #'string=))))))
+    (multiple-value-bind (green arguments)
+        (verdict "{\"verdict\":\"pass\",\"passed\":2,\"failed\":0}")
+      (ok (verdict-pass-p green))
+      (ok (eq :acceptance-tests (verdict-oracle green)))
+      (ok (equal "s/tests" (gethash "system" arguments)))
+      (ok (equal '("s/tests::a-is-two" "s/tests::b-is-three") (gethash "tests" arguments))))
+    (let ((unresolved (verdict "{\"verdict\":\"unresolved\",\"passed\":0,\"failed\":1}")))
+      (ng (verdict-pass-p unresolved))
+      (ok (search "unresolved" (verdict-reason unresolved))))
+    (let ((red (verdict (concatenate 'string "{\"verdict\":\"fail\",\"passed\":1,\"failed\":1,"
+                                     "\"failed_tests\":[{\"test_name\":\"B-IS-THREE\"}]}"))))
+      (ng (verdict-pass-p red))
+      (ok (search "B-IS-THREE" (verdict-reason red))))
+    (ng (verdict-pass-p (verdict "{\"verdict\":\"pass\",\"passed\":1,\"failed\":0}"))
+        "one of the two names did not run")))
 
 (deftest denied-action-yields-failed-verdict
   (let ((verdict (evaluate (%oracle)

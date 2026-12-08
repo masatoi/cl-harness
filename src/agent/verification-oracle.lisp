@@ -22,7 +22,9 @@
            #:oracle-system
            #:oracle-test-system
            #:oracle-mode
-           #:oracle-clear-fasls-p))
+           #:oracle-clear-fasls-p
+           #:acceptance-tests-oracle
+           #:oracle-acceptance-tests))
 
 (in-package #:cl-harness/src/agent/verification-oracle)
 
@@ -139,3 +141,52 @@ for big systems unless trials demand it."))
       (make-verdict :oracle (oracle-name oracle) :pass-p nil
                     :reason (format nil "verification error: ~A"
                                     condition)))))
+
+(defclass acceptance-tests-oracle (oracle)
+  ((test-system :initarg :test-system :reader oracle-test-system)
+   (tests :initarg :tests :reader oracle-acceptance-tests
+          :documentation "Qualified deftest names (pkg::name) that must each run
+and pass."))
+  (:documentation "A mission's acceptance tests, run by name (run-tests' tests
+selection) on top of the whole suite (2026-11-30-mission-spec-and-report-design.md
+§1). It passes only when every name ran and passed: cl-mcp answers a name it
+cannot resolve with the verdict unresolved, so a test no file defines fails."))
+
+(defmethod oracle-name ((oracle acceptance-tests-oracle))
+  :acceptance-tests)
+
+(defun %failing-test-names (result)
+  "The test_name of each failed_tests entry of the run-tests RESULT."
+  (let ((failed (and (hash-table-p result) (gethash "failed_tests" result))))
+    (loop for entry in (and (listp failed) failed)
+          for name = (and (hash-table-p entry) (gethash "test_name" entry))
+          when (stringp name)
+            collect name)))
+
+(defmethod evaluate ((oracle acceptance-tests-oracle) environment)
+  (let ((names (oracle-acceptance-tests oracle)))
+    (handler-case
+        (let* ((result (perform-action environment "run-tests"
+                                       (%args "system" (oracle-test-system oracle)
+                                              "tests" names)))
+               (verdict (and (hash-table-p result) (gethash "verdict" result)))
+               (failed (%result-int result "failed"))
+               (passed (%result-int result "passed")))
+          (cond
+            ((%result-error-p result)
+             (make-verdict :oracle :acceptance-tests :pass-p nil
+                           :reason (format nil "run-tests failed: ~A"
+                                           (or (%result-text result) "(no detail)"))))
+            ((and (equal verdict "pass") (eql failed 0) passed (>= passed (length names)))
+             (make-verdict :oracle :acceptance-tests :pass-p t
+                           :reason (format nil "~D acceptance test~:P passed by name"
+                                           (length names))))
+            (t
+             (make-verdict :oracle :acceptance-tests :pass-p nil
+                           :reason (format nil "acceptance tests by name: verdict ~A, ~A of ~D ~
+passed~@[, failing ~{~A~^, ~}~]"
+                                           (or verdict "none") (or passed "?") (length names)
+                                           (%failing-test-names result))))))
+      (error (condition)
+        (make-verdict :oracle :acceptance-tests :pass-p nil
+                      :reason (format nil "acceptance tests by name: ~A" condition))))))
