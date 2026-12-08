@@ -327,7 +327,8 @@ directory for missions; both removed afterwards."
   ;; One step's test_file took its whole directory off the read-only mounts,
   ;; and with it every earlier step's acceptance test (PR #14 review, finding
   ;; 3). Each entry of that directory is mounted instead, down to the test
-  ;; file, which the authoring phase creates.
+  ;; file, which the authoring phase creates. A file created there later is
+  ;; under no mount (%READ-ONLY-PATHS; PR #14 re-review).
   (with-project (project state)
     (let ((worktree (prepare-mission-worktree (%spec project) :state-root state
                                                               :stamp "20261130-000006"))

@@ -307,9 +307,11 @@ the budget could not be kept"
   "(values PROTECTED EXEMPT): SPEC's protected directories, and the files under
 them it may still write: for a :tdd mission its test file, which the authoring
 phase writes (guided's own veto keeps the fix phase off test files;
-2026-11-30-mission-plan-design.md §1). Every other file under the test file's
-directory stays protected: an earlier plan step's acceptance tests among them
-(PR #14 review, finding 3)."
+2026-11-30-mission-plan-design.md §1). The patch guard still refuses every
+other file under the test file's directory, an earlier plan step's acceptance
+tests among them (PR #14 review, finding 3). In a sandbox the read-only mounts
+cover only the files there when the container starts (%READ-ONLY-PATHS): a file
+code run in the container creates there later is not protected."
   (values (mission-spec-protected spec)
           (and (eq :tdd (mission-spec-kind spec))
                (list (mission-spec-test-file spec)))))
@@ -324,7 +326,9 @@ directory stays protected: an earlier plan step's acceptance tests among them
 protected directories PROTECTED but the files EXEMPT: a directory that holds
 none of EXEMPT is mounted whole; one that holds one is not, so that the file can
 be written (it need not exist yet), but each entry under it is, down to the
-exempt file."
+exempt file. Those are the entries there now: a file created later in such a
+directory is under no mount, so only the patch guard keeps it out, and only
+from patch tools (PR #14 re-review)."
   (let ((root (uiop:ensure-directory-pathname
                (if (stringp root) (uiop:parse-native-namestring root) root)))
         (exempt (mapcar #'%path-names exempt)))
