@@ -38,7 +38,9 @@
                 #:finding-text)
   (:import-from #:cl-harness/src/agent/spec-ledger
                 #:contract-results
+                #:contracts-verified-p
                 #:contract-result-name
+                #:contract-result-status
                 #:contract-result-verified
                 #:contract-result-seed)
   (:import-from #:cl-harness/src/agent/localization
@@ -167,64 +169,104 @@ contract, a review), as {oracle, pass, reason}."
             (setf (gethash (event-seq event) errors) (%clip text 300))))))))
 
 (defun %last-green-seq (events)
-  "The seq of the last run-tests that ran tests and failed none, or NIL."
-  (let ((seq nil))
+  "The seq of the last run-tests that ran the whole test system (no test or
+tests selection) and failed none, or NIL: a scoped run that passes says nothing
+of the rest of the suite."
+  (let ((seq nil)
+        (scoped nil))
     (dolist (event events seq)
-      (when (eq :observation (event-type event))
-        (let* ((payload (event-payload event))
-               (result (gethash "result" payload)))
-          (when (and (equal "run-tests" (gethash "tool" payload))
-                     (hash-table-p result)
-                     (not (run-tests-no-signal-reason result))
-                     (eql 0 (gethash "failed" result))
-                     (integerp (gethash "passed" result))
-                     (plusp (gethash "passed" result)))
-            (setf seq (event-seq event))))))))
+      (let ((payload (event-payload event)))
+        (when (equal "run-tests" (gethash "tool" payload))
+          (case (event-type event)
+            (:action
+             (let ((arguments (gethash "arguments" payload)))
+               (setf scoped (and (hash-table-p arguments)
+                                 (or (gethash "test" arguments) (gethash "tests" arguments))
+                                 t))))
+            (:observation
+             (let ((result (gethash "result" payload)))
+               (when (and (not scoped)
+                          (hash-table-p result)
+                          (not (run-tests-no-signal-reason result))
+                          (eql 0 (gethash "failed" result))
+                          (integerp (gethash "passed" result))
+                          (plusp (gethash "passed" result)))
+                 (setf seq (event-seq event)))))))))))
 
 (defun %bare-test-name (name)
   (let ((colon (search "::" name :from-end t)))
     (if colon (subseq name (+ colon 2)) name)))
 
 (defun %acceptance-tests (spec clean-gate failures)
-  "Each of SPEC's acceptance tests and what the log says of it."
+  "Each of SPEC's acceptance tests and what the log says of it. It passed only
+when the clean gate's check by name (the acceptance-tests oracle) passed: the
+gate's run of the whole suite does not say which tests it ran."
   (when spec
-    (mapcar (lambda (name)
-              (%hash "name" name
-                     "result"
-                     (cond ((find (%bare-test-name name) failures
-                                  :key (lambda (failure)
-                                         (or (failure-record-test-name failure) ""))
-                                  :test #'string-equal)
-                            "failing")
-                           ((and clean-gate (gethash "pass" clean-gate))
-                            "passed in the clean gate")
-                           (t "not verified in a clean image"))))
-            (mission-spec-acceptance-tests spec))))
+    (let ((check (and clean-gate
+                      (find "acceptance-tests" (gethash "checks" clean-gate)
+                            :key (lambda (check) (gethash "oracle" check))
+                            :test #'equal))))
+      (mapcar (lambda (name)
+                (%hash "name" name
+                       "result"
+                       (cond ((and check (gethash "pass" check))
+                              "passed by name in the clean gate")
+                             ((find (%bare-test-name name) failures
+                                    :key (lambda (failure)
+                                           (or (failure-record-test-name failure) ""))
+                                    :test #'string-equal)
+                              "failing")
+                             (check "did not pass by name in the clean gate")
+                             (t "not run by name in a clean image"))))
+              (mission-spec-acceptance-tests spec)))))
 
 (defun %contracts (world-model)
-  (let ((spec (world-model-projection world-model :spec)))
-    (and spec
+  "Every contract and property the log checked, oldest first, as {name, verified,
+seed, stale}: verified only when its latest result passed with verification
+after the latest successful patch (CONTRACTS-VERIFIED-P); stale when it passed
+so before that patch, which a later change may have broken."
+  (let ((ledger (world-model-projection world-model :spec)))
+    (and ledger
          (mapcar (lambda (result)
-                   (%hash "name" (contract-result-name result)
-                          "verified" (and (contract-result-verified result) t)
-                          "seed" (contract-result-seed result)))
-                 (reverse (contract-results spec))))))
+                   (let* ((name (contract-result-name result))
+                          (verified (contracts-verified-p ledger (list name)))
+                          (passed (and (equal "passed" (contract-result-status result))
+                                       (contract-result-verified result))))
+                     (%hash "name" name
+                            "verified" (and verified t)
+                            "seed" (contract-result-seed result)
+                            "stale" (and passed (not verified) t))))
+                 (reverse (contract-results ledger))))))
 
-(defun %gaps (spec clean-gate world-model)
-  "What the mission was asked to verify and did not (design §3)."
-  (let ((gaps '())
-        (contracts (%contracts world-model)))
+(defun %gaps (spec clean-gate acceptance-tests contracts)
+  "What the mission was asked to verify and did not (design §3): the clean gate;
+each of ACCEPTANCE-TESTS (%ACCEPTANCE-TESTS) not passed by name in it; each of
+CONTRACTS (%CONTRACTS) not verified after the last change, and each contract
+SPEC names that no check reached; the public API when it was not compared."
+  (let ((gaps '()))
     (cond ((null clean-gate)
            (push "the clean gate (kill the worker, load afresh, run the test system) never ran"
                  gaps))
           ((not (gethash "pass" clean-gate))
            (push (format nil "the clean gate failed: ~A" (gethash "reason" clean-gate)) gaps)))
+    (dolist (test acceptance-tests)
+      (unless (equal "passed by name in the clean gate" (gethash "result" test))
+        (push (format nil "acceptance test ~A: ~A" (gethash "name" test) (gethash "result" test))
+              gaps)))
+    (dolist (contract contracts)
+      (unless (gethash "verified" contract)
+        (push (format nil (if (gethash "stale" contract)
+                              "contract ~A was last verified before the last change"
+                              "contract ~A is not verified")
+                      (gethash "name" contract))
+              gaps)))
     (when spec
-      (when (and (mission-spec-contracts spec) (null contracts))
-        (push "the acceptance contracts were never checked" gaps))
-      (dolist (contract contracts)
-        (unless (gethash "verified" contract)
-          (push (format nil "contract ~A is not verified" (gethash "name" contract)) gaps)))
+      (let ((requested (mission-spec-contracts spec)))
+        (dolist (name (and requested (append (gethash "functions" requested)
+                                             (gethash "properties" requested))))
+          (unless (find name contracts :key (lambda (contract) (gethash "name" contract))
+                                       :test #'string-equal)
+            (push (format nil "contract ~A was never checked" name) gaps))))
       (when (and (mission-spec-keep-api spec)
                  (not (and clean-gate
                            (find "api" (gethash "checks" clean-gate)
@@ -333,6 +375,8 @@ green is reported as a gap. A handoff (§4) is added unless STATUS is :done."
          (verification (world-model-projection world-model :verification))
          (clean-gate (%last-clean-gate events))
          (failures (and verification (active-failures verification)))
+         (acceptance-tests (%acceptance-tests spec clean-gate failures))
+         (contracts (%contracts world-model))
          (errors (%observation-errors events))
          (report (make-hash-table :test #'equal)))
     (setf (gethash "mission" report)
@@ -348,10 +392,10 @@ green is reported as a gap. A handoff (§4) is added unless STATUS is :done."
                  "isolation" (%isolation events))
           (gethash "verification" report)
           (%hash "clean_gate" clean-gate
-                 "acceptance_tests" (%acceptance-tests spec clean-gate failures)
-                 "contracts" (%contracts world-model)
+                 "acceptance_tests" acceptance-tests
+                 "contracts" contracts
                  "oracles" (%other-oracles events))
-          (gethash "gaps" report) (%gaps spec clean-gate world-model)
+          (gethash "gaps" report) (%gaps spec clean-gate acceptance-tests contracts)
           (gethash "changes" report) (%changes world-model errors nil))
     (unless (eq status :done)
       (setf (gethash "handoff" report)
@@ -413,9 +457,10 @@ handoff when the mission did not finish."
       (dolist (test (gethash "acceptance_tests" verification))
         (format out "- acceptance test ~A: ~A~%" (gethash "name" test) (gethash "result" test)))
       (dolist (contract (gethash "contracts" verification))
-        (format out "- contract ~A: ~:[not verified~;verified~]~@[ (seed ~A)~]~%"
+        (format out "- contract ~A: ~:[not verified~;verified~]~@[ (seed ~A)~]~
+~:[~; — last verified before the last change~]~%"
                 (gethash "name" contract) (gethash "verified" contract)
-                (gethash "seed" contract)))
+                (gethash "seed" contract) (gethash "stale" contract)))
       (dolist (oracle (gethash "oracles" verification))
         (format out "- ~A: ~:[FAIL~;PASS~]~@[ — ~A~]~%" (gethash "oracle" oracle)
                 (gethash "pass" oracle) (gethash "reason" oracle)))

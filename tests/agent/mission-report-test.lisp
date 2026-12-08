@@ -47,6 +47,28 @@
        (emit-event ,log :run-start (%hash "goal" "Evict the oldest entry.\nDetails."))
        ,@body)))
 
+(defparameter +contract-spec+
+  (parse-mission-spec
+   (parse-json "{\"id\": \"clamp\", \"goal\": \"g\", \"project\": \"/p\", \"system\": \"app\",
+                 \"test_system\": \"app/tests\",
+                 \"acceptance\": {\"contracts\": {
+                   \"spec_system\": \"app/specs\",
+                   \"functions\": [\"app::clamp\", \"app::other\"]}}}")))
+
+(defun %clean-gate (log &rest checks)
+  "A clean gate oracle result in LOG whose parts are CHECKS, (ORACLE PASS) each."
+  (emit-event log :oracle-result
+              (%hash "oracle" "clean-verification" "pass" (every #'second checks) "reason" "r"
+                     "evidence" (%hash "children"
+                                       (mapcar (lambda (check)
+                                                 (%hash "oracle" (first check)
+                                                        "pass" (second check) "reason" "r"))
+                                               checks)))))
+
+(defun %result-of (report)
+  (mapcar (lambda (test) (gethash "result" test))
+          (gethash "acceptance_tests" (gethash "verification" report))))
+
 (deftest a-done-mission-reports-its-clean-gate-and-changes
   (with-log (log path)
     (%call log "run-tests" (%hash "system" "app/tests") +red-run+)
@@ -55,8 +77,7 @@
                                        "content" "(defun evict ())")
            (%hash "content" (list (%hash "type" "text" "text" "ok"))))
     (%call log "run-tests" (%hash "system" "app/tests") +green-run+)
-    (emit-event log :oracle-result (%hash "oracle" "clean-verification" "pass" t
-                                          "reason" "10 tests passed (clean image)"))
+    (%clean-gate log '("clean-verification" t) '("acceptance-tests" t))
     (let* ((report (build-mission-report path :spec +spec+ :status :done
                                               :reason "clean verification green" :seconds 42))
            (mission (gethash "mission" report))
@@ -66,7 +87,7 @@
       (ok (equal "done" (gethash "status" mission)))
       (ok (= 3 (gethash "actions" mission)))
       (ok (eq t (gethash "pass" (gethash "clean_gate" verification))))
-      (ok (equal '("passed in the clean gate")
+      (ok (equal '("passed by name in the clean gate")
                  (mapcar (lambda (test) (gethash "result" test))
                          (gethash "acceptance_tests" verification))))
       (ok (null (gethash "gaps" report)))
@@ -76,6 +97,75 @@
                                  (gethash "operation" change) (gethash "ok" change)))
                          (gethash "changes" report))))
       (ok (null (gethash "handoff" report))))))
+
+(deftest the-report-claims-only-what-the-log-shows
+  ;; PR #14 review, finding 11: a check counts as passed only when a result
+  ;; that targeted it says so, after the last change; the rest are gaps
+  (testing "an acceptance test the clean gate did not run by name"
+    (with-log (log path)
+      (%clean-gate log '("clean-verification" t))
+      (let ((report (build-mission-report path :spec +spec+ :status :done)))
+        (ok (equal '("not run by name in a clean image") (%result-of report)))
+        (ok (find (format nil "acceptance test app/tests::evicts-the-oldest-entry: ~
+not run by name in a clean image")
+                  (gethash "gaps" report) :test #'equal)))))
+  (testing "an acceptance test whose check by name failed"
+    (with-log (log path)
+      (%clean-gate log '("clean-verification" t) '("acceptance-tests" nil))
+      (let ((report (build-mission-report path :spec +spec+ :status :failed)))
+        (ok (equal '("did not pass by name in the clean gate") (%result-of report)))
+        (ok (find (format nil "acceptance test app/tests::evicts-the-oldest-entry: ~
+did not pass by name in the clean gate")
+                  (gethash "gaps" report) :test #'equal)))))
+  (testing "a contract verified before the last change, and one never checked"
+    (with-log (log path)
+      (%call log "spec-check-batch" (%hash "functions" (list "app::clamp"))
+             (%hash "status" "completed" "verified" t
+                    "results" (list (%hash "name" "APP::CLAMP" "status" "passed" "verified" t
+                                           "seed" "42" "definition_digest" "d"))))
+      (%call log "lisp-edit-form" (%hash "file_path" "src/clamp.lisp" "form_type" "defun"
+                                         "form_name" "clamp" "operation" "replace"
+                                         "content" "(defun clamp (x) x)")
+             (%hash "content" (list (%hash "type" "text" "text" "ok"))))
+      (let* ((report (build-mission-report path :spec +contract-spec+ :status :parked
+                                                :reason "gave up"))
+             (contract (first (gethash "contracts" (gethash "verification" report))))
+             (gaps (gethash "gaps" report)))
+        (ok (equal "APP::CLAMP" (gethash "name" contract)))
+        (ng (gethash "verified" contract))
+        (ok (find "contract APP::CLAMP was last verified before the last change" gaps
+                  :test #'equal))
+        (ok (find "contract app::other was never checked" gaps :test #'equal))
+        (ok (search (format nil "- contract APP::CLAMP: not verified (seed 42) — ~
+last verified before the last change")
+                    (render-mission-report report))))))
+  (testing "a contract checked again after the last change is verified"
+    (with-log (log path)
+      (%call log "lisp-edit-form" (%hash "file_path" "src/clamp.lisp" "form_type" "defun"
+                                         "form_name" "clamp" "operation" "replace"
+                                         "content" "(defun clamp (x) x)")
+             (%hash "content" (list (%hash "type" "text" "text" "ok"))))
+      (%call log "spec-check-batch" (%hash "functions" (list "app::clamp" "app::other"))
+             (%hash "status" "completed" "verified" t
+                    "results" (list (%hash "name" "APP::CLAMP" "status" "passed" "verified" t
+                                           "seed" "42" "definition_digest" "d")
+                                    (%hash "name" "APP::OTHER" "status" "passed" "verified" t
+                                           "seed" "42" "definition_digest" "e"))))
+      (let ((report (build-mission-report path :spec +contract-spec+ :status :parked
+                                               :reason "gave up")))
+        (ok (every (lambda (contract) (gethash "verified" contract))
+                   (gethash "contracts" (gethash "verification" report))))
+        (ng (find-if (lambda (gap) (search "contract" gap)) (gethash "gaps" report))))))
+  (testing "a scoped run that passes is not a green test run"
+    (with-log (log path)
+      (%call log "run-tests" (%hash "system" "app/tests") +red-run+)
+      (%call log "run-tests"
+             (%hash "system" "app/tests" "test" "app/tests::evicts-the-oldest-entry")
+             (%hash "verdict" "pass" "passed" 1 "failed" 0))
+      (ok (null (gethash "last_green_seq"
+                         (gethash "handoff" (build-mission-report path :spec +spec+
+                                                                       :status :parked
+                                                                       :reason "gave up"))))))))
 
 (deftest a-parked-mission-hands-off-what-it-knows
   (with-log (log path)
