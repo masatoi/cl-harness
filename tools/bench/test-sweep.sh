@@ -9,7 +9,11 @@
 #    (sweep.sh before PR #14's review, finding 15): aggregate.py does not call
 #    it redone, lists it as missing, and leaves its repetition out of the mean.
 # 3. The endpoint drops after every run: the sweep stops, exit 2, after the
-#    same run is invalid three times in a row, and runs nothing after it.
+#    same run is invalid three times in a row, and runs nothing after it;
+#    aggregate.py counts one invalid run, not three (PR #14 re-review).
+# 4. The endpoint drops after the first two runs: the same run is invalid
+#    twice, then redone; aggregate.py counts one run redone, with its two
+#    attempts, not two runs.
 #
 # BENCH-DIR (default: this script's directory) is the tools/bench of the
 # checkout to test. Snapshots and results go to a temporary directory.
@@ -31,11 +35,13 @@ if [ -f "$STUB_STATE/down" ]; then rm -f "$STUB_STATE/down"; exit 7; fi
 echo '{"data":[{"id":"stub-model"}]}'
 SH
 # A run writes a DONE metadata.json; under STUB_DOWN=first the first run takes
-# the endpoint down as it ends, under STUB_DOWN=always every run does.
+# the endpoint down as it ends, under STUB_DOWN=twice the first two do, under
+# STUB_DOWN=always every run does.
 cat > "$work/bin/ros" <<'SH'
 #!/usr/bin/env bash
 n=$(cat "$STUB_STATE/calls" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$STUB_STATE/calls"
-if [ "$STUB_DOWN" = always ] || { [ "$STUB_DOWN" = first ] && [ $n -eq 1 ]; }; then
+if [ "$STUB_DOWN" = always ] || { [ "$STUB_DOWN" = first ] && [ $n -eq 1 ]; } \
+   || { [ "$STUB_DOWN" = twice ] && [ $n -le 2 ]; }; then
   touch "$STUB_STATE/down"
 fi
 python3 - "$CLH_BENCH_RUN_DIR/metadata.json" "$(basename "$CLH_BENCH_FIXTURE")" \
@@ -92,6 +98,20 @@ check "3: it says which run was invalid three times" \
       has "001-a r1 was invalid 3 times in a row" "$out"
 check "3: each invalid attempt is kept" test "$(ls "$e2/invalid" | wc -l)" -eq 3
 check "3: nothing after it ran" test ! -e "$e2/runs/002-b-r1"
+report=$(python3 "$bench/aggregate.py" "$e2")
+check "3: aggregate counts one invalid run, with its attempts" \
+      has "1 invalid (infrastructure; 0 redone; 3 attempts)" "$report"
+
+rm -f "$STUB_STATE/calls"
+export STUB_DOWN=twice
+sweep e3
+e3=$work/out/e3
+report=$(python3 "$bench/aggregate.py" "$e3")
+check "4: the sweep ends with exit 0" test "$rc" -eq 0
+check "4: both invalid attempts are kept" test "$(ls "$e3/invalid" | wc -l)" -eq 2
+check "4: aggregate counts one run redone, with its two attempts" \
+      has "1 invalid (infrastructure; 1 redone; 2 attempts)" "$report"
+check "4: aggregate lists nothing missing" test -z "$(grep -F missing <<<"$report")"
 
 if [ $failed -ne 0 ]; then
   echo "--- last sweep output"; echo "$out"

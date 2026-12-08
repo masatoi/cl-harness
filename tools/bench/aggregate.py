@@ -10,9 +10,10 @@ an integrity violation (invariant I3) and is listed separately.
 
 The runs the experiment set out to make are its manifest's fixtures times its
 repetitions. A run sweep.sh judged invalid (the endpoint down, or serving
-another model, after it) counts as redone only when a valid run of the same
-fixture and repetition is there; any run still missing is listed, and the mean
-per repetition is taken over complete repetitions only.
+another model, after it) counts once however many of its attempts were, with
+those attempts named when they outnumber such runs, and as redone only when a
+valid run of the same fixture and repetition is there; any run still missing
+is listed, and the mean per repetition is taken over complete repetitions only.
 
 --compare pairs fixtures between BASE and EXP by DONE rate (D count over the
 repetitions present in both) and reports improved / worsened / unchanged with
@@ -97,7 +98,8 @@ def report(exp_dir, base_dir=None):
     fixtures, reps = expected_grid(manifest, runs, invalid)
     missing = [(f, r) for r in reps for f in fixtures if (f, r) not in runs]
     complete = [r for r in reps if all((f, r) in runs for f in fixtures)]
-    redone = sum(1 for key in invalid if key in runs)
+    invalid_runs = set(invalid)  # one run may have been invalid more than once
+    redone = sum(1 for key in invalid_runs if key in runs)
     out = []
     title = manifest.get("experiment", os.path.basename(exp_dir.rstrip("/")))
     out.append(f"## {title}\n")
@@ -113,8 +115,9 @@ def report(exp_dir, base_dir=None):
                 manifest.get("cl_mcp", {}).get("sha", "?")[:9],
                 manifest.get("cl_spec", {}).get("sha", "?")[:9],
                 manifest.get("model")))
-    out.append(f"- runs: {len(runs)} valid of {len(fixtures) * len(reps)}; {len(invalid)} invalid "
-               f"(infrastructure; {redone} redone)")
+    attempts = "" if len(invalid) == len(invalid_runs) else f"; {len(invalid)} attempts"
+    out.append(f"- runs: {len(runs)} valid of {len(fixtures) * len(reps)}; {len(invalid_runs)} "
+               f"invalid (infrastructure; {redone} redone{attempts})")
     if missing:
         out.append("- missing runs (not counted): "
                    + ", ".join(f"{f} r{r}" for f, r in missing))
