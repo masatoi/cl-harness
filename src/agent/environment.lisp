@@ -101,6 +101,11 @@ container). Safe to call more than once.")
                     :documentation "Directories (relative to PROJECT-ROOT, or
 absolute) no patch tool may write under: the frozen oracles of a fix
 mission, e.g. its contract (spec) files.")
+   (exempt-paths :initarg :exempt-paths :initform nil
+                 :reader environment-exempt-paths
+                 :documentation "Files (relative to PROJECT-ROOT, or absolute) under a
+protected directory that patch tools may still write: a tdd mission's test file,
+which its authoring phase writes while the rest of tests/ stays frozen.")
    (allowed-paths :initarg :allowed-paths :initform nil
                   :reader environment-allowed-paths
                   :documentation "Globs (relative to PROJECT-ROOT; * within one
@@ -430,17 +435,23 @@ when PATH is relative, ROOT is NIL and PATH names nothing (\"\", \".\")."
 
 (defun %protected-target (env tool-name arguments)
   "(PATH . PROTECTED-DIRECTORY) when TOOL-NAME is a patch tool whose target
-path lies under one of ENV's protected directories, else NIL."
+path lies under one of ENV's protected directories and is none of its exempt
+files, else NIL."
   (when (and (environment-protected-paths env)
              (member tool-name +patch-tool-names+ :test #'string=))
-    (let ((path (or (gethash "file_path" arguments) (gethash "path" arguments))))
+    (let ((path (or (gethash "file_path" arguments) (gethash "path" arguments)))
+          (root (environment-project-root env)))
       (when (stringp path)
-        (let ((target (%resolve-under path (environment-project-root env))))
-          (loop for protected in (environment-protected-paths env)
-                for directory = (%resolve-under protected (environment-project-root env))
-                when (and target directory
-                          (uiop:subpathp target (uiop:ensure-directory-pathname directory)))
-                  return (cons path protected)))))))
+        (let ((target (%resolve-under path root)))
+          (unless (or (null target)
+                      (some (lambda (exempt)
+                              (uiop:pathname-equal target (%resolve-under exempt root)))
+                            (environment-exempt-paths env)))
+            (loop for protected in (environment-protected-paths env)
+                  for directory = (%resolve-under protected root)
+                  when (and directory
+                            (uiop:subpathp target (uiop:ensure-directory-pathname directory)))
+                    return (cons path protected))))))))
 
 (defun %segment-match-p (pattern segment)
   "True when one path SEGMENT matches PATTERN, where * is any run of characters
@@ -549,7 +560,7 @@ with (~A ...)~]" wanted (gethash "form_name" arguments) head)))))))
                                      rules event-log
                                      (request-timeout 60)
                                      tool-groups project-root protected-paths
-                                     allowed-paths cleanup)
+                                     exempt-paths allowed-paths cleanup)
   "Build a CL-MCP-ENVIRONMENT.
 
 CLIENT, when supplied, is an already-constructed MCP-CLIENT (tests
@@ -562,8 +573,9 @@ CONDITION's built-in rules — or explicit RULES, e.g. a policy pack's
 cl-mcp's opt-in tool groups to enable in the spawned server (\"cl-spec\" for
 the contract tools). PROTECTED-PATHS lists directories (relative to
 PROJECT-ROOT, or absolute) that patch tools are refused under, before
-dispatch; ALLOWED-PATHS, globs relative to PROJECT-ROOT, are the only places
-patch tools may write when given (a mission spec's scope). CLEANUP, a
+dispatch, but for the files of EXEMPT-PATHS (a tdd mission's test file);
+ALLOWED-PATHS, globs relative to PROJECT-ROOT, are the only places patch tools
+may write when given (a mission spec's scope). CLEANUP, a
 function of no arguments, runs once when the environment is closed, after its
 client — and at once, after the client is closed, when the server does not
 get through the handshake (a sandbox's container must not outlive either)."
@@ -588,6 +600,7 @@ get through the handshake (a sandbox's container must not outlive either)."
                                               :event-log event-log
                                               :project-root project-root
                                               :protected-paths protected-paths
+                                              :exempt-paths exempt-paths
                                               :allowed-paths allowed-paths
                                               :cleanup cleanup))))
       (unless environment

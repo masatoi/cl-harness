@@ -320,6 +320,35 @@ directory for missions; both removed afterwards."
                    (%mission-stdio-command (%spec project) root nil nil))
             "without a sandbox, cl-mcp runs on the host as before")))))
 
+(deftest a-tdd-sandbox-keeps-the-other-tests-read-only
+  ;; One step's test_file took its whole directory off the read-only mounts,
+  ;; and with it every earlier step's acceptance test (PR #14 review, finding
+  ;; 3). Each entry of that directory is mounted instead, down to the test
+  ;; file, which the authoring phase creates.
+  (with-project (project state)
+    (let ((worktree (prepare-mission-worktree (%spec project) :state-root state
+                                                              :stamp "20261130-000006"))
+          (spec (%spec project "\"kind\": \"tdd\"" "\"source_file\": \"src/a.lisp\""
+                       "\"test_file\": \"tests/unit/a-test.lisp\""
+                       "\"test_package\": \"s/tests/a-test\"")))
+      (dolist (file '("tests/core-test.lisp" "tests/unit/b-test.lisp" "tests/fixtures/data.txt"))
+        (let ((path (merge-pathnames file worktree)))
+          (ensure-directories-exist path)
+          (with-open-file (out path :direction :output :if-exists :supersede)
+            (write-line "x" out))))
+      (let ((root (uiop:native-namestring worktree)))
+        (multiple-value-bind (argv read-only)
+            (%mission-stdio-command spec root (make-sandbox :image "clh:test" :user "1:1")
+                                    "clh-fix-a-1")
+          (ok (equal '(".git" "tests/core-test.lisp" "tests/fixtures" "tests/unit/b-test.lisp")
+                     (sort (copy-list read-only) #'string<)))
+          (ng (find (format nil "type=bind,src=~Atests,dst=~:*~Atests,readonly" root) argv
+                    :test #'equal)
+              "tests/ itself stays writable: the test file is created there")
+          (let ((core (format nil "~Atests/core-test.lisp" root)))
+            (ok (find (format nil "type=bind,src=~A,dst=~:*~A,readonly" core) argv
+                      :test #'equal))))))))
+
 (defclass closing-transport (red-transport)
   ((closed :initform nil :accessor transport-closed-p))
   (:documentation "A red cl-mcp that remembers being closed."))
@@ -730,10 +759,14 @@ exporting EXPORTS."))
       (ok (eq :tdd (policy-mode policy)))
       (ok (equal "tests/a-test.lisp" (policy-test-file policy)))
       (ok (typep (policy-fix-policy policy) 'guided-policy) "the fix phase is guided")
-      (testing "the test file's directory is not protected: the author writes there"
-        (ok (equal '("specs/") (%mission-protected-paths spec))))
-      (testing "a fix mission keeps its protections"
-        (ok (equal '("tests/") (%mission-protected-paths (%spec project)))))
+      (testing "the test file alone is writable: its directory stays protected"
+        (multiple-value-bind (protected exempt) (%mission-protected-paths spec)
+          (ok (equal '("tests/" "specs/") protected))
+          (ok (equal '("tests/a-test.lisp") exempt))))
+      (testing "a fix mission keeps its protections and exempts nothing"
+        (multiple-value-bind (protected exempt) (%mission-protected-paths (%spec project))
+          (ok (equal '("tests/") protected))
+          (ok (null exempt))))
       (ok (typep (%mission-policy (%spec project) (lambda (prompt) prompt) nil nil) 'guided-policy))
       (ok (handler-case (progn (%mission-policy spec (lambda (prompt) prompt) nil nil) nil)
             (error (condition) (search "provider" (princ-to-string condition))))

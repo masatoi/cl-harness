@@ -198,6 +198,29 @@ splices the scripted fragment for the request's method."))
         (ng (refusal "src/./cache.lisp"))
         (ng (refusal "src/lru/../cache.lisp"))))))
 
+(deftest an-exempt-file-under-a-protected-directory-may-be-written
+  ;; A tdd mission's test file: its authoring phase writes it, while every
+  ;; other file under tests/ stays frozen (PR #14 review, finding 3).
+  (with-log-path (path)
+    (let* ((log (open-event-log path))
+           (env (make-cl-mcp-environment
+                 :client (make-mcp-client (make-instance 'scripted-transport
+                                                         :script *base-script*))
+                 :event-log log :project-root "/proj/"
+                 :protected-paths '("tests/") :exempt-paths '("tests/a-test.lisp"))))
+      (flet ((refusal (file)
+               (handler-case
+                   (progn (perform-action env "lisp-edit-form"
+                                          (alexandria:plist-hash-table
+                                           (list "file_path" file) :test #'equal))
+                          nil)
+                 (action-not-allowed (c) (princ-to-string c)))))
+        (ng (refusal "tests/a-test.lisp"))
+        (ng (refusal "./tests/a-test.lisp"))
+        (ng (refusal "/proj/tests/a-test.lisp"))
+        (ok (search "protected" (refusal "tests/core-test.lisp")))
+        (ok (search "protected" (refusal "tests/a-test.lisp.bak")))))))
+
 (deftest tool-groups-ride-the-spawn-command
   (let ((with (cl-harness/src/agent/environment::%spawn-command '("ros" "run") '("cl-spec")))
         (without (cl-harness/src/agent/environment::%spawn-command '("ros" "run") nil)))

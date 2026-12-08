@@ -286,19 +286,56 @@ the budget could not be kept"
                                    model))))))
 
 (defun %mission-protected-paths (spec)
-  "SPEC's protected directories; for a :tdd mission, without those that hold its
-test file: the authoring phase writes the tests there, and guided's own veto
-keeps the fix phase off test files (2026-11-30-mission-plan-design.md §1)."
-  (let ((protected (mission-spec-protected spec)))
-    (if (eq :tdd (mission-spec-kind spec))
-        (let ((test-file (mission-spec-test-file spec)))
-          (remove-if (lambda (directory)
-                       (uiop:string-prefix-p (if (uiop:string-suffix-p directory "/")
-                                                 directory
-                                                 (concatenate 'string directory "/"))
-                                             test-file))
-                     protected))
-        protected)))
+  "(values PROTECTED EXEMPT): SPEC's protected directories, and the files under
+them it may still write: for a :tdd mission its test file, which the authoring
+phase writes (guided's own veto keeps the fix phase off test files;
+2026-11-30-mission-plan-design.md §1). Every other file under the test file's
+directory stays protected: an earlier plan step's acceptance tests among them
+(PR #14 review, finding 3)."
+  (values (mission-spec-protected spec)
+          (and (eq :tdd (mission-spec-kind spec))
+               (list (mission-spec-test-file spec)))))
+
+(defun %path-names (path)
+  "PATH (relative, / separators) as its names, without empty and . ones."
+  (remove-if (lambda (name) (member name '("" ".") :test #'string=))
+             (uiop:split-string path :separator "/")))
+
+(defun %read-only-paths (root protected exempt)
+  "The paths, relative to ROOT (a directory), to mount read-only for the
+protected directories PROTECTED but the files EXEMPT: a directory that holds
+none of EXEMPT is mounted whole; one that holds one is not, so that the file can
+be written (it need not exist yet), but each entry under it is, down to the
+exempt file."
+  (let ((root (uiop:ensure-directory-pathname
+               (if (stringp root) (uiop:parse-native-namestring root) root)))
+        (exempt (mapcar #'%path-names exempt)))
+    (labels ((joined (names) (format nil "~{~A~^/~}" names))
+             (exempt-p (names) (member names exempt :test #'equal))
+             (holds-p (names)
+               (some (lambda (file)
+                       (and (> (length file) (length names)) (every #'string= names file)))
+                     exempt))
+             (entry-name (entry)
+               (if (uiop:directory-pathname-p entry)
+                   (car (last (pathname-directory entry)))
+                   (file-namestring entry)))
+             (expand (names)
+               (let ((directory (uiop:ensure-directory-pathname
+                                 (uiop:merge-pathnames* (uiop:parse-unix-namestring (joined names))
+                                                        root))))
+                 (loop for entry in (append (uiop:subdirectories directory)
+                                            (uiop:directory-files directory))
+                       for entry-names = (append names (list (entry-name entry)))
+                       unless (exempt-p entry-names)
+                         if (and (uiop:directory-pathname-p entry) (holds-p entry-names))
+                           append (expand entry-names)
+                         else collect (joined entry-names)))))
+      (loop for path in protected
+            for names = (%path-names path)
+            unless (exempt-p names)
+              if (holds-p names) append (expand names)
+              else collect path))))
 
 (defun %isolation-level (name where)
   "The isolation level NAME (\"required\", \"preferred\" or \"none\") spells; WHERE
@@ -350,14 +387,17 @@ builds the image)" reason)))
   "(values ARGV READ-ONLY): the argv of SPEC's stdio cl-mcp rooted at ROOT (a
 native directory namestring). Without SANDBOX it runs on the host. With one it
 runs in SANDBOX's container NAME, with the worktree's .git and SPEC's protected
-paths (%MISSION-PROTECTED-PATHS) read-only: READ-ONLY lists those of them that
-exist, so are mounted so."
+paths (%MISSION-PROTECTED-PATHS) read-only, but for the files the mission may
+write (%READ-ONLY-PATHS): READ-ONLY lists those of them that exist, so are
+mounted so."
   (let ((root-variable (format nil "MCP_PROJECT_ROOT=~A" root)))
     (if sandbox
         (multiple-value-bind (argv mounted)
             (sandbox-stdio-command sandbox root
                                    :name name
-                                   :read-only (cons ".git" (%mission-protected-paths spec))
+                                   :read-only (cons ".git"
+                                                    (multiple-value-call #'%read-only-paths
+                                                      root (%mission-protected-paths spec)))
                                    :labels (list (format nil "cl-harness.mission=~A"
                                                          (mission-spec-id spec))))
           (values (list* "env" root-variable argv) mounted))
@@ -421,6 +461,7 @@ goes to LOG first, with what is mounted read-only."
        :tool-groups (cons "clhs" (and (mission-spec-contracts spec) (list "cl-spec")))
        :project-root root
        :protected-paths (%mission-protected-paths spec)
+       :exempt-paths (nth-value 1 (%mission-protected-paths spec))
        :allowed-paths (mission-spec-scope spec)
        :cleanup (and sandbox (lambda () (sandbox-remove sandbox name)))))))
 
