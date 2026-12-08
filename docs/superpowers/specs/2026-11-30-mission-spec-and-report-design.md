@@ -55,7 +55,7 @@ JSON ファイル。例:
 | `goal` | ○ | 課題文。issue の本文をそのまま入れてよい | — |
 | `project` | ○ | プロジェクトのディレクトリ(絶対パス) | — |
 | `system` / `test_system` | ○ | ASDF のシステム名 | — |
-| `acceptance.tests` | | 緑になるべきテスト(`pkg::name`)。clean image での全テストに加えて、このテストを名指しで確認する | なし(全テストの緑だけ) |
+| `acceptance.tests` | | 緑になるべきテスト(`pkg::name`)。clean image での全テストに加えて、このテストを名指しで確認する。fix の mission だけに書ける。tdd の著者のテストは harness が名前を決める 1 つの deftest になり、名指しできるテストがないので、tdd では spec の誤りとして拒否する | なし(全テストの緑だけ) |
 | `acceptance.contracts` | | cl-spec の契約受入(Phase 1.5): `spec_system`(必須)、`functions` / `properties`(どちらかは必須)、`seed`、`trials` | なし |
 | `scope` | | 編集してよいパス(project からの相対 glob、`*` は 1 段、`**` は何段でも)。これ以外への patch ツールは action-space で拒否する | 全体(`protected` を除く) |
 | `protected` | | 編集してはいけないディレクトリ(既存の protected-paths) | `["tests/"]` |

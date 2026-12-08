@@ -34,6 +34,7 @@ legacy の `develop` は 1 つの goal から spec、計画、ステップの実
   - 著者の段階はテストファイルに書き込む。そのため `protected` のうち、テストファイルを含む項目は外す。
   - fix の段階では、guided 自身の veto がテストファイルを守る。authoring の設計 §3.2 の「段階の分離」による凍結である。
 - **I3:** 完了は、guided の clean gate(と受入)が緑になることで判定する。fix のステップと同じ。
+- **受入テスト:** tdd のステップには `acceptance.tests` を書けない。著者のテストは harness が名前を決める 1 つの deftest になるので、名指しできるテストがない(書くと spec の誤り)。契約(`acceptance.contracts`)と `keep_api` は fix と同じく使える。
 
 ## 2. 計画のファイル
 

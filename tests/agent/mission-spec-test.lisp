@@ -149,6 +149,22 @@
                                                        "\"test_file\": \"tests/a.lisp\""
                                                        "\"test_package\": \"p\"")))))
 
+(deftest a-tdd-mission-names-no-acceptance-test
+  ;; its author's tests become one deftest whose name the harness chooses, so
+  ;; a name listed here never exists and the clean gate's check by name could
+  ;; never pass (PR #14 re-review)
+  (let ((tdd (list "\"kind\": \"tdd\"" "\"source_file\": \"src/a.lisp\""
+                   "\"test_file\": \"tests/a-test.lisp\"" "\"test_package\": \"p/tests\""))
+        (tests "\"acceptance\": {\"tests\": [\"p/tests::puts-and-gets\"]}")
+        (contracts (format nil "\"acceptance\": {\"contracts\": {\"spec_system\": \"p/specs\", ~
+                                \"functions\": [\"p:put\"]}}")))
+    (ok (search "acceptance.tests" (%error-message (apply #'%minimal tests tdd))))
+    (ok (eq :tdd (mission-spec-kind (%spec (apply #'%minimal contracts tdd))))
+        "its contracts are still checked")
+    (ok (equal '("p/tests::puts-and-gets")
+               (mission-spec-acceptance-tests (%spec (%minimal tests))))
+        "a fix mission's acceptance tests are")))
+
 (deftest isolation-is-preferred-unless-the-spec-says
   (ok (eq :preferred (mission-spec-isolation (%spec (%minimal))))
       "the sandbox when docker and its image are there")

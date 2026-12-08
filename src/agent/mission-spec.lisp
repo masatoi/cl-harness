@@ -200,6 +200,13 @@ starting with a letter or digit" id))
      :test-system (%required-string table "test_system")
      :acceptance-tests (let ((tests (and acceptance (%string-list acceptance "tests"
                                                                   "acceptance.tests"))))
+                         ;; the clean gate runs them by name, and the tests a
+                         ;; tdd mission's author writes are one deftest the
+                         ;; harness names: a name listed here would never exist
+                         (when (and tests (eq kind :tdd))
+                           (%spec-error "acceptance.tests is for a fix mission: a tdd ~
+mission's author writes its tests as one deftest whose name the harness chooses, so no test ~
+it writes can be named here; say what the tests must check in the goal"))
                          (dolist (name tests tests)
                            (unless (search "::" name)
                              (%spec-error "acceptance.tests: ~S is not package::test-name"

@@ -440,7 +440,6 @@ reviewer on PROVIDER, with that guided as its fix phase
        (make-instance 'authoring-policy
                       :mode :tdd
                       :goal (mission-spec-goal spec)
-                      :criteria (mission-spec-acceptance-tests spec)
                       :system (mission-spec-system spec)
                       :test-system (mission-spec-test-system spec)
                       :source-file (mission-spec-source-file spec)
