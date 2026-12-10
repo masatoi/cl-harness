@@ -60,8 +60,9 @@ jobs:
           ros config set dynamic-space-size 4096
           ros install rove
           # compile-check.lisp loads with plain ASDF: fetch the Quicklisp
-          # dependencies of every system it rebuilds first.
-          ros run -e '(ql:quickload (list :cl-harness/tests :cl-harness-next/tests :cl-harness/compat) :silent t)' -q
+          # dependencies of every system it rebuilds first. The debugger is off
+          # so that a load error fails the step (on, it reads EOF and exits 0).
+          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list :cl-harness/tests :cl-harness-next/tests :cl-harness/compat) :silent t)' -q
       - name: Compile check
         run: ros run --load tools/ci/compile-check.lisp
 
@@ -97,8 +98,10 @@ jobs:
           ros config set dynamic-space-size 4096
           ros install rove
           # Fetch and compile cl-mcp's, cl-spec's and cl-harness's Quicklisp
-          # dependencies once, so the live suite's servers start warm.
-          ros run -e '(ql:quickload (list :cl-mcp :cl-spec/check-it :cl-harness/compat) :silent t)' -q
+          # dependencies once, so the live suite's servers start warm. The
+          # debugger is off so that a load error fails the step (on, it reads
+          # EOF and exits 0).
+          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list :cl-mcp :cl-spec/check-it :cl-harness/compat) :silent t)' -q
       - name: Live compat suite
         env:
           CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") :inherit-configuration)'
