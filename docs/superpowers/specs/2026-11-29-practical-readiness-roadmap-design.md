@@ -80,10 +80,12 @@ Phase 6  モデルと運用(複数 provider、モデル別 dial 既定値、費�
    投影(verification-ledger、template の resolved-p、authoring の red/green 判定、legacy verify)に通し、
    導出される状態(赤/緑、破棄、ロード失敗、clean 判定)を検証する。形だけでなく**意味**を検証する。
 4. **ライブ互換テスト**(`cl-harness/compat` システム): 同じシナリオを実 cl-mcp 子プロセスで流し、
-   同じ意味の検証をする。cl-mcp 側 CI からはこれを呼ぶ。
+   同じ意味の検証をする。cl-harness の CI が cl-mcp main に対しても毎日流す(6)。
 5. **互換修正**: D1〜D3(+ 重複していた status:error 判定の一本化)。
 6. **CI**: cl-harness に GitHub Actions(ユニット 2 系統、コンパイル警告、mallet、ライブ互換)。
-   cl-mcp に cl-harness 互換ジョブ(cl-harness の固定 ref を取ってライブ互換テストを走らせる)。
+   cl-mcp による cl-harness の退行は cl-harness 側で検出する: ライブ互換を cl-mcp main と cl-spec main に
+   対して毎日 1 回と手動で走らせる。cl-mcp の CI には入れない(2026-12-10 決定。cl-mcp の PR ごとに CI を
+   増やさないため。cl-mcp#494 で入れた互換ジョブは同日リバート)。
 7. **計測基盤のリポジトリ化**: fixture ランナー(legacy / scripted / guided / template)、逐次 sweep
    (endpoint 生存待ち)、manifest、集計(fixture × run 表、平均・標準偏差、対応のある比較と符号検定)。
    結果は 10/23 §11 のレイアウトで永続ディレクトリに置き、要約を `docs/benchmarks/` にコミット。

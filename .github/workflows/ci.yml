@@ -5,6 +5,14 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # cl-mcp and cl-spec change without cl-harness changing. Once a day, and on
+  # demand, run the live compat suite of cl-harness main against cl-mcp main
+  # and cl-spec main, so a change there that breaks cl-harness shows up here.
+  # cl-mcp's own CI does not run cl-harness. The other jobs run only on pushes
+  # and pull requests.
+  schedule:
+    - cron: '23 21 * * *'  # 06:23 JST, away from the top of the hour
+  workflow_dispatch:
 
 env:
   LISP: sbcl-bin/2.5.0
@@ -14,6 +22,7 @@ jobs:
     # cl-harness/tests (legacy + agent core + offline golden compat suite) and
     # cl-harness-next/tests. No subprocess: every cl-mcp response here is a
     # canned or golden one.
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -35,6 +44,7 @@ jobs:
 
   compile:
     # Recompile every cl-harness subsystem from source; a full WARNING fails.
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -59,13 +69,14 @@ jobs:
     # The compat scenarios against a REAL cl-mcp subprocess (and cl-spec's
     # tool group), judged by the same expectations as the golden suite.
     # cl-mcp main catches drift before a cl-mcp release; the release tag
-    # keeps the supported floor honest. cl-spec is not in Quicklisp.
+    # keeps the supported floor honest. cl-spec is not in Quicklisp. The daily
+    # and on-demand runs check cl-mcp main only.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        cl-mcp-ref: [ main, v3.3.0 ]
+        cl-mcp-ref: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["main", "v3.3.0"]' || '["main"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Roswell
