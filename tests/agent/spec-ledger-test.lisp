@@ -123,3 +123,13 @@
     (ok (equal "0" (input-check-outcome red)))
     (ok (equal "passed" (input-check-status green)))
     (ok (equal "5" (input-check-outcome green)))))
+
+(deftest a-one-colon-name-finds-the-canonical-contract
+  ;; #27: a name written with one colon, as a spec system's own callers do,
+  ;; must find the canonical HOME-PACKAGE::NAME item.
+  (let* ((ledger (%ledger '("check-function-red" "spec-check")))
+         (single (find-contract-result ledger "clh-compat-clamp/src/main:clamp"))
+         (double (find-contract-result ledger "clh-compat-clamp/src/main::CLAMP")))
+    (ok single)
+    (ok (eq single double))
+    (ok (equal "failed" (contract-result-status single)))))

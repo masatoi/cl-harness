@@ -20,6 +20,8 @@
                 #:perform-action)
   (:import-from #:cl-harness/src/agent/projection
                 #:result-status-error-message)
+  (:import-from #:cl-harness/src/agent/spec-ledger
+                #:contract-name-equal)
   (:export #:spec-oracle
            #:oracle-spec-system
            #:oracle-contract-functions
@@ -143,7 +145,7 @@ Returns (values RESULT NIL) or (values NIL FAILURE-REASON)."
   "(values PASS-P REASON) for a spec-check-batch RESULT."
   (let* ((items (remove-if-not #'hash-table-p (gethash "results" result)))
          (by-name (lambda (name)
-                    (find name items :key #'%item-name :test #'string-equal)))
+                    (find name items :key #'%item-name :test #'contract-name-equal)))
          (baseline (oracle-baseline-digests oracle)))
     (dolist (name (%requested oracle))
       (let ((item (funcall by-name name)))
@@ -217,7 +219,7 @@ for, as \"NAME: why\", matched to the items as %JUDGE matches them."
   (let ((items (and (hash-table-p result)
                     (remove-if-not #'hash-table-p (gethash "results" result)))))
     (loop for name in (%requested oracle)
-          for item = (find name items :key #'%item-name :test #'string-equal)
+          for item = (find name items :key #'%item-name :test #'contract-name-equal)
           unless (and item (stringp (gethash "definition_digest" item)))
             collect (format nil "~A: ~:[not in the batch's results~;its definition digest ~
 is not complete~]" name item))))
