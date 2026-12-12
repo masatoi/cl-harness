@@ -23,6 +23,7 @@
                 #:+patch-tool-names+)
   (:export #:spec-ledger
            #:contract-results
+           #:contract-name-equal
            #:find-contract-result
            #:active-counterexamples
            #:contracts-verified-p
@@ -82,9 +83,18 @@ event log like every other projection."))
   "Latest result of every contract and property seen, newest first."
   (%results ledger))
 
+(defun contract-name-equal (a b)
+  "True when A and B name the same contract. Ignores case and the number of
+colons that separates the package from the symbol: cl-mcp reports the canonical
+HOME-PACKAGE::NAME, while a spec system's own callers write HOME-PACKAGE:NAME
+(#27), and both must match."
+  (and (stringp a) (stringp b)
+       (string-equal (remove #\: a) (remove #\: b))))
+
 (defun find-contract-result (ledger name)
-  "Latest result for NAME (a qualified symbol name, case-insensitive), or NIL."
-  (find name (%results ledger) :key #'contract-result-name :test #'string-equal))
+  "Latest result for NAME (a qualified symbol name, case-insensitive and
+colon-count-insensitive), or NIL."
+  (find name (%results ledger) :key #'contract-result-name :test #'contract-name-equal))
 
 (defun active-counterexamples (ledger)
   "Contracts and properties whose latest result is a failure or an error."

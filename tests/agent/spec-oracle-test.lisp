@@ -230,3 +230,12 @@ way the real environment does."))
     (let ((arguments (cdr (first (%calls env)))))
       (ok (gethash "functions" arguments))
       (ng (nth-value 1 (gethash "properties" arguments))))))
+
+(deftest a-one-colon-requested-name-is-matched-not-refused
+  ;; #27: %judge compared names with string-equal, so `my-app:evict` never
+  ;; matched the canonical item and the mission stopped with "was not checked".
+  (let ((verdict (evaluate (%oracle :functions (list "clh-compat-clamp/src/main:clamp"))
+                           (%env '("load-system" :spec "load-check-it")
+                                 '("load-system" :spec "load-specs")
+                                 '("spec-check-batch" :spec "batch-green")))))
+    (ok (verdict-pass-p verdict) (verdict-reason verdict))))
